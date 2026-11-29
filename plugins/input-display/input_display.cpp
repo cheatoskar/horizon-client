@@ -107,7 +107,14 @@ std::string speedText(float kmh) {
 }
 const char* speedUnit() { return setting("Mph", 0) ? "mph" : "km/h"; }
 
+// The theme's corners: rounded in Exchange, square in Stadium.
+float corner(float r) { return ck::look(g_host).radius > 0.0f ? r : 0.0f; }
+// Steering: the theme's "ahead" blue, never the accent (green in Stadium like gas, red for TMNF in Exchange like brake);
+// Classic (and an older host): the orange accent, as it always was there.
+ImVec4 steerColour(const ck::Palette& p) { return ck::look(g_host).legacy ? p.accent : p.aheadGain; }
+
 void bar(ImDrawList* dl, ImVec2 a, ImVec2 b, float fill, bool vertical, ImU32 back, ImU32 front, float r) {
+    r = corner(r);
     dl->AddRectFilled(a, b, back, r);
     if (fill <= 0.001f) return;
     if (vertical) dl->AddRectFilled(ImVec2(a.x, b.y - (b.y - a.y) * fill), b, front, r);
@@ -116,18 +123,19 @@ void bar(ImDrawList* dl, ImVec2 a, ImVec2 b, float fill, bool vertical, ImU32 ba
 
 // The steering bar: centre line, fill from the centre to the side.
 void steerBar(ImDrawList* dl, ImVec2 a, ImVec2 b, float steer, const ck::Palette& p, float r) {
+    r = corner(r);
     dl->AddRectFilled(a, b, ck::u32(p.surface), r);
     const float mid = (a.x + b.x) * 0.5f;
     const float x = mid + (b.x - a.x) * 0.5f * steer;
-    if (steer < -0.01f) dl->AddRectFilled(ImVec2(x, a.y), ImVec2(mid, b.y), ck::u32(p.accent), r);
-    if (steer > 0.01f) dl->AddRectFilled(ImVec2(mid, a.y), ImVec2(x, b.y), ck::u32(p.accent), r);
+    if (steer < -0.01f) dl->AddRectFilled(ImVec2(x, a.y), ImVec2(mid, b.y), ck::u32(steerColour(p)), r);
+    if (steer > 0.01f) dl->AddRectFilled(ImVec2(mid, a.y), ImVec2(x, b.y), ck::u32(steerColour(p)), r);
     dl->AddLine(ImVec2(mid, a.y - 2), ImVec2(mid, b.y + 2), ck::u32(p.text, 0.6f), 2.0f);
 }
 
 void key(ImDrawList* dl, ImVec2 a, float size, bool on, float amount, const char* label, const ImVec4& col, const ck::Palette& p, ImFont* f) {
     const ImVec2 b(a.x + size, a.y + size);
-    const float r = size * 0.18f;
-    dl->AddRectFilled(a, b, ck::u32(p.surface, 0.95f), r);
+    const float r = corner(size * 0.18f);
+    dl->AddRectFilled(a, b, ck::u32(p.surface, 0.55f), r); // the key itself, see-through: no box look on the game
     if (amount > 0.01f) dl->AddRectFilled(a, b, ck::u32(col, 0.25f + 0.65f * amount), r);
     dl->AddRect(a, b, on ? ck::u32(col) : ck::u32(p.muted, 0.5f), r, 0, on ? 2.5f : 1.2f);
     const float fs = size * 0.42f;
@@ -167,10 +175,10 @@ void rpmArc(ImDrawList* dl, ImVec2 c, float radius, const ck::Palette& p, float 
 }
 
 // ---- sizes: the widget is exactly as large as what it draws (the host fits the window to it) -----------
-constexpr float kPedalW = 26, kPedalH = 86, kGraphGap = 12, kGraphH = 44;  // bars
+constexpr float kPedalW = 20, kPedalH = 86, kGraphGap = 12, kGraphH = 44;  // bars
 constexpr float kKey = 46, kKeyGap = 8;                                    // keys
 constexpr float kWheelR = 50, kWheelArc = 12, kWheelBarW = 18, kWheelBarGap = 8; // wheel
-constexpr float kTriW = 50, kTriH = 76, kPadW = 44, kPadGap = 6;           // controller
+constexpr float kTriW = 50, kTriH = 76, kPadW = 44, kPadGap = 4;           // controller
 
 bool wheelBars() { return pedalsAnalog(); } // digital pedals: no side bars (they only blinked on and off)
 
@@ -198,7 +206,7 @@ ImVec2 contentSize(int style, float s) {
         return ImVec2(w, h);
     }
     default: {
-        const float w = (speed ? 240.0f : 160.0f) * s;
+        const float w = (speed ? 260.0f : 160.0f) * s;
         float h = (26 + kPedalH) * s;
         if (graphOn()) h += (kGraphGap + kGraphH) * s;
         return ImVec2(w, h);
@@ -210,12 +218,12 @@ void drawBars(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
     const float r = 6.0f * s;
     steerBar(dl, ImVec2(o.x, o.y), ImVec2(o.x + w, o.y + 14 * s), g_view.steer, p, r);
     const float pedalW = kPedalW * s, pedalH = kPedalH * s, top = o.y + 26 * s;
-    bar(dl, ImVec2(o.x, top), ImVec2(o.x + pedalW, top + pedalH), g_view.brake, true, ck::u32(p.surface), ck::u32(p.bad), r);
-    bar(dl, ImVec2(o.x + w - pedalW, top), ImVec2(o.x + w, top + pedalH), g_view.gas, true, ck::u32(p.surface), ck::u32(p.ok), r);
+    bar(dl, ImVec2(o.x, top), ImVec2(o.x + pedalW, top + pedalH), g_view.gas, true, ck::u32(p.surface), ck::u32(p.ok), r);
+    bar(dl, ImVec2(o.x + w - pedalW, top), ImVec2(o.x + w, top + pedalH), g_view.brake, true, ck::u32(p.surface), ck::u32(p.bad), r);
     const float mid = w - 2 * pedalW - 20 * s;
-    if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x + pedalW + 10 * s, top + 8 * s), mid, p, s, true);
+    if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x + pedalW + 10 * s, top + (pedalH - speedBlockH(s, true)) * 0.5f - 0.8f * s), mid, p, s, true);
     if (graphOn()) {
-        // the last three seconds: steer (orange, around the middle), gas (green) and brake (red) as lines
+        // the last three seconds: steer (blue, around the middle), gas (green) and brake (red) as lines
         const float gy = top + pedalH + kGraphGap * s, gh = kGraphH * s;
         dl->AddRectFilled(ImVec2(o.x, gy), ImVec2(o.x + w, gy + gh), ck::u32(p.surface, 0.7f), r);
         auto line = [&](const float* v, ImU32 col, bool centred) {
@@ -231,7 +239,7 @@ void drawBars(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
         };
         line(g_trailGas, ck::u32(p.ok, 0.9f), false);
         line(g_trailBrake, ck::u32(p.bad, 0.9f), false);
-        line(g_trailSteer, ck::u32(p.accent), true);
+        line(g_trailSteer, ck::u32(steerColour(p)), true);
     }
 }
 
@@ -241,9 +249,9 @@ void drawKeys(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
     ImFont* f = ck::font(g_host, 1);
     const float x0 = o.x + (w - (size * 3 + gap * 2)) * 0.5f;
     key(dl, ImVec2(x0 + size + gap, o.y), size, g_view.gas > th, g_view.gas, HZ_ICON_CHEVRON_UP_U8, p.ok, p, f);
-    key(dl, ImVec2(x0, o.y + size + gap), size, g_view.steer < -th, -g_view.steer, HZ_ICON_CHEVRON_LEFT_U8, p.accent, p, f);
+    key(dl, ImVec2(x0, o.y + size + gap), size, g_view.steer < -th, -g_view.steer, HZ_ICON_CHEVRON_LEFT_U8, steerColour(p), p, f);
     key(dl, ImVec2(x0 + size + gap, o.y + size + gap), size, g_view.brake > th, g_view.brake, HZ_ICON_CHEVRON_DOWN_U8, p.bad, p, f);
-    key(dl, ImVec2(x0 + 2 * (size + gap), o.y + size + gap), size, g_view.steer > th, g_view.steer, HZ_ICON_CHEVRON_RIGHT_U8, p.accent, p, f);
+    key(dl, ImVec2(x0 + 2 * (size + gap), o.y + size + gap), size, g_view.steer > th, g_view.steer, HZ_ICON_CHEVRON_RIGHT_U8, steerColour(p), p, f);
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x, o.y + 2 * size + gap + 4 * s), w, p, s, false);
 }
 
@@ -283,6 +291,9 @@ void drawMinimal(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float 
     bar(dl, ImVec2(x + 2 * bw + 16 * s, o.y + 8 * s), ImVec2(x + 3 * bw + 16 * s, o.y + h - 6 * s), g_view.gas, false, ck::u32(p.surface), ck::u32(p.ok), 4 * s);
 }
 
+// Outline of the triangles and pedal boxes, the same everywhere so their outer edges line up.
+constexpr float kEdge = 1.6f;
+
 // A steering triangle: tip at tipX, the flat side at baseX, filled from the flat side towards the tip by amount.
 // Points go clockwise on screen (Dear ImGui's anti-aliasing needs it).
 void steerTriangle(ImDrawList* dl, float tipX, float baseX, float cy, float hh, float amount, const ck::Palette& p, float s) {
@@ -292,7 +303,7 @@ void steerTriangle(ImDrawList* dl, float tipX, float baseX, float cy, float hh, 
     else dl->AddTriangleFilled(top, tip, bottom, ck::u32(p.surface, 0.85f));
     const float a = std::min(1.0f, std::max(0.0f, amount));
     if (a > 0.01f) {
-        const ImU32 col = ck::u32(p.accent);
+        const ImU32 col = ck::u32(steerColour(p));
         if (a >= 0.99f) {
             if (left) dl->AddTriangleFilled(tip, top, bottom, col);
             else dl->AddTriangleFilled(top, tip, bottom, col);
@@ -307,14 +318,15 @@ void steerTriangle(ImDrawList* dl, float tipX, float baseX, float cy, float hh, 
             dl->AddConvexPolyFilled(q, 4, col);
         }
     }
-    const ImU32 edge = a > 0.01f ? ck::u32(p.accent) : ck::u32(p.muted, 0.6f);
-    if (left) dl->AddTriangle(tip, top, bottom, edge, (a > 0.01f ? 2.0f : 1.4f) * s);
-    else dl->AddTriangle(top, tip, bottom, edge, (a > 0.01f ? 2.0f : 1.4f) * s);
+    const ImU32 edge = a > 0.01f ? ck::u32(steerColour(p)) : ck::u32(p.muted, 0.6f);
+    if (left) dl->AddTriangle(tip, top, bottom, edge, kEdge * s);
+    else dl->AddTriangle(top, tip, bottom, edge, kEdge * s);
 }
 
-// A pedal box: filled from the side facing the middle (gas grows up, brake grows down).
+// A pedal box: filled from the side facing the middle (gas grows up, brake grows down). Sharp corners like the
+// steering triangles, so the top and bottom edges run straight into the triangles' corners.
 void pedalBox(ImDrawList* dl, ImVec2 a, ImVec2 b, float amount, bool growsUp, const ImVec4& col, const ck::Palette& p, float s) {
-    const float r = 6.0f * s;
+    const float r = 0.0f;
     dl->AddRectFilled(a, b, ck::u32(p.surface, 0.85f), r);
     const float v = std::min(1.0f, std::max(0.0f, amount));
     if (v > 0.01f) {
@@ -322,7 +334,7 @@ void pedalBox(ImDrawList* dl, ImVec2 a, ImVec2 b, float amount, bool growsUp, co
         if (growsUp) dl->AddRectFilled(ImVec2(a.x, b.y - h), b, ck::u32(col), r);
         else dl->AddRectFilled(a, ImVec2(b.x, a.y + h), ck::u32(col), r);
     }
-    dl->AddRect(a, b, v > 0.01f ? ck::u32(col) : ck::u32(p.muted, 0.6f), r, 0, (v > 0.01f ? 2.0f : 1.4f) * s);
+    dl->AddRect(a, b, v > 0.01f ? ck::u32(col) : ck::u32(p.muted, 0.6f), r, 0, kEdge * s);
 }
 
 // Controller: the classic input display. Steering triangles left and right, gas above and brake below in the middle.
@@ -331,11 +343,16 @@ void drawController(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, flo
     const float total = 2 * tw + pw + 2 * gap;
     const float x0 = o.x + (w - total) * 0.5f;
     const float cy = o.y + th * 0.5f, hh = th * 0.5f;
+    // The outline of a pointed corner sticks out far past its point. Cut everything at the outer edge of the boxes'
+    // outline, so the triangles' corners end at the same height as the boxes.
+    const float e = kEdge * 0.5f * s;
+    dl->PushClipRect(ImVec2(o.x - 4 * s, o.y - e), ImVec2(o.x + w + 4 * s, o.y + th + e), true);
     steerTriangle(dl, x0, x0 + tw, cy, hh, -g_view.steer, p, s);
     steerTriangle(dl, x0 + total, x0 + total - tw, cy, hh, g_view.steer, p, s);
     const float px = x0 + tw + gap;
     pedalBox(dl, ImVec2(px, o.y), ImVec2(px + pw, cy - gap * 0.5f), g_view.gas, true, p.ok, p, s);
     pedalBox(dl, ImVec2(px, cy + gap * 0.5f), ImVec2(px + pw, o.y + th), g_view.brake, false, p.bad, p, s);
+    dl->PopClipRect();
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x, o.y + th + 8 * s), w, p, s, false);
 }
 
@@ -355,6 +372,14 @@ void HORIZON_CALL drawInputs(void*) {
         if (!(g_host->menu_open && g_host->menu_open())) return;
         g_view = ck::Car();
         dl->PushClipRect(o, ImVec2(o.x + size.x, o.y + size.y), true);
+    }
+    // "Box" (off by default): the theme's widget box behind the keys and the speed, for very bright ground
+    if (setting("Box", 0)) {
+        const HorizonStyle* hs = g_host->style ? g_host->style() : nullptr;
+        const ImVec4 bg = HORIZON_STYLE_HAS(hs, widget_bg) ? ImVec4(hs->widget_bg.r, hs->widget_bg.g, hs->widget_bg.b, hs->widget_bg.a)
+                                                           : ImVec4(p.surface.x, p.surface.y, p.surface.z, 0.6f);
+        const float pad = 6.0f * s;
+        dl->AddRectFilled(ImVec2(o.x - pad, o.y - pad), ImVec2(o.x + size.x + pad, o.y + size.y + pad), ck::u32(bg), corner(6.0f * s));
     }
     const unsigned int vtx0 = static_cast<unsigned int>(dl->VtxBuffer.Size);
     switch (style) {
@@ -388,7 +413,7 @@ HORIZON_EXPORT const HorizonPluginInfo* HORIZON_CALL HorizonPlugin_Info(void) {
     static const HorizonPluginInfo info = {HORIZON_ABI,
                                            "input-display",
                                            "Input Display",
-                                           "0.2.0",
+                                           "0.2.1",
                                            HORIZON_GAME_ALL,
                                            HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY,
                                            HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,
@@ -460,56 +485,49 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     if (!g_ui || !g_host) return;
-    const ck::Palette p = ck::palette(g_host);
-    ck::section(p, "Style");
+    ck::sectionHeading(g_host, "Look", true);
     // in the order players know them; the setting keeps its old numbers
     const int order[kStyleCount] = {kKeys, kController, kBars, kWheel, kMinimal};
     const char* names[kStyleCount] = {"Bars", "Arrows", "Wheel", "Minimal", "Controller"};
+    const char* shown[kStyleCount];
+    for (int i = 0; i < kStyleCount; i++) shown[i] = names[order[i]];
     const int style = styleSetting();
-    for (int i = 0; i < kStyleCount; i++) {
-        const int st = order[i];
-        if (i) ck::sameLineIfFits(ck::checkboxWidth(names[st]));
-        if (ImGui::RadioButton(names[st], style == st)) g_host->set_int(g_host->plugin, "Style", st);
-    }
-    // sliders: 220 px at scale 1, less in a narrow pop-out (the label stays visible)
-    const float sliderW = std::min(220.0f * ck::uiScale(g_host), std::max(80.0f, ck::roomWidth(g_host) - 90.0f * ck::uiScale(g_host)));
+    int pick = 0;
+    for (int i = 0; i < kStyleCount; i++)
+        if (order[i] == style) pick = i;
+    if (ck::comboRow(g_host, "Style", &pick, shown, kStyleCount)) g_host->set_int(g_host->plugin, "Style", order[pick]);
     float size = settingF("Size", 1.0f);
-    ImGui::SetNextItemWidth(sliderW);
-    if (ImGui::SliderFloat("Size", &size, 0.6f, 2.0f, "%.1fx")) g_host->set_float(g_host->plugin, "Size", size);
+    if (ck::sliderFloatRow(g_host, "Size", &size, 0.6f, 2.0f, "%.1fx")) g_host->set_float(g_host->plugin, "Size", size);
     if (style == kKeys) {
         float th = settingF("Threshold", 0.2f);
-        ImGui::SetNextItemWidth(sliderW);
-        if (ImGui::SliderFloat("Key at", &th, 0.05f, 0.9f, "%.2f")) g_host->set_float(g_host->plugin, "Threshold", th);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stick or pedal travel that lights a key.");
+        if (ck::sliderFloatRow(g_host, "Key at", &th, 0.05f, 0.9f, "%.2f", "Stick or pedal travel that lights a key."))
+            g_host->set_float(g_host->plugin, "Threshold", th);
     }
-    ck::section(p, "Show");
+    ck::sectionHeading(g_host, "Show");
     bool speed = setting("ShowSpeed", 1) != 0, mph = setting("Mph", 0) != 0, graph = graphOn(), gear = setting("Gear", 1) != 0,
          rpm = setting("Rpm", 1) != 0;
-    if (ImGui::Checkbox("Speed", &speed)) g_host->set_int(g_host->plugin, "ShowSpeed", speed ? 1 : 0);
-    ck::sameLineIfFits(ck::checkboxWidth("mph"));
-    if (ImGui::Checkbox("mph", &mph)) g_host->set_int(g_host->plugin, "Mph", mph ? 1 : 0);
-    if (style == kBars) {
-        ck::sameLineIfFits(ck::checkboxWidth("Graph"));
-        if (ImGui::Checkbox("Graph", &graph)) g_host->set_int(g_host->plugin, "Graph", graph ? 1 : 0);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The last three seconds as lines.");
-    }
-    ck::sameLineIfFits(ck::checkboxWidth("Gear"));
-    if (ImGui::Checkbox("Gear", &gear)) g_host->set_int(g_host->plugin, "Gear", gear ? 1 : 0);
-    if (style == kWheel) {
-        ck::sameLineIfFits(ck::checkboxWidth("RPM"));
-        if (ImGui::Checkbox("RPM", &rpm)) g_host->set_int(g_host->plugin, "Rpm", rpm ? 1 : 0);
-    }
-    ck::section(p, "Now");
+    if (ck::switchRow(g_host, "Speed", &speed)) g_host->set_int(g_host->plugin, "ShowSpeed", speed ? 1 : 0);
+    if (ck::switchRow(g_host, "mph", &mph, "Miles per hour instead of km/h.")) g_host->set_int(g_host->plugin, "Mph", mph ? 1 : 0);
+    if (style == kBars && ck::switchRow(g_host, "Graph", &graph, "The last three seconds as lines.")) g_host->set_int(g_host->plugin, "Graph", graph ? 1 : 0);
+    if (ck::switchRow(g_host, "Gear", &gear)) g_host->set_int(g_host->plugin, "Gear", gear ? 1 : 0);
+    if (style == kWheel && ck::switchRow(g_host, "RPM", &rpm)) g_host->set_int(g_host->plugin, "Rpm", rpm ? 1 : 0);
+    bool box = setting("Box", 0) != 0;
+    if (ck::switchRow(g_host, "Box", &box, "A dark box behind it.")) g_host->set_int(g_host->plugin, "Box", box ? 1 : 0);
+    ck::sectionHeading(g_host, "Now");
     if (g_car.ok) {
-        ImGui::TextWrapped("Steer %+.2f   Gas %.2f   Brake %.2f", g_car.steer, g_car.gas, g_car.brake);
-        ImGui::TextWrapped("Speed %s   Gear %s   RPM %s", g_car.haveSpeed ? speedText(g_car.speedKmh).c_str() : "-",
-                           g_car.haveGear ? std::to_string(g_car.gear).c_str() : "-",
-                           g_car.haveRpm ? std::to_string(static_cast<int>(g_car.rpm)).c_str() : "-");
-        ck::hint(p, pedalsAnalog() ? "Pedals: analog" : "Pedals: on/off");
+        char steer[16], gas[16], brake[16];
+        snprintf(steer, sizeof(steer), "%+.2f", g_car.steer);
+        snprintf(gas, sizeof(gas), "%.2f", g_car.gas);
+        snprintf(brake, sizeof(brake), "%.2f", g_car.brake);
+        ck::statTiles(g_host, {{"Steer", steer}, {"Gas", gas}, {"Brake", brake}});
+        ck::statTiles(g_host, {{"Speed", g_car.haveSpeed ? speedText(g_car.speedKmh) : "-"},
+                               {"Gear", g_car.haveGear ? std::to_string(g_car.gear) : "-"},
+                               {"RPM", g_car.haveRpm ? std::to_string(static_cast<int>(g_car.rpm)) : "-"}});
+        ck::note(g_host, "%s", pedalsAnalog() ? "Pedals: analog" : "Pedals: on/off");
     } else {
-        ck::hint(p, g_inRace ? "No data" : "Waiting for race");
+        ck::note(g_host, "%s", g_inRace ? "No data" : "Waiting for race");
     }
-    ck::hint(p, "Read only");
+    ck::note(g_host, "Read only");
 }
 
 HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
@@ -526,6 +544,19 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
     } else if (!strcmp(cmd, "size")) {
         const ImVec2 sz = contentSize(styleSetting(), ck::uiScale(g_host) * settingF("Size", 1.0f));
         snprintf(b, sizeof(b), "%.0fx%.0f", sz.x, sz.y);
+    } else if (!strncmp(cmd, "fake ", 5)) {
+        // "fake steer gas brake speed": a car at that state, for previews (the preview never calls DrawOverlay)
+        float st = 0, ga = 0, br = 0, sp = 0;
+        sscanf_s(cmd + 5, "%f %f %f %f", &st, &ga, &br, &sp);
+        g_car = ck::Car();
+        g_car.ok = true;
+        g_car.steer = st;
+        g_car.gas = ga;
+        g_car.brake = br;
+        g_car.haveSpeed = true;
+        g_car.speedKmh = sp;
+        g_view = g_car;
+        snprintf(b, sizeof(b), "ok");
     } else if (!strncmp(cmd, "style ", 6)) {
         g_host->set_int(g_host->plugin, "Style", atoi(cmd + 6));
         snprintf(b, sizeof(b), "ok");

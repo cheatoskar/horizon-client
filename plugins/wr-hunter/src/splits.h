@@ -17,6 +17,7 @@ struct RunRecord {
     int time = -1;             // final time (ms)
     std::vector<int> splits;   // the finish last
     int respawns = -1;
+    int lost = -1;             // ms lost to respawns (lostToRespawns), -1 unknown (older runs)
 };
 
 struct MapStats {
@@ -106,7 +107,80 @@ bool fromJson(const std::string& text, MapStats* s);
 
 // A file name for a map key (UID, or a local key): [A-Za-z0-9_-], at most 64 chars.
 std::string fileKey(const std::string& key);
+// File name of a copied record replay: "<map> - <driver>.Replay.Gbx", both parts reduced to [A-Za-z0-9 _.-] (anything
+// else becomes '_'), trimmed, at most 40 chars each, never empty ("TMX record" / "record").
+std::string replayFileName(const std::string& map, const std::string& driver);
 // Local key for a map without UID: "local-" + FNV-1a of name and author time.
 std::string localKey(const std::string& name, int authorTime);
+
+// ---------------------------------------------------------------- TMX top list
+// The answer of the launcher's GET /v1/tmx/records: the fastest replays of a map, one per driver, fastest first.
+struct TopEntry {
+    int rank = 0;              // 1-based
+    int time = -1;             // ms
+    std::string player;        // with colour codes, as TMX has it
+    long long replayId = 0;
+};
+struct TopList {
+    bool found = false;        // the map is on TMX and has replays
+    bool more = false;         // TMX has more replays than listed
+    std::string site;
+    std::vector<TopEntry> entries;
+};
+// False on bad JSON or a missing "records" array. Entries without a replay id or a time are dropped.
+bool parseTopList(const std::string& json, TopList* out);
+// The exchange to try after `tried` when a map's UID was not found there ("" none left). United Forever looks on
+// TMUF-X first, then TMNF-X (separate sites: TMUF-X does not list TMNF-X maps).
+std::string nextSite(const std::vector<std::string>& sites, const std::string& tried);
+
+// Time lost to respawns in a run (the "without respawns" time is the race time minus it). cps: race time at each
+// checkpoint passed (in order, laps included); respawns: race time of each respawn press, in order. A respawn puts
+// the car back on the last checkpoint, so it loses the time since that checkpoint, or since the previous respawn
+// when that came later (several respawns at one checkpoint). Before the first checkpoint: since the start (0).
+int lostToRespawns(const std::vector<int>& cps, const std::vector<int>& respawns);
+// "-2.31 s from 3 respawns" ("" without respawns)
+std::string lostText(int lostMs, int respawns);
+// Where a time would land among the listed times (a listed time equal to it stays ahead). rank 0: no time.
+// atLeast: the time is slower than every listed time and TMX has more, so only "this rank or worse" is known.
+struct TopRank {
+    int rank = 0;
+    bool atLeast = false;
+};
+TopRank rankAmong(const TopList& list, int time);
+// "#3", "#6+", "-" (no time).
+std::string rankText(const TopRank& r);
+
+// The race button of the TMX top list / "Race the record" (TMNF/TMUF: ghost into the running solo race when the host
+// has ABI 1.6, else only from the main menu through the game's "Play against"). What it does now, and why not.
+enum class RaceAction { Blocked, HandToMenu, AddGhost, LeaveRace };
+struct RaceButton {
+    RaceAction action = RaceAction::Blocked;
+    const char* why = ""; // tooltip / status when blocked
+};
+// gameState: HorizonGameState. canAddGhost: Forever host with ABI >= 6.
+RaceButton raceButton(bool online, bool compPatch, int gameState, bool forever, bool canAddGhost, bool leaving);
+
+// The ghost I added to the solo race (TMX top row or Race the record), so the panels can name it: the game's own
+// opponent list on the left does not show it. Pending: added after the finish, drives from the next restart.
+enum class GhostState { None, Pending, Racing };
+struct RaceGhost {
+    GhostState state = GhostState::None;
+    std::string name;          // "#2 Driver"
+    int time = -1;             // its race time, ms
+    std::vector<int> splits;   // the finish last (to find it in the race's ghost list)
+    long long replayId = 0;    // its TMX top row (0: the TMX record, found by time)
+};
+// After play_map_file answered: live = HORIZON_OK (drives now), else HORIZON_OK_GHOST_AT_RESTART.
+void ghostAdded(RaceGhost* g, const std::string& name, int time, const std::vector<int>& splits, long long replayId, bool live);
+// A run (re)started: a pending ghost drives now.
+void ghostRunStarted(RaceGhost* g);
+// The race's ghost list was read (listRead false: no race or unreadable, nothing changes). The game rebuilds the list
+// when the race ends or the opponents are picked again; once mine is no longer in it, it is not raced any more.
+// raceTimes/cps: the list's ghosts. True when the state changed.
+bool ghostListSeen(RaceGhost* g, bool listRead, const std::vector<int>& raceTimes, const std::vector<std::vector<int>>& cps);
+// The TMX top row of the raced ghost: by replay id, else (the record) the first row with its time. -1: none.
+int ghostTopRow(const RaceGhost& g, const TopList& list);
+// "#2 Driver" for a TMX top row, "#1 Driver" for the record; "TMX ghost" without a driver.
+std::string ghostLabel(int rank, const std::string& driver);
 
 } // namespace wrh

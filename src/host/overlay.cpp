@@ -20,6 +20,7 @@
 #include "host/toasts.h"
 #include "host/plugins.h"
 #include "host/ui/ui.h"
+#include "host/ui/ui_common.h" // the themed button
 #include "imgui.h"
 #include "imgui_internal.h" // ErrorRecoveryStoreState / TryToRecoverState after a plugin threw
 #include "backends/imgui_impl_dx9.h"
@@ -60,6 +61,8 @@ bool g_reloadFonts = false;  // a new content scale waits for the next frame
 bool g_reloadIcons = false;  // a new module icon style waits for the next frame
 volatile LONG g_wheelSteps = 0; // Ctrl + mouse wheel in the menu, collected by the window procedure
 HorizonUiMetrics g_metrics = {};
+bool g_welcome = false;      // the first-start screen comes with the next menu open (until its Start)
+bool g_blurFailed = false;   // logged once: the blur did not work on this device (plain tint)
 
 int menuSizeAuto() { return g_screenH >= 1440 ? 80 : 85; }
 int contentAuto() { return g_screenH >= 1440 ? 90 : 100; }
@@ -72,6 +75,14 @@ int contentSetting() {
     return v >= 80 && v <= 125 ? v : 0;
 }
 int menuSizePct() { return menuSizeSetting() ? menuSizeSetting() : menuSizeAuto(); }
+// General -> Display: the menu fullscreen or as a window (host.json ui.menu_mode, 0 = the theme's own), the blur
+int menuModeSetting() {
+    const int v = hostSettingInt("ui.menu_mode", ui::kMenuByTheme);
+    return v == ui::kMenuFullscreen || v == ui::kMenuWindow ? v : ui::kMenuByTheme;
+}
+bool blurSetting() { return hostSettingInt("ui.blur", 1) != 0; }
+// General -> Display -> Background (host.json "ui.background"): 0 Light, 1 Medium (default), 2 Dark.
+int backgroundSetting() { return ui::backgroundFromSetting(hostSettingInt("ui.background", ui::kBackgroundMedium)); }
 int contentPctWanted() { return contentSetting() ? contentSetting() : contentAuto(); }
 
 // The UI scale in use: the player's (screen height x text size), made smaller when the menu would not fit
@@ -84,7 +95,8 @@ float effectiveScale(int contentPct) {
     if (!g_hwnd || !GetClientRect(g_hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return g_fitW ? ui::scale() : user;
     g_fitW = rc.right - rc.left;
     g_fitH = rc.bottom - rc.top;
-    return ui::fitScale(user, static_cast<float>(g_fitW), static_cast<float>(g_fitH), menuSizePct());
+    const bool full = ui::menuFullscreen(menuModeSetting(), hostSettingInt("ui.theme", ui::kThemeStadium));
+    return ui::fitScale(user, static_cast<float>(g_fitW), static_cast<float>(g_fitH), full ? 95 : menuSizePct());
 }
 
 // The game is in a race (or the editor's test drive): no input taken on TMNF/TMUF then.
@@ -100,6 +112,30 @@ constexpr ULONGLONG kCaptureTimeoutMs = 10000;
 volatile LONG g_captureOn = 0;
 volatile ULONGLONG g_captureLast = 0;
 
+// Photo mode (ABI minor 10): HORIZON_HOST_FLAG_PHOTO from a plugin (TMVS modules) or HorizonHost_SetPhotoMode from a mod
+// next to the host (TMVS standalone), with the same 10 s heartbeat. Every widget, panel, the bar, toasts and the windows
+// plugins draw in DrawOverlay leave the screen while the menu is closed; the menu still opens.
+volatile LONG g_photoOn = 0;
+volatile ULONGLONG g_photoLast = 0;
+
+bool photoHide() {
+    if (hostFlagsAll() & HORIZON_HOST_FLAG_PHOTO) return true;
+    if (!g_photoOn) return false;
+    if (GetTickCount64() - g_photoLast > kCaptureTimeoutMs) {
+        if (InterlockedExchange(&g_photoOn, 0)) HWARN("photo mode: no call for 10 s, the widgets are back");
+        return false;
+    }
+    return true;
+}
+
+// The windows plugins began in DrawOverlay this frame (it runs first after NewFrame, so every window active by now is
+// theirs) are not rendered; their content ran, so their state goes on (a randomizer run keeps its clock and events).
+void hideWindowsSoFar() {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    for (ImGuiWindow* w : g.Windows)
+        if (w && w->LastFrameActive == g.FrameCount) w->Hidden = true;
+}
+
 bool captureActive() {
     if (!g_captureOn) return false;
     if (GetTickCount64() - g_captureLast > kCaptureTimeoutMs) {
@@ -112,32 +148,16 @@ bool captureActive() {
 void* hostAlloc(size_t size, void*) { return malloc(size); }
 void hostFree(void* p, void*) { free(p); }
 
-HorizonColor col(const ui::Rgba& c) { return HorizonColor{c.r, c.g, c.b, c.a}; }
+// The theme for plugins (ABI 1.8): tokens, scaled radii and fonts. Rebuilt with the fonts (scale, theme).
+void fillStyle() { ui::fillHorizonStyle(g_style); }
 
-void fillStyle() {
-    const ui::Tokens& t = ui::tokens();
-    const float s = ui::scale();
-    g_style.size = sizeof(HorizonStyle);
-    g_style.accent = col(t.accent);
-    g_style.accent2 = col(t.accent2);
-    g_style.accent3 = col(t.accent3);
-    g_style.accent_ink = col(t.accentInk);
-    g_style.ok = col(t.ok);
-    g_style.warn = col(t.warn);
-    g_style.bad = col(t.bad);
-    g_style.bg = col(t.bg);
-    g_style.bg2 = col(t.bg2);
-    g_style.surface = col(t.surface);
-    g_style.text = col(t.text);
-    g_style.text2 = col(t.text2);
-    g_style.muted = col(t.muted);
-    g_style.radius_sm = t.radiusSm * s;
-    g_style.radius = t.radius * s;
-    g_style.radius_lg = t.radiusLg * s;
-    g_style.scale = s;
-    g_style.font_body = ui::fonts().body;
-    g_style.font_title = ui::fonts().title;
-    g_style.font_mono = ui::fonts().mono;
+// General -> Display -> Theme (host.json "ui.theme"): 0 Stadium (default), 1 Exchange, 2 Classic.
+int themeSetting() { return ui::themeFromSetting(hostSettingInt("ui.theme", ui::kThemeStadium)); }
+// The theme the player wants for this game; true when it differs from the one in use (fonts and style follow). The
+// Background level goes with it (the tint's alpha in the theme's tokens).
+bool pickTheme() {
+    ui::setBackground(backgroundSetting());
+    return ui::setTheme(themeSetting(), state().game.game);
 }
 
 bool isKeyMsg(UINT m) { return KeyMsgGate::isKeyMsg(m); }
@@ -248,7 +268,9 @@ void layoutHotkey(void*) { setLayoutMode(!g_layout, "its key"); }
 void applyContentScale(bool force) {
     const int want = contentPctWanted();
     const float s = effectiveScale(want);
-    if (!force && want == g_contentPct && std::fabs(s - ui::scale()) < 0.001f) return;
+    const bool themeChanged = pickTheme();
+    if (!force && !themeChanged && want == g_contentPct && std::fabs(s - ui::scale()) < 0.001f) return;
+    if (themeChanged) HLOG("menu: theme %s", ui::themeName(ui::theme()));
     g_contentPct = want;
     ui::reloadFonts(s);
     ui::applyStyle(s);
@@ -383,6 +405,13 @@ ui::Model buildModel() {
     m.widgetOpacity = std::max(20, std::min(100, hostSettingInt("widgets.opacity", 65)));
     m.menuOpacity = std::max(50, std::min(100, hostSettingInt("menu.opacity", 94)));
     m.iconStyle = hostSettingInt("ui.icon_alt", 0) == 1 ? 1 : 0;
+    m.theme = ui::theme();
+    m.menuModeSetting = menuModeSetting();
+    m.menuFullscreen = ui::menuFullscreen(m.menuModeSetting, m.theme);
+    m.blur = blurSetting();
+    m.background = backgroundSetting();
+    m.blurTex = g_menu && m.blur ? ui::blurTexture() : 0;
+    m.welcome = g_menu && g_welcome;
     if (g_menu) {
         for (const ToastHistoryEntry& h : toastsHistory()) m.recentToasts.push_back(ui::Model::Recent{h.owner, h.title, h.text, h.kind, h.missed});
         // the shared setup (the folder listing only while the menu is open)
@@ -405,7 +434,17 @@ ui::Actions makeActions() {
         const Plugin* p = findPlugin(id);
         if (p && p->running && p->drawMenu) pluginDrawMenu(id);
         else if (p && p->running) ImGui::TextDisabled("This mod has no settings.");
-        else ImGui::TextDisabled("This mod is not running (%s).", p && !p->statusText.empty() ? p->statusText.c_str() : "off");
+        else {
+            // Off this start: say why and, where it can run, offer the switch right here (the module loads at
+            // once, or after a restart for modules that hook the game at start), instead of a dead page.
+            ImGui::TextDisabled("This mod is off (%s).", p && !p->statusText.empty() ? p->statusText.c_str() : "off");
+            const bool canStart = p && !state().safeMode && p->status != ui::PluginStatus::WrongGame && p->status != ui::PluginStatus::Failed &&
+                                  !p->loadQueued && p->wanted != 1;
+            if (canStart) {
+                ImGui::Spacing();
+                if (ui::detail::button("Switch on")) pluginSetEnabled(id, true);
+            }
+        }
     };
     a.beginKeyCapture = [](int handle) { keyCaptureBegin(handle); };
     a.pollKeyCapture = [](int handle, std::string& out) { return keyCapturePoll(handle, out); };
@@ -450,6 +489,40 @@ ui::Actions makeActions() {
         g_reloadFonts = true;
     };
     a.toggleLayout = []() { setLayoutMode(!g_layout, "the menu"); };
+    a.setTheme = [](int theme) {
+        hostSetSettingInt("ui.theme", ui::themeFromSetting(theme));
+        g_reloadFonts = true; // fonts, style and HorizonStyle again before the next frame
+    };
+    a.setMenuMode = [](int mode) {
+        hostSetSettingInt("ui.menu_mode", mode == ui::kMenuWindow ? ui::kMenuWindow : ui::kMenuFullscreen);
+        g_reloadFonts = true; // the fit of the UI scale follows the menu's room
+        HLOG("menu: %s", mode == ui::kMenuWindow ? "window" : "fullscreen");
+    };
+    a.setBlur = [](bool on) {
+        hostSetSettingInt("ui.blur", on ? 1 : 0);
+        HLOG("menu: blur %s", on ? "on" : "off");
+    };
+    a.setBackground = [](int level) {
+        level = ui::backgroundFromSetting(level);
+        hostSetSettingInt("ui.background", level);
+        ui::setBackground(level); // the tint (and HorizonStyle.menu_tint) at once
+        HLOG("menu: background %s", level == ui::kBackgroundLight ? "light" : level == ui::kBackgroundDark ? "dark" : "medium");
+    };
+    a.finishWelcome = []() {
+        // what the player picked counts as picked: the theme and the menu stay so, also if the defaults change
+        hostSetSettingInt("ui.welcomeDone", 1);
+        hostSetSettingInt("ui.welcomeVersion", ui::kWelcomeVersion);
+        hostSetSettingInt("ui.theme", ui::theme());
+        const bool full = ui::menuFullscreen(menuModeSetting(), ui::theme());
+        hostSetSettingInt("ui.menu_mode", full ? ui::kMenuFullscreen : ui::kMenuWindow);
+        hostConfigSave(true);
+        g_welcome = false;
+        HLOG("menu: first start done (%s, %s)", ui::themeName(ui::theme()), full ? "fullscreen" : "window");
+    };
+    a.showWelcome = []() {
+        g_welcome = true; // with the menu open: the first-start screen instead of the menu, until its Start
+        HLOG("menu: first-start screen opened again (General)");
+    };
     a.setIconStyle = [](int style) {
         hostSetSettingInt("ui.icon_alt", style == 1 ? 1 : 0);
         g_reloadIcons = true;
@@ -549,6 +622,11 @@ void render(IDirect3DDevice9* dev) {
     bool switched = false;
     if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && SUCCEEDED(dev->GetRenderTarget(0, &oldRt))) {
         if (oldRt != back) switched = SUCCEEDED(dev->SetRenderTarget(0, back));
+    }
+    // the glass: this frame's game picture, blurred, before the menu is drawn over it (its draw data already uses the texture)
+    if (g_menu && blurSetting() && !ui::blurUpdate(dev) && !g_blurFailed) {
+        g_blurFailed = true;
+        HWARN("menu: no blur on this device, plain tint behind the menu");
     }
     IDirect3DStateBlock9* game = nullptr; // the game's states, back after the menu (its own state cache trusts them)
     if (FAILED(dev->CreateStateBlock(D3DSBT_ALL, &game))) game = nullptr;
@@ -700,6 +778,16 @@ HorizonResult menuOpenPluginPage(const std::string& pluginId, const std::string&
     return r;
 }
 
+HorizonResult menuSelectPanel(const std::string& pluginId, const std::string& panelKey) {
+    if (!panelKey.empty()) {
+        bool found = false;
+        for (const ui::PanelView& v : panelViews(pluginId)) found = found || v.key == panelKey;
+        if (!found) return HORIZON_ERR_INVALID_ARG;
+    }
+    ui::selectPanelTab(pluginId, panelKey); // the menu stays open or closed; the page shows the panel when drawn
+    return HORIZON_OK;
+}
+
 // Called at host start (before plugins load): the context exists from then on, fonts come with the device.
 void overlayCreateContext() {
     IMGUI_CHECKVERSION();
@@ -727,6 +815,12 @@ void overlayCreateContext() {
         g_layout = true; // UI screens of layout mode (tests\host_test.cpp layout)
         HLOG("layout: on (test program)");
     }
+    // the first-start screen: a new install, or one without display settings yet (tests: only when asked for)
+    // once per welcome version, also for players who update (their theme and menu are picked on its cards already)
+    g_welcome = ui::welcomeWantedVersion(hostSettingInt("ui.welcomeVersion", 0));
+    if (state().loader == LoaderKind::Test) g_welcome = GetEnvironmentVariableW(L"HORIZON_TEST_WELCOME", env, 8) && env[0] == L'1';
+    if (g_welcome) HLOG("menu: the first-start screen comes with the first menu open");
+    pickTheme();
     fillStyle();
 }
 
@@ -736,6 +830,8 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
     (void)params;
     auto* dev = static_cast<IDirect3DDevice9*>(device);
     ImGui::SetCurrentContext(g_ctx);
+    ui::blurRelease(); // made on the old device
+    g_blurFailed = false;
     if (g_backends) {
         ImGui_ImplDX9_Shutdown();
         g_backends = false;
@@ -755,6 +851,7 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
         // the player's content scale (General -> Display, Ctrl + wheel) on top: 90 % by default at 1440p and up
         g_contentPct = contentPctWanted();
         const float scale = effectiveScale(g_contentPct); // fitted to the window (small windows: smaller)
+        pickTheme(); // the fonts are the theme's
         ui::loadFonts(scale);
         ui::applyStyle(scale);
         fillStyle();
@@ -780,6 +877,7 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
 }
 
 void overlayBeforeReset() {
+    ui::blurRelease(); // its render targets are D3DPOOL_DEFAULT: a Reset fails (and a fullscreen toggle hangs) while they live
     if (!g_backends) return;
     ImGui::SetCurrentContext(g_ctx);
     ImGui_ImplDX9_InvalidateDeviceObjects();
@@ -803,7 +901,7 @@ void overlayFrame(void* device) {
     pluginsRunQueued();
     bridgeDeliver();
     const bool pluginCaptureNow = (hostFlagsAll() & HORIZON_HOST_FLAG_CAPTURE) != 0;
-    toastsStep(captureActive() || pluginCaptureNow);
+    toastsStep(captureActive() || pluginCaptureNow || photoHide());
     // Competition Patch loaded after the start (checked at most once a second): from now on the host treats it as
     // loaded (no input touched, solo-only plugins pause while a run goes)
     if (inputHandsOff() && !state().competitionPatch) state().competitionPatch = true;
@@ -852,7 +950,8 @@ void overlayFrame(void* device) {
         pluginsSaveSettings(false);
         return;
     }
-    const bool pluginCapture = (hostFlagsAll() & HORIZON_HOST_FLAG_CAPTURE) != 0; // a plugin takes a photo/video
+    const bool photo = photoHide() && !g_menu;                                    // photo mode, the menu closed
+    const bool pluginCapture = (hostFlagsAll() & HORIZON_HOST_FLAG_CAPTURE) != 0 || photo; // a plugin takes a photo/video
     const bool top = g_barEnabled && !pluginCapture && fg && mouseAtTop();
     bool anyOverlay = panelsWantFrame(g_menu) || ui::anyPluginWindowOpen();
     for (auto& up : plugins())
@@ -875,7 +974,22 @@ void overlayFrame(void* device) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     ImGui::GetIO().MouseDrawCursor = g_menu || g_layout || g_barShown || g_pluginWinShown;
+    {
+        // ABI 1.9: the menu's glass for plugins (read every frame)
+        float bw = 0.0f, bh = 0.0f;
+        const unsigned long long tex = ui::blurTexture(&bw, &bh);
+        const bool blur = blurSetting();
+        g_style.menu_flags = (ui::menuFullscreen(menuModeSetting(), ui::theme()) ? HORIZON_MENU_FULLSCREEN : 0u) | (blur ? HORIZON_MENU_BLUR : 0u);
+        g_style.menu_blur = g_menu && blur && tex ? reinterpret_cast<void*>(static_cast<uintptr_t>(tex)) : nullptr;
+        g_style.menu_blur_w = g_style.menu_blur ? bw : 0.0f;
+        g_style.menu_blur_h = g_style.menu_blur ? bh : 0.0f;
+        g_style.menu_tint.a = ui::tokens().menuTint.a; // the player's Background, also when it changed this frame
+        // ABI 1.10: the player's widget background (General), as the host's widget boxes use it
+        const int wo = hostSettingInt("widgets.opacity", 65);
+        g_style.widget_alpha = static_cast<float>(wo < 20 ? 20 : wo > 100 ? 100 : wo) / 65.0f;
+    }
     pluginsDrawOverlays();
+    if (photo) hideWindowsSoFar();
     if (g_testFault) {
         // tests\host_test.cpp: host code throws inside an open window, as a broken host draw would
         g_testFault = false;
@@ -887,7 +1001,8 @@ void overlayFrame(void* device) {
     PanelsFrame pf;
     pf.layout = g_layout;
     pf.iconsClickable = !racing(); // a minimised widget's edge icon only takes a click outside a race
-    if (!g_menu) g_panelsShown = panelsDrawWindows(pf);
+    if (!g_menu && !photo) g_panelsShown = panelsDrawWindows(pf);
+    else if (photo) g_panelsShown = false;
     if (g_layout) panelsDrawLayout();
     const ui::Model model = buildModel();
     static ui::Actions actions = makeActions();
@@ -899,9 +1014,11 @@ void overlayFrame(void* device) {
         ui::drawMenu(model, actions, &open);
         if (!open) setMenuOpen(false, "the menu");
         pf.menuOpen = true;
-        g_panelsShown = panelsDrawWindows(pf); // above the menu, so they can be moved and set up
+        // above the menu, so they can be moved and set up; not over the first-start screen (2026-11-27: Records showed over it
+        // in the game's main menu)
+        g_panelsShown = g_welcome ? false : panelsDrawWindows(pf);
     }
-    g_pluginWinShown = ui::drawPluginWindows(model, actions); // free plugin windows, above the menu and the dim layer
+    g_pluginWinShown = photo ? false : ui::drawPluginWindows(model, actions); // free plugin windows, above the menu and the dim layer
     if (toasts) toastsDraw();
     ImGui::EndFrame();
     ImGui::Render();
@@ -1000,4 +1117,30 @@ extern "C" __declspec(dllexport) void __cdecl HorizonHost_SetCaptureActive(int a
     if (InterlockedExchange(&g_captureOn, v) != v) HLOG("capture: %s (HorizonHost_SetCaptureActive)", v ? "on, Horizon UI hidden" : "off");
 }
 
+// ABI minor 10, for mods next to the host (TMVS standalone): photo mode on/off. Every widget, panel, the bar and toasts
+// leave the screen while it is on and the menu is closed. Heartbeat: call it every frame; it ends 10 s after the last call.
+extern "C" __declspec(dllexport) void __cdecl HorizonHost_SetPhotoMode(int on) {
+    using namespace horizon;
+    g_photoLast = GetTickCount64();
+    const LONG v = on ? 1 : 0;
+    if (InterlockedExchange(&g_photoOn, v) != v) HLOG("photo mode: %s (HorizonHost_SetPhotoMode)", v ? "on, widgets hidden" : "off");
+}
+
 extern "C" __declspec(dllexport) uint32_t __cdecl HorizonHost_Version(void) { return horizon::kHostVersionNum; }
+
+// For mods that draw their own menu (TMVS): the game picture in the back buffer right now, blurred like the Horizon menu's
+// glass. Call it on the render thread, outside BeginScene/EndScene, right before drawing the menu (later the back buffer
+// holds the menu itself). Returns the IDirect3DTexture9* (a quarter of the back buffer, *w x *h; valid until the next
+// call or the next Reset; do not Release it), NULL when the player has Blur off or the device cannot. Draw it over the
+// whole screen, then a tint (Stadium rgba(6,12,16,.62), Exchange rgba(20,20,20,.60)). See docs/plugin-abi.md.
+extern "C" __declspec(dllexport) void* __cdecl HorizonHost_BlurNow(void* device, int* w, int* h) {
+    using namespace horizon;
+    if (w) *w = 0;
+    if (h) *h = 0;
+    if (!device || g_uiOff || !blurSetting() || !ui::blurUpdate(device)) return nullptr;
+    float bw = 0.0f, bh = 0.0f;
+    const unsigned long long tex = ui::blurTexture(&bw, &bh);
+    if (w) *w = static_cast<int>(bw);
+    if (h) *h = static_cast<int>(bh);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(tex));
+}

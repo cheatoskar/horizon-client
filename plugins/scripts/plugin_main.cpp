@@ -54,6 +54,20 @@ ImVec4 text2() { return tok(&HorizonStyle::text2, ImVec4(0.77f, 0.79f, 0.82f, 1.
 ImVec4 okc() { return tok(&HorizonStyle::ok, ImVec4(0.24f, 0.86f, 0.52f, 1.0f)); }
 ImVec4 warn() { return tok(&HorizonStyle::warn, ImVec4(0.95f, 0.76f, 0.31f, 1.0f)); }
 ImVec4 bad() { return tok(&HorizonStyle::bad, ImVec4(1.0f, 0.36f, 0.36f, 1.0f)); }
+// the theme's corners, rows and chips (ABI 1.8, Stadium square); fallbacks: the look of older hosts
+bool themed() {
+    const HorizonStyle* s = g_host && g_host->style ? g_host->style() : nullptr;
+    return HORIZON_STYLE_HAS(s, theme);
+}
+float themeRadius(float fallback) { return themed() ? g_host->style()->radius_sm : fallback; }
+float pillRadius(float h) { return themed() ? std::min(g_host->style()->radius_pill, h * 0.5f) : h * 0.5f; }
+ImVec4 rowColour(bool selected, float fallbackAlpha) {
+    if (themed()) {
+        const HorizonColor c = selected ? g_host->style()->row_selected : g_host->style()->row;
+        if (c.a > 0.0f) return horizon_color(c);
+    }
+    return ImVec4(1.0f, 1.0f, 1.0f, fallbackAlpha);
+}
 float uiScale() {
     const HorizonStyle* s = style();
     return (s && s->scale > 0.0f) ? s->scale : 1.0f;
@@ -109,7 +123,7 @@ void chip(const char* label, ImVec4 c) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const ImVec2 size = chipSize(label);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.07f)), size.y * 0.5f);
+    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.07f)), pillRadius(size.y));
     dl->AddText(ImVec2(p.x + pad.x, p.y + pad.y), ImGui::ColorConvertFloat4ToU32(c), label);
     ImGui::Dummy(size);
 }
@@ -415,13 +429,13 @@ void drawScriptsTab() {
                 g_host->set_string(g_host->plugin, "Selected", g_selected.c_str()); // the tab opens on it next time
             }
             const bool hov = ImGui::IsItemHovered();
-            const float rr = 8.0f * s;
+            const float rr = themeRadius(8.0f * s);
             if (selected) {
-                dl->AddRectFilled(rowPos, ImVec2(rowPos.x + rowW, rowPos.y + rowH), ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.07f)), rr);
+                dl->AddRectFilled(rowPos, ImVec2(rowPos.x + rowW, rowPos.y + rowH), ImGui::GetColorU32(rowColour(true, 0.07f)), rr);
                 dl->AddRectFilled(ImVec2(rowPos.x, rowPos.y + rowH * 0.25f), ImVec2(rowPos.x + 3.0f * s, rowPos.y + rowH * 0.75f),
                                   ImGui::ColorConvertFloat4ToU32(accent()), 2.0f * s);
             } else if (hov) {
-                dl->AddRectFilled(rowPos, ImVec2(rowPos.x + rowW, rowPos.y + rowH), ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.04f)), rr);
+                dl->AddRectFilled(rowPos, ImVec2(rowPos.x + rowW, rowPos.y + rowH), ImGui::GetColorU32(rowColour(false, 0.04f)), rr);
             }
             ImGui::SetCursorScreenPos(ImVec2(rowPos.x + 8.0f * s, rowPos.y + (rowH - ImGui::GetFrameHeight()) * 0.5f));
             bool on = sc.enabled;
@@ -592,7 +606,7 @@ static const HorizonPluginInfo kInfo = {
     HORIZON_ABI,
     "scripts",
     "Horizon Scripts",
-    "0.2.1",
+    "0.2.2",
     HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL | HORIZON_GAME_TMNF | HORIZON_GAME_TMUF,
     HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS | HORIZON_CAP_GAME_CONTROL, // page = two panels (ABI 1.2), no DrawMenu
     HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,

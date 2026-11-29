@@ -13,3 +13,11 @@
 
 // Icon font (Lucide subset, ISC): merged into every host font, see src/host/ui/ui_style.cpp.
 120 RCDATA "assets/lucide-subset.ttf"
+
+// Stadium theme fonts (SIL OFL 1.1, from github.com/google/fonts ofl/barlow and ofl/barlowcondensed, licence in
+// assets/fonts/OFL-Barlow.txt): titles, labels and body text, see src/host/ui/ui_style.cpp.
+121 RCDATA "assets/fonts/BarlowCondensed-ExtraBoldItalic.ttf"
+122 RCDATA "assets/fonts/BarlowCondensed-Bold.ttf"
+123 RCDATA "assets/fonts/Barlow-Regular.ttf"
+124 RCDATA "assets/fonts/Barlow-Medium.ttf"
+125 RCDATA "assets/fonts/Barlow-SemiBold.ttf"

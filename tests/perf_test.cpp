@@ -13,6 +13,8 @@
 //   perf_test limit <a.txt> <fps>          measured average frame time within 4 % of 1000/fps
 // Exit code 0 = passed.
 #include <windows.h>
+
+#include <algorithm>
 #include <d3d9.h>
 #include <wincodec.h>
 
@@ -23,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "../plugins/performance/cpuprof.h"
 #include "../plugins/performance/gpusync.h"
 #include "../plugins/performance/perf_core.h"
 #include "../plugins/performance/series.h"
@@ -967,6 +970,130 @@ static void testPresets() {
     CHECK(perf::presetOptions(perf::PresetSmooth, 60, none).threadCores == 0 && perf::presetOptions(perf::PresetSmooth, 60, none).mmcss == 0);
 }
 // Cpu/Gpu synchro: names, ring <-> value, and the edit of the 2006 games' text Default.SystemConfig.Gbx.
+// CPU profile: the pure analysis on made-up samples, then the live sampler on a busy thread of this program.
+static volatile LONG g_spinStop = 0;
+static DWORD WINAPI spinThread(void*) {
+    volatile unsigned x = 0;
+    while (!g_spinStop) x = x * 1664525u + 1013904223u;
+    return 0;
+}
+
+static void testCpuProfile() {
+    using namespace perf::cpuprof;
+    std::vector<ModuleInfo> mods(3);
+    mods[0].base = 0x400000; mods[0].size = 0x100000; mods[0].name = "TmForever.exe"; mods[0].exe = true;
+    mods[1].base = 0x10000000; mods[1].size = 0x10000; mods[1].name = "KimMod.dll";
+    mods[2].base = 0x77000000; mods[2].size = 0x100000; mods[2].name = "ntdll.dll";
+    CHECK(moduleIndex(mods, 0x400010) == 0 && moduleIndex(mods, 0x1000ffff) == 1 && moduleIndex(mods, 0x1001000) == -1);
+    // frames: ten of 10 ms, then one of 120 ms (a spike), then one of 10 ms
+    std::vector<double> ends;
+    double t = 0;
+    ends.push_back(t);
+    for (int i = 0; i < 10; i++) ends.push_back(t += 0.010);
+    ends.push_back(t += 0.120);
+    ends.push_back(t += 0.010);
+    std::vector<Sample> samples;
+    auto add = [&](double at, uint32_t pc, uint32_t caller) {
+        Sample sm;
+        sm.t = at;
+        sm.pc = pc;
+        sm.callers[0] = caller;
+        samples.push_back(sm);
+    };
+    for (int i = 0; i < 100; i++) add(0.0005 + i * 0.001, 0x401234, 0);                 // normal frames: the exe
+    for (int i = 0; i < 100; i++) add(0.1005 + i * 0.001, i < 90 ? 0x10000420 : 0x401234, 0x401500); // the spike: KimMod, called by the exe
+    for (int i = 0; i < 10; i++) add(0.2205 + i * 0.001, 0x77001000, 0x10000100);        // the last frame: ntdll called from KimMod
+    std::sort(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) { return a.t < b.t; });
+    const Analysis a = analyze(samples, ends, mods, 50.0);
+    CHECK(a.samples == 210 && a.frames == 12);
+    CHECK(!a.modules.empty() && a.modules[0].module == 0 && a.modules[0].self == 110);  // the exe: 100 + 10 in the spike
+    CHECK(a.modules.size() == 3 && a.modules[1].module == 1 && a.modules[1].self == 90);
+    // inclusive: the exe is on the stack of every spike sample too, KimMod also under the ntdll samples
+    bool exeIncl = false, kimIncl = false;
+    for (const ModuleShare& m : a.modules) {
+        if (m.module == 0) exeIncl = m.inclusive == 200;
+        if (m.module == 1) kimIncl = m.inclusive == 100;
+    }
+    CHECK(exeIncl && kimIncl);
+    CHECK(!a.top.empty() && a.top[0].start == 0x401200 && a.top[0].samples == 110);    // 256-byte buckets
+    CHECK(a.spikes.size() == 1);
+    if (!a.spikes.empty()) {
+        CHECK(approx(a.spikes[0].ms, 120.0, 0.01) && a.spikes[0].samples == 100);
+        CHECK(a.spikes[0].modules[0].module == 1 && a.spikes[0].modules[0].self == 90);  // the spike was KimMod
+    }
+    const auto name = [&mods](uint32_t addr) { return mods[0].base <= addr && addr < mods[0].base + mods[0].size ? std::string("VA x") : std::string(); };
+    const std::string csv = reportCsv(a, mods, name);
+    CHECK(csv.find("kind,frame_ms,module,offset,name,samples,percent") == 0);
+    CHECK(csv.find("module_self,,TmForever.exe,,,110,52.4") != std::string::npos);
+    CHECK(csv.find("spike_module,120.0,KimMod.dll,,,90,90.0") != std::string::npos);
+    CHECK(csv.find("code,,TmForever.exe,+00001200,VA x,110,52.4") != std::string::npos);
+    const std::string json = reportJson(a, mods, name);
+    CHECK(json.find("\"spikes\":[{") != std::string::npos && json.find("\"module\":\"KimMod.dll\"") != std::string::npos);
+    CHECK(summaryLine(a, mods) == "TmForever.exe 52.4%, KimMod.dll 42.9%, ntdll.dll 4.8%");
+    const std::string raw = samplesCsv(samples, ends, mods);
+    CHECK(raw.find("t_s,frame_ms,module,offset,c1_module,c1_offset,") == 0);
+    CHECK(raw.find("0.1000,120.0,KimMod.dll,00000420,TmForever.exe,00001500,,") != std::string::npos); // a spike sample, its caller
+    CHECK(raw.find("ntdll.dll,00001000,KimMod.dll,00000100") != std::string::npos);
+
+    // live: sample a spinning thread of this program for a second; its time is in perf_test.exe
+    g_spinStop = 0;
+    DWORD tid = 0;
+    HANDLE th = CreateThread(nullptr, 0, spinThread, nullptr, 0, &tid);
+    CHECK(th != nullptr && start(tid, 1.0));
+    for (int i = 0; i < 40 && running(); i++) {
+        frame();
+        Sleep(50);
+    }
+    for (int i = 0; i < 60 && running(); i++) Sleep(50);
+    std::vector<Sample> ls;
+    std::vector<double> lf;
+    std::vector<ModuleInfo> lm;
+    CHECK(!running() && take(&ls, &lf, &lm));
+    g_spinStop = 1;
+    if (th) {
+        WaitForSingleObject(th, 2000);
+        CloseHandle(th);
+    }
+    const Analysis la = analyze(ls, lf, lm, 50.0);
+    printf("  cpu profile live: %d samples in %.2f s, %d frame ends, top %s\n", la.samples, la.seconds, static_cast<int>(lf.size()),
+           summaryLine(la, lm).c_str());
+    CHECK(la.samples > 200);                                                 // ~1000 a second (at least a few hundred)
+    CHECK(!la.modules.empty() && la.modules[0].module >= 0 && lm[static_cast<size_t>(la.modules[0].module)].exe); // the spin loop: this exe
+    CHECK(!take(&ls, &lf, &lm));                                             // taken once
+    // the plugin's path: the game thread starts the profile of itself (menu button, Init) - 2026-11-27 "Could not start"
+    {
+        CHECK(start(GetCurrentThreadId(), 0.5));
+        CHECK(lastError()[0] == 0);
+        const ULONGLONG until = GetTickCount64() + 2000;
+        volatile unsigned spin = 0;
+        while (running() && GetTickCount64() < until) {
+            for (int k = 0; k < 100000; k++) spin = spin * 3u + 1u;
+            frame();
+        }
+        CHECK(!running() && take(&ls, &lf, &lm) && ls.size() > 100);
+        CHECK(!start(0, 1.0) && strstr(lastError(), "not known") != nullptr);
+    }
+    // the Reset profile samples through a Reset (busy); the others pause then
+    g_spinStop = 0;
+    th = CreateThread(nullptr, 0, spinThread, nullptr, 0, &tid);
+    setBusy(true);
+    CHECK(th != nullptr && start(tid, 0.5, "resetprofile", true));
+    CHECK(strcmp(kind(), "resetprofile") == 0);
+    for (int i = 0; i < 60 && running(); i++) Sleep(50);
+    setBusy(false);
+    CHECK(!running() && take(&ls, &lf, &lm) && ls.size() > 100);
+    setBusy(true);
+    CHECK(start(tid, 0.3, "cpuprofile", false));
+    for (int i = 0; i < 60 && running(); i++) Sleep(50);
+    setBusy(false);
+    CHECK(!running() && take(&ls, &lf, &lm) && ls.empty());                   // busy: nothing sampled
+    g_spinStop = 1;
+    if (th) {
+        WaitForSingleObject(th, 2000);
+        CloseHandle(th);
+    }
+}
+
 static void testGpuSync() {
     namespace gs = perf::gpusync;
     // every value survives value -> SyncGpuInit arguments -> ring the engine builds -> value
@@ -1025,6 +1152,7 @@ static void testGpuSync() {
 
 static int unit() {
     testGpuSync();
+    testCpuProfile();
     testStats();
     testSkipAndStart();
     testRing();

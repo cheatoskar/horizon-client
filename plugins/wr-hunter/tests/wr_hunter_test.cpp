@@ -101,6 +101,10 @@ void testSplits() {
           "JSON round trip keeps everything");
     check(!wrh::fromJson("{oops", &back), "bad JSON refused");
     check(wrh::fileKey("a/b:c") == "a_b_c" && wrh::localKey("A01", 24000).compare(0, 6, "local-") == 0, "file keys");
+    check(wrh::replayFileName("A01 - Race", "Wirtual") == "A01 - Race - Wirtual.Replay.Gbx", "replay file name keeps safe characters");
+    check(wrh::replayFileName("a/b\\c:d*e?", "x|y") == "a_b_c_d_e_ - x_y.Replay.Gbx", "replay file name replaces path characters");
+    check(wrh::replayFileName("", "  ..") == "TMX record - record.Replay.Gbx", "replay file name never empty");
+    check(wrh::replayFileName(std::string(100, 'a'), "d").size() == 40 + 3 + 1 + 11, "replay file name parts are cut at 40");
 }
 
 void testIdTable() {
@@ -228,6 +232,13 @@ void testReader() {
     r.poll(m, race);
     ck::GhostTimes gt;
     check(r.bestGhost(m, &gt) && gt.raceTime == 9000 && gt.cps.size() == 2, "ghost times read");
+    std::vector<ck::GhostTimes> all;
+    check(r.raceGhosts(m, &all) && all.size() == 1 && all[0].raceTime == 9000 && all[0].cps == std::vector<int>({4000, 9000}),
+          "race ghost list read");
+    m.u32(race + L.raceGhosts, 0);
+    check(r.raceGhosts(m, &all) && all.empty(), "empty race ghost list is a read list");
+    m.u32(race + L.raceGhosts, 1);
+    check(!ck::Reader(L).raceGhosts(m, &all), "no race: the list is unknown");
 
     // layout resolution by name
     std::string log;
@@ -393,7 +404,129 @@ void testCpEvents() {
     check(wrh::saneSplits({1, 2, 3}) && !wrh::saneSplits({1, 1}) && !wrh::saneSplits({}) && !wrh::saneSplits({-1, 5}), "sane split lists");
 }
 
+void testTopList() {
+    const std::string json =
+        "{\"ok\":true,\"found\":true,\"site\":\"tmuf.exchange\",\"trackId\":5,\"more\":true,\"records\":["
+        "{\"rank\":1,\"time\":24420,\"player\":\"$o$f00Wr\",\"replayId\":201},"
+        "{\"rank\":2,\"time\":24600,\"player\":\"Two\",\"replayId\":203},"
+        "{\"rank\":3,\"time\":0,\"player\":\"bad\",\"replayId\":9},"
+        "{\"rank\":4,\"time\":24800,\"replayId\":205}]}";
+    wrh::TopList t;
+    check(wrh::parseTopList(json, &t), "top list parses");
+    check(t.found && t.more && t.site == "tmuf.exchange" && t.entries.size() == 3, "top list: found, more, the bad row dropped");
+    check(t.entries[0].rank == 1 && t.entries[0].time == 24420 && t.entries[0].replayId == 201 && t.entries[0].player == "$o$f00Wr", "top list: first row");
+    check(t.entries[2].rank == 3 && t.entries[2].player.empty() && t.entries[2].replayId == 205, "top list: ranks are renumbered, no name is empty");
+    wrh::TopList none;
+    check(wrh::parseTopList("{\"ok\":true,\"found\":false,\"records\":[]}", &none) && !none.found && none.entries.empty(), "top list: no records");
+    check(!wrh::parseTopList("{\"ok\":true}", &none) && !wrh::parseTopList("nope", &none), "top list: bad answers refused");
+
+    // the would-be rank of a PB
+    check(wrh::rankAmong(t, 24000).rank == 1 && !wrh::rankAmong(t, 24000).atLeast, "rank: faster than all is #1");
+    check(wrh::rankAmong(t, 24500).rank == 2, "rank: between #1 and #2 is #2");
+    check(wrh::rankAmong(t, 24420).rank == 2, "rank: a tie stays behind the listed time");
+    check(wrh::rankAmong(t, 24800).rank == 4 && !wrh::rankAmong(t, 24800).atLeast, "rank: tie with the last listed time is #4");
+    check(wrh::rankAmong(t, 30000).rank == 4 && wrh::rankAmong(t, 30000).atLeast, "rank: slower than all and TMX has more is #4+");
+    t.more = false;
+    check(!wrh::rankAmong(t, 30000).atLeast, "rank: slower than all, nothing more: exact");
+    check(wrh::rankAmong(t, -1).rank == 0 && wrh::rankAmong(t, 0).rank == 0, "rank: no PB has no rank");
+    check(wrh::rankText(wrh::rankAmong(t, 24500)) == "#2" && wrh::rankText(wrh::rankAmong(t, -1)) == "-", "rank text");
+    t.more = true;
+    check(wrh::rankText(wrh::rankAmong(t, 99999)) == "#4+", "rank text: at least");
+    check(wrh::rankAmong(wrh::TopList(), 5000).rank == 1, "rank: an empty list puts the PB first");
+}
+
+void testRaceButton() {
+    using wrh::RaceAction;
+    const int menu = 1, solo = 2, end = 3, net = 4, editor = 6;
+    // TMNF/TMUF with a 1.6 host: ghost into the solo race (also on the end screen), Play against from the menu
+    check(wrh::raceButton(false, false, solo, true, true, false).action == RaceAction::AddGhost, "race button: Forever solo race adds the ghost");
+    check(wrh::raceButton(false, false, end, true, true, false).action == RaceAction::AddGhost, "race button: Forever end screen adds the ghost");
+    check(wrh::raceButton(false, false, menu, true, true, false).action == RaceAction::HandToMenu, "race button: Forever menu keeps Play against");
+    // older host: only from the menu
+    const wrh::RaceButton old = wrh::raceButton(false, false, solo, true, false, false);
+    check(old.action == RaceAction::Blocked && *old.why, "race button: Forever without ABI 1.6 is blocked in a race");
+    // online and Competition Patch: disabled with a reason
+    const wrh::RaceButton on = wrh::raceButton(true, false, net, true, true, false);
+    check(on.action == RaceAction::Blocked && strstr(on.why, "online"), "race button: online");
+    const wrh::RaceButton cp = wrh::raceButton(false, true, solo, true, true, false);
+    check(cp.action == RaceAction::Blocked && strstr(cp.why, "Competition Patch"), "race button: Competition Patch in a race");
+    check(wrh::raceButton(false, true, menu, true, true, false).action == RaceAction::HandToMenu, "race button: Competition Patch in the menu");
+    check(wrh::raceButton(false, false, editor, true, true, false).action == RaceAction::Blocked, "race button: editor");
+    // ESWC/Sunrise/Original: leave the race first, as before
+    check(wrh::raceButton(false, false, solo, false, false, false).action == RaceAction::LeaveRace, "race button: old games leave the race");
+    check(wrh::raceButton(false, false, solo, false, false, true).action == RaceAction::Blocked, "race button: while leaving");
+}
+
+void testRaceGhost() {
+    using wrh::GhostState;
+    wrh::TopList top;
+    top.entries = {{1, 23870, "Wr", 201}, {2, 24010, "Two", 203}, {3, 24130, "Three", 205}};
+    wrh::RaceGhost g;
+    check(wrh::ghostTopRow(g, top) == -1, "raced ghost: none marks no row");
+    const std::vector<int> sp = {8000, 16000, 24010};
+    // added after the finish: pending until the next run starts
+    wrh::ghostAdded(&g, wrh::ghostLabel(2, "Two"), 24010, sp, 203, false);
+    check(g.state == GhostState::Pending && g.name == "#2 Two", "raced ghost: at restart is pending");
+    check(wrh::ghostTopRow(g, top) == 1, "raced ghost: its row by replay id");
+    wrh::ghostRunStarted(&g);
+    check(g.state == GhostState::Racing, "raced ghost: the restart makes it racing");
+    // the race's list: the medal ghost and mine
+    std::vector<int> times = {25000, 24010};
+    std::vector<std::vector<int>> cps = {{9000, 17000, 25000}, sp};
+    check(!wrh::ghostListSeen(&g, true, times, cps) && g.state == GhostState::Racing, "raced ghost: still in the list");
+    check(!wrh::ghostListSeen(&g, false, {}, {}) && g.state == GhostState::Racing, "raced ghost: unreadable list changes nothing");
+    // another ghost with the same time but other checkpoints is not mine
+    check(wrh::ghostListSeen(&g, true, {24010}, {{8100, 16000, 24010}}) && g.state == GhostState::None, "raced ghost: gone when only a twin is left");
+    // the list rebuilt without it (race ended / opponents picked again)
+    wrh::ghostAdded(&g, "#2 Two", 24010, sp, 203, true);
+    check(g.state == GhostState::Racing, "raced ghost: live add is racing at once");
+    check(wrh::ghostListSeen(&g, true, {25000}, {{9000, 17000, 25000}}) && g.state == GhostState::None && wrh::ghostTopRow(g, top) == -1,
+          "raced ghost: gone from the list clears the mark");
+    // checkpoints not readable: the time decides
+    wrh::ghostAdded(&g, "#2 Two", 24010, sp, 203, true);
+    check(!wrh::ghostListSeen(&g, true, {24010}, {{}}), "raced ghost: time alone when the checkpoints are unreadable");
+    check(!wrh::ghostListSeen(&g, true, {24010}, {{16000, 24010}}), "raced ghost: time alone when the checkpoint counts differ");
+    // the TMX record (no replay id): the row with its time; a row id that is not listed marks nothing
+    wrh::ghostAdded(&g, wrh::ghostLabel(1, "Wr"), 23870, {23870}, 0, true);
+    check(wrh::ghostTopRow(g, top) == 0 && g.name == "#1 Wr", "raced ghost: the record by its time");
+    wrh::ghostAdded(&g, "#9 X", 23870, {23870}, 999, true);
+    check(wrh::ghostTopRow(g, top) == -1, "raced ghost: an unlisted replay marks no row");
+    check(wrh::ghostLabel(3, "") == "TMX #3" && wrh::ghostLabel(0, "") == "TMX ghost" && wrh::ghostLabel(0, "Me") == "Me", "raced ghost: labels");
+}
+
 } // namespace
+
+void testNextSite() {
+    const std::vector<std::string> united = {"tmuf", "tmnf"};
+    check(wrh::nextSite(united, "tmuf") == "tmnf", "United: TMNF-X after TMUF-X");
+    check(wrh::nextSite(united, "tmnf").empty(), "United: nothing after TMNF-X");
+    check(wrh::nextSite({"tmnf"}, "tmnf").empty() && wrh::nextSite({}, "tmuf").empty(), "one exchange: no retry");
+}
+
+void testLostToRespawns() {
+    using wrh::lostToRespawns;
+    check(lostToRespawns({10000, 20000, 30000}, {}) == 0, "no respawns: nothing lost");
+    check(lostToRespawns({10000, 20000, 30000}, {12500}) == 2500, "one respawn: time since the last checkpoint");
+    check(lostToRespawns({10000, 20000}, {12000, 13500, 16000}) == 2000 + 1500 + 2500, "respawns at one checkpoint chain from the previous respawn");
+    check(lostToRespawns({10000, 20000}, {12000, 25000}) == 2000 + 5000, "a respawn after the next checkpoint counts from that one");
+    check(lostToRespawns({10000}, {3000, 4500}) == 3000 + 1500, "before the first checkpoint: from the start, then chained");
+    // multilap: laps are checkpoints in the list (CP1, CP2, lap, CP1, CP2, lap ...)
+    check(lostToRespawns({8000, 16000, 24000, 32000, 40000}, {26000, 41000}) == 2000 + 1000, "multilap: the lap line is a checkpoint");
+    check(lostToRespawns({10000}, {10000}) == 0, "a respawn right at the checkpoint loses nothing");
+    check(wrh::lostText(2310, 3) == "-2.31 s from 3 respawns" && wrh::lostText(500, 1) == "-0.50 s from 1 respawn" && wrh::lostText(0, 0).empty(),
+          "lost text");
+    wrh::MapStats st;
+    st.key = "k";
+    wrh::RunRecord r;
+    r.at = 1;
+    r.time = 50000;
+    r.splits = {50000};
+    r.respawns = 3;
+    r.lost = 2310;
+    st.runs.push_back(r);
+    wrh::MapStats back;
+    check(wrh::fromJson(wrh::toJson(st), &back) && back.runs.size() == 1 && back.runs[0].lost == 2310, "lost time kept in the history");
+}
 
 int main() {
     testSplits();
@@ -401,6 +534,11 @@ int main() {
     testIdTable();
     testReader();
     testReplay();
+    testTopList();
+    testNextSite();
+    testLostToRespawns();
+    testRaceButton();
+    testRaceGhost();
     printf("wr_hunter_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail;
 }

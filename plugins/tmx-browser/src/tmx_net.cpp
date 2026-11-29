@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include "common/exit_safe_thread.h" // processExiting
+
 #include <d3d9.h>
 
 #include <algorithm>
@@ -137,6 +139,16 @@ void Net::cancelAll() {
 size_t Net::queued() const {
     std::lock_guard<std::mutex> lock(m_);
     return q_[0].size() + q_[1].size();
+}
+
+Net::~Net() {
+    if (horizon::processExiting()) {
+        for (std::thread& t : threads_)
+            if (t.joinable()) t.detach();
+        session_ = nullptr; // leaked on purpose
+        return;
+    }
+    stop();
 }
 
 void Net::stop() {

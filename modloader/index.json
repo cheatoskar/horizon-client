@@ -1,0 +1,28 @@
+{
+  "api": 1,
+  "game": "TmForever",
+  "products": {
+    "Horizon Host": {
+      "name": "Horizon Client",
+      "author": "cheatoskar",
+      "type": "modification",
+      "description": "In-game menu and modules of TM Horizon. Open the menu with Insert. Never touches timing, physics, input or replays.",
+      "icon_link": "https://cheatoskar.github.io/horizon-client/modloader/icon.png",
+      "homepage": "https://github.com/cheatoskar/horizon-client",
+      "versions": {
+        "0.4.0": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.0/Horizon-Client-0.4.0-TMLoader.zip",
+          "hash_sha256": "b0143db854661761312d0f65210c6c99afbf90113fca271e42349b0d1b856f72",
+          "changelog": "Horizon Client 0.4.0: United Forever recognised under TMLoader (TMUF-X in every module), TMX Browser site switch and search by ID or link, WR Hunter run widgets (Checkpoints, Respawns, No respawns), respawn events on TMNF/TMUF, CPU profile in Horizon Performance, no quit hang. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.0"
+        }
+      }
+    }
+  }
+}

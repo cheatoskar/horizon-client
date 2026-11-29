@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "ui_theme.h"
+
 struct ImFont;
 
 // rpcndr.h (pulled in by shellapi.h / OLE headers) defines "small" as char.
@@ -17,47 +19,57 @@ struct ImFont;
 namespace horizon {
 namespace ui {
 
-// TM Horizon design tokens (tm-hub-mono packages/shared/src/tokens.ts), RGBA 0..1.
-struct Rgba {
-    float r, g, b, a;
-};
-struct Tokens {
-    Rgba accent{1.0f, 0.42f, 0.10f, 1.0f};    // #ff6b1a
-    Rgba accent2{1.0f, 0.54f, 0.27f, 1.0f};   // #ff8a45
-    Rgba accent3{1.0f, 0.69f, 0.37f, 1.0f};   // #ffb15e
-    Rgba accentInk{0.10f, 0.04f, 0.01f, 1.0f}; // #1a0b02
-    Rgba ok{0.24f, 0.86f, 0.52f, 1.0f};       // #3ddc84
-    Rgba warn{0.95f, 0.76f, 0.31f, 1.0f};     // #f2c14e
-    Rgba bad{1.0f, 0.36f, 0.36f, 1.0f};       // #ff5d5d
-    Rgba bg{0.039f, 0.047f, 0.067f, 0.97f};   // #0a0c11
-    Rgba bg2{0.063f, 0.075f, 0.102f, 1.0f};   // #10131a
-    Rgba surface{0.106f, 0.118f, 0.141f, 1.0f}; // #1b1e24
-    Rgba text{0.933f, 0.941f, 0.953f, 1.0f};  // #eef0f3
-    Rgba text2{0.765f, 0.788f, 0.820f, 1.0f}; // #c3c9d1
-    Rgba muted{0.557f, 0.592f, 0.639f, 1.0f}; // #8e97a3
-    float radiusSm = 10.0f, radius = 14.0f, radiusLg = 20.0f; // unscaled px
-};
+// The theme in use (Stadium, Exchange or Classic, ui_theme.h) for the running game. Stadium until setTheme is called.
 const Tokens& tokens();
+int theme();
+// Picks the theme (kTheme*) and the game (HORIZON_GAME_* bit, for Exchange's accent). Returns true when the tokens
+// changed: the caller then rebuilds fonts (reloadFonts), the style (applyStyle) and HorizonStyle, between frames.
+bool setTheme(int theme, unsigned game);
 
+// Seven fonts in a fixed order, the same count in both themes, so a theme switch rebuilds them inside the same
+// ImFont objects (plugins keep the pointers from HorizonStyle).
 struct Fonts {
-    ImFont* body = nullptr;    // Segoe UI ~16 px
-    ImFont* bodyBold = nullptr; // Segoe UI Semibold ~16 px
-    ImFont* title = nullptr;   // display font (Bahnschrift, the closest Windows font to Barlow Condensed) ~28 px
-    ImFont* small = nullptr;   // Segoe UI ~13 px
-    ImFont* mono = nullptr;    // Consolas / Cascadia Mono ~14 px
+    ImFont* body = nullptr;     // Stadium: Barlow 16 px; Exchange: Segoe UI 16 px
+    ImFont* bodyBold = nullptr; // Barlow SemiBold / Segoe UI Semibold
+    ImFont* title = nullptr;    // Barlow Condensed ExtraBold Italic ~30 px / Segoe UI Bold ~26 px
+    ImFont* small = nullptr;    // Barlow Medium / Segoe UI ~13 px
+    ImFont* mono = nullptr;     // Consolas ~14 px
+    ImFont* label = nullptr;    // labels, tabs, buttons: Barlow Condensed Bold / Segoe UI Semibold
+    ImFont* display = nullptr;  // big titles: Barlow Condensed ExtraBold Italic ~44 px / Segoe UI Bold ~30 px
 };
-// Adds the fonts to the current context's atlas (call once, before the backend builds the atlas).
+// Adds the theme's fonts to the current context's atlas (call once, before the backend builds the atlas).
 // scale: 1.0 at 1080p window height (host passes clamp(height/1080, 1, 2)).
 void loadFonts(float scale);
-// Builds the fonts again at a new scale between two frames. The ImFont objects stay the same (plugins keep
+// Builds the fonts again (a new scale or theme) between two frames. The ImFont objects stay the same (plugins keep
 // the pointers from HorizonStyle); the caller drops the backend's font texture so it is made again.
 void reloadFonts(float scale);
 // Where to read the icon font from when host.dll has no resource (the UI preview). Call before loadFonts.
 void setIconFontFile(const std::string& path);
+// Folder with the bundled theme fonts (assets\fonts\) when host.dll has no resources (the previews).
+void setFontFolder(const std::string& path);
 const Fonts& fonts();
 float scale();
 // Colours, rounding, spacing of the current context's ImGuiStyle from tokens(), scaled.
 void applyStyle(float scale);
+// The theme as a HorizonStyle (ABI 1.8): tokens, scaled radii, fonts. The host hands it to plugins; the menu draws
+// its controls with the same ckui.h shapes from it.
+void fillHorizonStyle(HorizonStyle& out);
+const HorizonStyle* uiStyle();
+// The tokens a theme would have for the running game (the first-start screen draws both).
+Tokens previewTokens(int theme);
+// General -> Display -> Background (kBackground*, ui_theme.h): the alpha of the tint over the game behind the menu, in
+// tokens().menuTint and HorizonStyle.menu_tint. Applies at once.
+int background();
+void setBackground(int level);
+
+// The blurred game behind the menu (ui_blur.cpp, Direct3D 9). blurUpdate copies the back buffer (device: the
+// IDirect3DDevice9*) into a quarter-size texture and blurs it; call it once a frame while the menu is open, before the
+// menu is rendered and outside BeginScene/EndScene. False when it cannot (then the menu shows the plain tint; after
+// a failure it stays off until blurRelease). blurRelease drops every Direct3D object of it: before a Reset, on a new
+// device, at the end. blurTexture: the ImTextureID (0 until the first blurUpdate) and its size.
+bool blurUpdate(void* device);
+void blurRelease();
+unsigned long long blurTexture(float* w = nullptr, float* h = nullptr);
 
 enum class PluginStatus {
     On,            // loaded and running
@@ -78,6 +90,7 @@ struct PanelView {
     bool hud = false;         // a widget (HORIZON_PANEL_HUD): the page header gets a switch for it
     bool onScreen = false;    // the widget is on screen (or minimised to its edge icon)
     bool usable = true;       // its plugin runs, is on and not gated
+    bool ownTabs = false;     // HORIZON_PANEL_OWN_TABS: the plugin navigates its pages itself (Stadium: no tab strip)
 };
 
 struct PluginView {
@@ -181,6 +194,13 @@ struct Model {
     int widgetOpacity = 65;                    // widget background in % (host.json widgets.opacity)
     int menuOpacity = 94;                      // menu background in % (host.json menu.opacity, 50..100)
     int iconStyle = 0;                         // module icons: 0 Distinct (icon.png), 1 Saturn (icon-alt.png)
+    int theme = kThemeStadium;                 // General -> Display: kTheme* (host.json ui.theme)
+    int background = kBackgroundMedium;        // General -> Display -> Background: kBackground* (host.json ui.background)
+    int menuModeSetting = kMenuByTheme;        // General -> Display -> Menu (host.json ui.menu_mode): kMenu*
+    bool menuFullscreen = true;                // what that means now (menuFullscreen(setting, theme))
+    bool blur = true;                          // General -> Display -> Blur (host.json ui.blur)
+    unsigned long long blurTex = 0;            // the blurred game (ImTextureID), 0: none (plain tint)
+    bool welcome = false;                      // the first-start screen instead of the menu
     // Shared setup (General): one setup for every game install of this Windows user
     bool setupAvailable = false;               // false in the test program (no shared folder)
     bool setupShared = false;                  // the switch (applies after a restart)
@@ -223,6 +243,12 @@ struct Actions {
     std::function<void(int pct)> setMenuOpacity;   // menu background 50..100 %
     std::function<void(const std::string& pluginId, const std::string& key, bool show)> setWidgetShown; // header switch
     std::function<void(int style)> setIconStyle;  // 0 Distinct (icon.png), 1 Saturn (icon-alt.png)
+    std::function<void(int theme)> setTheme;      // kTheme*, applied between frames
+    std::function<void(int level)> setBackground; // kBackground*: the tint over the game behind the menu
+    std::function<void(int mode)> setMenuMode;    // kMenuFullscreen / kMenuWindow
+    std::function<void(bool on)> setBlur;         // the blurred game behind the menu
+    std::function<void()> finishWelcome;          // the first-start screen's Start: theme and menu kept, never shown again
+    std::function<void()> showWelcome;            // General -> Welcome: the first-start screen again
     std::function<void(bool on)> setSharedSetup;  // General > Shared setup
     std::function<void()> copySetupFromGame;      // this game's own setup becomes the shared one
     std::function<void()> resetSharedSetup;       // the shared setup back to the defaults

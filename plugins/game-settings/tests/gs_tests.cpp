@@ -12,6 +12,7 @@
 
 #include "../gs_game.h"
 #include "../gs_master.h"
+#include "../gs_window.h"
 
 static int g_fail = 0, g_pass = 0;
 static void check(bool ok, const char* what) {
@@ -402,7 +403,22 @@ static void masterTest() {
     check(true, "volume: stops (twice)");
 }
 
+static void borderlessTests() {
+    const LONG normal = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE | WS_CLIPCHILDREN;
+    const LONG b = gs::borderlessStyle(normal);
+    check((b & WS_POPUP) && !(b & WS_CAPTION) && !(b & WS_SYSMENU) && (b & WS_VISIBLE) && (b & WS_CLIPCHILDREN), "borderless: popup, no frame, other bits kept");
+    check(gs::borderlessExStyle(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_APPWINDOW) == WS_EX_APPWINDOW, "borderless: no edge styles");
+    check(gs::windowedStyle(b, normal) == normal, "back: the saved style");
+    const LONG back = gs::windowedStyle(b, 0);
+    check((back & WS_CAPTION) && !(back & WS_POPUP) && (back & WS_VISIBLE), "back without a saved style: a normal window");
+    check(gs::windowModeOf(true, b, 1920, 1080, 1920, 1080) == gs::kFullscreen, "mode: the game's fullscreen flag first");
+    check(gs::windowModeOf(false, b, 1920, 1080, 1920, 1080) == gs::kBorderless, "mode: no caption, monitor size = borderless");
+    check(gs::windowModeOf(false, normal, 1920, 1080, 1920, 1080) == gs::kWindowed, "mode: a captioned window is windowed");
+    check(gs::windowModeOf(false, b, 1280, 720, 1920, 1080) == gs::kWindowed, "mode: smaller than the monitor is windowed");
+}
+
 int main() {
+    borderlessTests();
     tableTests();
     throttleTests();
     gameTests(gs::eswcTable());

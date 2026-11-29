@@ -104,6 +104,8 @@ Original uses the Sunrise code path (same engine); its addresses are matched sta
 
 Forever never hooks the game or writes game memory, because Competition Patch 2.0 may treat changed code bytes as tampering. The one input exception (host 0.3.2): without Competition Patch the host holds the game's DirectInput keyboard back while it has the keyboard (menu, layout mode, a focused text field), through the method table of the system `dinput8.dll` devices, so Enter and Backspace typed into the menu do not restart or respawn the car; the mouse is never touched there. With Competition Patch loaded the host does nothing with the keyboard: DirectInput is not touched and no key message is held back or made. That also holds when Competition Patch is loaded after the host: `TMCompPatch.dll` is looked for at most once a second; once it is there the original DirectInput functions go back into their slots (one log line) and the host treats the patch as loaded. Everything above is read through reflection member names with every read SEH-guarded. Game states there: `SOLO_RACE` while driving, `END_RACE` once RaceState is finished, `NET_RACE` (online, also with an editor object in the game's editor slot), `EDITOR`, `REPLAY` (replay editor or another race class), `LOADING` (map set, no race yet), `MAIN_MENU`. TMNF/TMUF keep a `CTrackManiaEditorPuzzle` in the editor slot under every solo and network race (as ESWC does): under a race it counts as that race (host 0.3.2; 0.3.1 reported `EDITOR` and play mode editor test then). Replay and editor give no run events. The editor/replay split and the finish time on the end screen are unverified in game (first test).
 
+**Exception (ABI 1.6): a ghost into the running solo race.** `play_map_file` with `HORIZON_PLAY_ADD_GHOST` (TMNF/TMUF, `gamectl::addRaceGhost`) is the one Forever call that writes game data in a race. It does what the game does when a player picks ghost opponents in a solo race (`CTrackManiaRace1P::LoadGhostFromIndex`): the replay is loaded with the game's own loader, its ghost copied and appended to the race's ghost list with the list's own `Add`; the game then drives it like its own opponent ghosts (same look, no line, no checkpoint display of mine, no influence on the car, the time or the physics). Then it rebuilds the game's opponent list on the left (`CTrackManiaRaceInterface::UpdatePositions`, the call the game makes after the player picked opponents), so the ghost is listed with its nickname and time. Writes: the global `CGameCtnChallenge::s_CryptedCheckMedalTimes` (0 during the load, put back afterwards, as the game does) and what the game's functions write themselves. Never with Competition Patch loaded (refused before anything is read from the file), never online (network races refused), never in the editor or a replay; no code byte, vtable or import is changed and nothing is hooked. Every function it calls and every field it uses is checked against the exe's bytes first (`gamectl_ghost.h`); a different exe gets `HORIZON_ERR_NOT_SUPPORTED`.
+
 Notes for ESWC:
 
 - `FINISH` comes right after `CTrackManiaRace::OnFinishLine` returned. `is_pb` is true if the local best changed or the time was below the best before.
@@ -179,10 +181,10 @@ A plugin that renders itself (shaders, post effects) sets `HORIZON_CAP_DEVICE` a
 
 | Function | Use |
 |---|---|
-| `game_info()` | game bit, exe sha256, exe base (rebase link addresses: `base - 0x400000 + link`), folders, host version |
+| `game_info()` | game bit, exe sha256, exe base (rebase link addresses: `base - 0x400000 + link`), folders, host version; ABI 1.11 (check `size`): `variant` (`HORIZON_VARIANT_NATIONS`/`UNITED`: TMLoader runs TMNF's exe for United, so `game` stays TMNF there; pick the exchange with the variant) and `install_folder` |
 | `engine_pointer(HORIZON_ENGINE_APP / RACE / CHALLENGE)` | raw game objects, NULL if unknown |
 | `post_replay_saved(plugin, utf8 path)` | tell everyone I wrote a replay file |
-| `play_map_file`, `return_to_menu` | game control (`CAP_GAME_CONTROL`); return a `HorizonResult`. The map file may be anywhere (a plugin's data folder). ESWC, Sunrise, Original: copied into `GameData\Tracks\Challenges\Downloaded\_Horizon\`, one rescan of the game's map list, the copy is found by its file name among the game's challenge infos (info+0x14 file, `FileName`; the gold time in its header only if no file name can be read), then the menu gets what the game's track browser sets when a map is activated: `SelectedChallengeInfo` = the info, `ChallengeType` 3, menu result 1 (host 0.3.0; it used to count new list entries and failed with "expected 1, got 2", and on ESWC it set the result 0xf, which the game does not treat as "play" and which reopened the track browser instead). Any menu page, not in a race, the editor or online; refused while a menu button press is still pending. TMNF/TMUF (host 0.3.0): handed to the game like a double-clicked map (the game's single-instance message, `WM_COPYDATA` 'ELIF'), main menu and offline only, no rescan, no memory write; `HORIZON_OK` means handed over, the game opens it a moment later (not run in a game yet). `return_to_menu` (solo race or its end screen): ESWC, Sunrise, Original do what Esc > Quit does (race result "Esc", then the quit dialog's own Quit handler, a few frames later; host 0.3.1 fix: the race's quit button went back to the puzzle editor every solo race runs under); TMNF/TMUF press `CTrackManiaRace::ButtonQuitOnClick`. `HORIZON_OK` means started; the menu comes within a second; a second call while leaving does nothing |
+| `play_map_file`, `return_to_menu` | game control (`CAP_GAME_CONTROL`); return a `HorizonResult`. The map file may be anywhere (a plugin's data folder). ESWC, Sunrise, Original: copied into `GameData\Tracks\Challenges\Downloaded\_Horizon\`, one rescan of the game's map list, the copy is found by its file name among the game's challenge infos (info+0x14 file, `FileName`; the gold time in its header only if no file name can be read), then the menu gets what the game's track browser sets when a map is activated: `SelectedChallengeInfo` = the info, `ChallengeType` 3, menu result 1 (host 0.3.0; it used to count new list entries and failed with "expected 1, got 2", and on ESWC it set the result 0xf, which the game does not treat as "play" and which reopened the track browser instead). Any menu page, not in a race, the editor or online; refused while a menu button press is still pending. TMNF/TMUF (host 0.3.0): handed to the game like a double-clicked map (the game's single-instance message, `WM_COPYDATA` 'ELIF'), main menu and offline only, no rescan, no memory write; `HORIZON_OK` means handed over, the game opens it a moment later (not run in a game yet). Host 0.3.4: on TMNF/TMUF a `*.Replay.Gbx` is accepted as well (same rules); the game then opens its own "Play against / Watch" dialog, as for a double-clicked replay. ESWC, Sunrise, Original: a `*.Replay.Gbx` goes through the Replays menu's own path (`gamectl::playReplayFile`): the file is copied to `GameData\Tracks\Replays\Downloaded\_Horizon\`, the game's replay rescan runs, the info of the copy is selected (`+0x2c`), `MenuReplay_OnOk` is called (menu result 4) and, once the game's viewer dialog is up (a few frames later), `DialogViewReplay_OnPlay`; `HORIZON_OK` means started, the log lines `gamectl: replay: ...` say where it stopped. Main menu only (`HORIZON_ERR_WRONG_STATE` otherwise, also while a menu button press or a dialog is pending), `HORIZON_ERR_NOT_SUPPORTED` when the exe's code does not match, `HORIZON_ERR_FAILED` when the game did not list the copy. Not run in a game yet. `return_to_menu` (solo race or its end screen): ESWC, Sunrise, Original do what Esc > Quit does (race result "Esc", then the quit dialog's own Quit handler, a few frames later; host 0.3.1 fix: the race's quit button went back to the puzzle editor every solo race runs under); TMNF/TMUF (host 0.3.4) the same Esc > Quit: race status 0xf (`CGameRace::Status`, race+0x50), then `DialogQuitRace_OnQuit` once the dialog is up; only for ChallengeType 1/3 and never over a status the game set itself (`HORIZON_ERR_WRONG_STATE`, try again); refused with Competition Patch loaded (`HORIZON_ERR_BLOCKED_ONLINE`: the player quits himself). Before 0.3.4 TMNF/TMUF answered `HORIZON_ERR_NOT_SUPPORTED` (the race's quit button opened the puzzle editor). `HORIZON_OK` means started; the menu comes within a second; a second call while leaving does nothing. ABI 1.6: `play_map_file` with the flag `HORIZON_PLAY_ADD_GHOST`, see "ABI 1.6" |
 | `get_game_state`, `is_online`, `menu_open` | current state |
 | `request_restart_note(plugin, why)` | "applies after restart" note in the menu |
 | `reflect_offset`, `reflect_method` | read-only engine reflection by class and member name |
@@ -218,12 +220,14 @@ host->register_panel(host->plugin, &d);
 - With the menu closed, kept windows have no title bar and can't be moved; they take mouse clicks unless they are click-through.
 - `HORIZON_PANEL_HUD`: starts popped out and kept open (a timer, a split display). The player can still bring it into the menu.
 - `HORIZON_PANEL_HUD | HORIZON_PANEL_NO_BACKGROUND` (host 0.3.1, ABI 1.5; an older host ignores the bit): a widget without window background or border while the menu is closed, only what the panel draws, so it can sit bare in a corner (Input Display). With the menu open and in layout mode the window shows its frame as usual, so it can be found and moved. The window keeps a small padding in both states (the content does not jump) and takes no mouse input while the menu is closed.
+- `HORIZON_PANEL_HUD | HORIZON_PANEL_ON_MAP` (ABI 1.10; an older host ignores the bit): the widget shows only while a map runs (solo or online race, its end screen, a replay), not in menus, the editor or while loading. Also hidden there with the Horizon menu open; layout mode shows it, to be placed. WR Hunter's Splits and TMX top use it.
+- `HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE` (ABI 1.7; an older host ignores the bit): square corners and no border, the background and the mouse input stay as for any widget, see "ABI 1.7".
 - `HORIZON_PANEL_HUD | HORIZON_PANEL_START_HIDDEN` (host 0.3.0, no ABI change; an older host ignores the bit and shows the widget at once): a widget that is off until the player shows it, from the list of hidden widgets in layout mode ("+ Title") or "Show" on its tab. Its tab then has "Hide". Reset in layout mode leaves hidden ones hidden. Horizon Scripts registers every script widget (`UI::AddWidget`) this way.
 - The host saves the layout per plugin id + key in `horizon\settings\host.json` (`panel.<plugin>.<key>`), or with the shared setup on in `%APPDATA%\Horizon Client\shared\host.json` ([shared-setup.md](shared-setup.md)).
 - Panels of a plugin that is off, failed or gated online are not drawn. `panel_visible(plugin, key)` says whether the body was drawn in the last frame (skip work otherwise).
 - The sample plugin shows both kinds: "Events" (a tab) and "Clock" (a HUD window).
 
-Fonts: `style()->font_*` keep the same `ImFont*` for the whole start. When the player changes the content scale the host rebuilds the glyphs inside those same objects between two frames, so a kept pointer stays valid; `style()->scale` changes at that moment. Read both from `style()` when drawing (the fonts are NULL until the first frame).
+Fonts: `style()->font_*` keep the same `ImFont*` for the whole start. When the player changes the content scale or the theme the host rebuilds the glyphs inside those same objects between two frames, so a kept pointer stays valid; `style()->scale` changes at that moment. Read both from `style()` when drawing (the fonts are NULL until the first frame).
 
 ### Widget places and layout mode (host 0.2.0, no ABI change)
 
@@ -327,6 +331,102 @@ if (host->abi_minor >= 5 && host->suspend_widgets) {
 `offsetof(HorizonHostApi, suspend_widgets)` equals the size of the 1.4 table (unit test `static_assert`). A plugin checks `host->abi_minor >= 5` (or `host->size`) first.
 
 The panel flag `HORIZON_PANEL_NO_BACKGROUND` (see "Panels") came with the same minor.
+
+## ABI 1.9: the menu's glass, big titles, the cycler
+
+General -> Display has more settings: **Menu** (Fullscreen | Window; until the player picks one Stadium is fullscreen, Exchange and Classic a window, host.json `ui.menu_mode` 0/1/2), **Blur** (on by default, `ui.blur`) and **Background** (Light | Medium | Dark, `ui.background` 0/1/2, default 1: the alpha of the tint, .40 / .62 / .80, in every theme and both menu modes). While the menu is open the host copies the back buffer to a quarter-size texture, blurs it (two Gaussian passes per direction, `src/host/ui/blur.hlsl`, precompiled) and draws it under the theme's tint: fullscreen over the whole screen; as a window the game stays sharp around the card under a light dim (the tint at 45 % of its alpha), and Stadium's card is glass (the blurred game inside it under the tint) while Exchange and Classic keep their own card. On a new install the first menu open shows the first-start screen (theme and menu as cards, then Start; `ui.welcomeDone`).
+
+The third theme, **Classic** (`HORIZON_THEME_CLASSIC` = 2, `ui.theme` 2), is the look the host had up to 0.3: blue-black ground `#0a0c11`, orange accent `#ff6b1a` (ink `#1a0b02`), surface `#1b1e24`, rounded 10 / 14 / 20 px, pills, no capitals, no slant, Segoe UI with titles in Bahnschrift, and the same window card with the sidebar as Exchange. `ckui.h` treats it like an older host's look (`Look::legacy` is true): dropdowns instead of cyclers, ImGui's own sliders, pill switches, the old section headings; draw your own Classic pieces from the tokens, or follow `legacy`. Further theme values may come: draw an unknown one from the tokens.
+
+`HorizonStyle` grows again at the end:
+
+| Field | Meaning |
+|---|---|
+| `menu_flags` | `HORIZON_MENU_FULLSCREEN` (0x01) the menu covers the game, `HORIZON_MENU_BLUR` (0x02) the player has Blur on |
+| `menu_tint` | the tint over the blur: Stadium rgb(6,12,16), Exchange rgb(20,20,20), Classic rgb(10,12,17); its alpha is the player's Background: .40 Light, .62 Medium (default), .80 Dark, changed live |
+| `menu_blur` | `ImTextureID` (an `IDirect3DTexture9*`) with this frame's game picture, blurred; only while the Horizon menu is open and Blur is on, else NULL. Draw it over the whole display (uv 0..1), then `menu_tint` |
+| `menu_blur_w`, `menu_blur_h` | its size in pixels (a quarter of the back buffer) |
+| `font_display` | `ImFont*` for big titles: Barlow Condensed ExtraBold Italic 44 px (Stadium), Segoe UI Bold 30 px (Exchange), Bahnschrift 30 px (Classic); draw smaller with `AddText(font, size, ...)` |
+
+```c
+const HorizonStyle* st = host->style();
+if (HORIZON_STYLE_HAS(st, menu_blur) && st->menu_blur) {
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    bg->AddImage((ImTextureID)st->menu_blur, ImVec2(0, 0), ImGui::GetIO().DisplaySize);
+    bg->AddRectFilled(ImVec2(0, 0), ImGui::GetIO().DisplaySize, ImGui::ColorConvertFloat4ToU32(*(const ImVec4*)&st->menu_tint));
+}
+```
+
+A mod that is not a plugin and draws its own menu (TM Vibrant Shaders) gets the same picture from a C export of `HorizonHost.dll`:
+
+```c
+void* __cdecl HorizonHost_BlurNow(void* device, int* w, int* h); // IDirect3DDevice9*; returns IDirect3DTexture9* or NULL
+```
+
+It blurs what the back buffer holds at the call: call it on the render thread, outside `BeginScene`/`EndScene`, right before drawing the menu (later the back buffer has the menu in it). The texture belongs to the host (do not Release it), stays valid until the next call or the next Reset, and is NULL when the player has Blur off or the device cannot. The host releases its render targets in its `Reset` path; a mod that keeps the pointer must drop it before calling `Reset`.
+
+A plugin that navigates its pages itself (TMVS's round icon tabs) sets **`HORIZON_PANEL_OWN_TABS`** (0x20) on any of its panels. In Stadium the host then draws no tab strip on that plugin's page and shows only the panel picked last (at first the Settings page, or the first panel when there is none); in Exchange and Classic the host's tab strip stays, so draw your own tabs only when `style()->theme == HORIZON_THEME_STADIUM`. To switch, the plugin calls the new host function at the end of `HorizonHostApi`:
+
+```c
+HorizonResult (HORIZON_CALL* select_panel)(HorizonPluginHandle plugin, const char* panel_key); /* NULL or "": Settings */
+if (host->abi_minor >= 9 && host->select_panel) host->select_panel(host->plugin, "customize");
+```
+
+It shows that panel without opening or closing the menu (`open_page` toggles the menu when the page is already open, so it is no use for tabs); with the host's tab strip it moves the strip to that tab. Closed menu: the page opens on it next time. Already shown: nothing happens. `HORIZON_ERR_INVALID_ARG` for a key the plugin has no panel for, `HORIZON_ERR_WRONG_STATE` off the game thread.
+
+The **cycler** replaces dropdowns of up to about eight entries (`ck::cycler`, `ck::comboRow` does it by itself; longer lists such as folders stay dropdowns). Stadium: two white triangles (8 x 12 px) at the ends of a 240-250 px wide control, the value centred between them in the label font (Barlow Condensed Bold 15 px, capitals, letter-spaced); the arrow under the pointer turns accent, a click on an arrow steps back or on (wrapping), a click on the value steps on. Exchange: a rounded field (`field`, 1 px `field_border`, `radius_sm`) with `<` and `>` chevrons at its ends and the value in the body font. Rows (`ck::rowBegin`): Stadium draws each row as a bar (`row`, white 5.5 %; under the pointer `row_selected`, 14 %) 3 px apart with 16 px padding and no divider; section headings have a 2 px white underline over the whole column. Sliders (`ck::slider`): Stadium a 4 px white line with an 8 x 18 px white bar as the grab, Exchange a rounded track in the accent with a round knob; the value stands right of the track.
+
+## ABI 1.8: themes
+
+The player picks the look in General -> Display -> Theme (host.json `ui.theme`, live): **Stadium** (default: dark ground, green accent `#40e894`, square corners, slanted buttons and tabs, Barlow / Barlow Condensed) or **Exchange** (the TMX-style website: grey cards, the game's colour as accent, rounded corners, Segoe UI). `HorizonStyle` grows at the end; `size` tells what a host has:
+
+```c
+if (HORIZON_STYLE_HAS(st, theme) && st->theme == HORIZON_THEME_EXCHANGE) ...
+```
+
+| Field | Stadium | Exchange |
+|---|---|---|
+| `theme`, `style_flags` | `HORIZON_THEME_STADIUM`, `HORIZON_STYLE_UPPER_LABELS` | `HORIZON_THEME_EXCHANGE`, 0 |
+| `accent` / `accent_deep` / `accent_ink` | `#40e894` / `#40e894` / `#06120d` | per game, bright / deep / white: TMNF `#d92828`/`#aa1c1c`, TMUF `#3987e5`/`#1d5f96`, ESWC `#c98500`/`#8a5c00`, Sunrise `#d95926`/`#a03d16`, Original `#9085e9`/`#5d4fc2` (unknown game: TMNF) |
+| `accent_ground` | accent at 16 % | accent at 16 % |
+| `bg`, `surface`, `surface2`, `surface3` | `#081013`, `#151d20`, `#1b2427`, `#222c2f` | `#303030`, `#3e3e3e`, `#494949`, `#525252` |
+| `field`, `field_border`, `line` | white 7 %, none, white 8 % | `#2a2a2a`, `#585858`, white 8 % |
+| `row`, `row_selected` | white 5.5 %, white 14 % | none, `accent_ground` |
+| `header_band` | `#0d2148` (behind big headings) | none |
+| `widget_bg`, `widget_ghost`, `widget_you` | rgba(6,10,12,.78), rgba(57,135,229,.35), rgba(230,110,40,.45) | rgba(0,0,0,.66), white 12 %, accent at 45 % |
+| `ahead`, `behind` | `#7ab8ff`, `#ff7a6b` | `#7ab8ff`, `#ff8a7a` |
+| `radius_sm`/`radius`/`radius_pill`/`radius_widget` | 0 | 6 / 10 / 15 / 4 px (scaled) |
+| `skew` | 0.2493 (tan 14 deg) | 0 |
+| `font_label`, `font_bold`, `font_small` | Barlow Condensed Bold, Barlow SemiBold, Barlow Medium | Segoe UI Semibold, Segoe UI Semibold, Segoe UI |
+| `font_title` | Barlow Condensed ExtraBold Italic | Segoe UI Bold |
+
+Filled buttons use `accent_deep` with `accent_ink` text (Exchange's bright game colours are too light for white text). The theme can change between any two frames: read `style()` while drawing and keep no copies. The `ImFont*` stay the same objects (the host rebuilds them in place, as for the content scale). An older host's style ends at `font_mono`.
+
+The host draws widget windows (`HORIZON_PANEL_HUD`, menu closed) in `widget_bg` at the player's widget background (the default 65 % gives the theme's alpha) with `radius_widget` corners; `HORIZON_PANEL_SQUARE` keeps them at `radius_widget` too and drops the border.
+
+Plugins in this repo draw through `plugins/client-common/ckui.h`: `ck::look(host)` gives every field filled (an older host: its own look, `legacy`; no style: Stadium), and `ck::button`, `ck::segmented`, `ck::toggle`, `ck::beginTabs`/`tabItem`/`endTabs`, `ck::drawSectionHeader`, `ck::drawChip`, `ck::drawWidgetTitle` draw the theme's shapes (the host menu uses the same code). Give tab labels an id part (`"Settings###settings"`): Stadium shows them in capitals.
+
+## ABI 1.7: `HORIZON_PANEL_SQUARE`
+
+`HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE`: the widget's window has square corners and no border. The background keeps the player's colour and opacity, and the window takes mouse input as before (unlike `HORIZON_PANEL_NO_BACKGROUND`, which is non-interactive with the menu closed). WR Hunter uses it for its records strip. An older host ignores the bit and draws the rounded card; check `host->abi_minor >= 7` if the look depends on it. No new function, `HorizonHostApi` is unchanged.
+
+
+## ABI 1.6: a replay's ghost into the running solo race (TMNF/TMUF)
+
+```c
+#define HORIZON_PLAY_ADD_GHOST 0x01u       /* play_map_file flag */
+#define HORIZON_ERR_WRONG_MAP  -7
+#define HORIZON_OK_GHOST_AT_RESTART 1
+HorizonResult r = host->play_map_file(host->plugin, "C:\\...\\x.Replay.Gbx", HORIZON_PLAY_ADD_GHOST);
+```
+
+In a solo race (`SOLO_RACE` or `END_RACE`) the best finished ghost of the replay joins the race without leaving the map. WR Hunter uses it for the play button of its TMX top list. What happens (static, TMNF with map symbols, TMUF ported and every call target compared; notes `tm-re\notes\play-against.md` section 6):
+
+- The file is copied to `Tracks\Replays\Downloaded\_Horizon\` in the user folder (the game resolves a path only below a folder it knows), loaded with `CSystemEngine::FindFid` + `CSystemArchiveNod::LoadFromFid`, the replay's map is compared with the race's map by the game's own identifier ids (`SetDirectOpponentGhosts` does the same), the best ghost is copied (`Duplicate`) and appended to the race's ghost list (`CTrackManiaRace+0x520`).
+- `HORIZON_OK`: the ghost drives now, started with the run's start time (`Ghosts_ResetGhost`, what every restart does for each ghost), so it is where it would be had it started with me. `HORIZON_OK_GHOST_AT_RESTART`: added, drives from the next restart (the run was finished; the game stops its ghosts at the finish). From then on it restarts with every restart, until the map ends or I pick opponents in the game's own dialog (that rebuilds the list).
+- The game shows it as one of its ghost opponents. Its checkpoint comparison (the game's own, for the last ghost of the list) may then compare against it, as with opponents picked in the game.
+- Errors: `HORIZON_ERR_BLOCKED_ONLINE` (online or Competition Patch), `HORIZON_ERR_WRONG_STATE` (not a solo race, or 8 ghosts added to this race already), `HORIZON_ERR_WRONG_MAP`, `HORIZON_ERR_INVALID_ARG` (no file, not a replay, no finished ghost, the game cannot see the copy), `HORIZON_ERR_NOT_SUPPORTED` (another game or exe; the code check failed, see the log line `gamectl: ghost: code check`).
+- An older host ignores the flag and refuses the replay outside the main menu; check `host->abi_minor >= 6` first. Game thread only.
 
 ## Loading while the game runs
 
@@ -442,6 +542,7 @@ struct needed). Find the module with `GetModuleHandleW(L"host.dll")` (or `L"Hori
 | Export | What it does |
 |---|---|
 | `uint32_t HorizonHost_GetUiState(void)` | What of Horizon is on screen: `1` menu open, `2` bar visible, `4` a detached panel window visible (OR-ed). `0`: nothing (also while a capture is active). |
+| `void HorizonHost_SetPhotoMode(int on)` | Host 0.3.4 (ABI minor 10). `on != 0`: photo mode, e.g. TMVS's F6 next to the host. While the Horizon menu is closed every widget and panel (also those not set to hide in photos), the bar, toasts and the windows plugins draw in DrawOverlay leave the screen; their code keeps running. The menu still opens. Heartbeat as above: call it every frame while photo mode is on; it ends 10 s after the last call. Plugins use `HORIZON_HOST_FLAG_PHOTO` instead (together with `HORIZON_HOST_FLAG_CAPTURE`, so older hosts hide what they hid before). |
 | `void HorizonHost_SetCaptureActive(int active)` | `active != 0`: the host draws nothing (menu, bar, panels, plugin overlays) and takes no keyboard or mouse input until it is called with `0`. Last call wins (no counting per caller). Heartbeat: 10 s after the last call the capture ends by itself, so a crashed capture cannot hide Horizon for good. Only captures that read the image at Present need it: they call it with 1 every frame while they run and once with 0 afterwards. TMVS copies photos and Clips recordings at the game's frame end (before Horizon draws), so Horizon stays usable while they run; it calls this only for its fallback captures that read the image at Present (e.g. an F12 screenshot without the frame-end copy). Plugins' hotkeys keep working. |
 | `uint32_t HorizonHost_Version(void)` | `(major << 16) \| (minor << 8) \| patch`, e.g. `0x000200` for 0.2.0. |
 
@@ -470,7 +571,7 @@ How they live together with the Legacy Loader:
 
 - Every struct starts with its own size (or the ABI number). The host's `HorizonHostApi.size` and `abi_minor` say how much of the table exists.
 - Changes are additive only: new fields go at the end, new events get new numbers, nothing is reordered or removed.
-- `HORIZON_ABI_MINOR` is 5 today: 1 = textures and `save_replay`, 2 = panels and host flags, 3 = `open_page`, toasts (`notify`), the TM Horizon bridge (`bridge_request`, `bridge_state`) and `HorizonDeviceCallbacks.post_present`, see "ABI 1.3" above, 4 = `ui_metrics`, see "ABI 1.4", 5 = `suspend_widgets` and `HORIZON_PANEL_NO_BACKGROUND`, see "ABI 1.5". It counts additive changes. A plugin built against a newer minor still loads in an older host. Before using a function added later I check `host->size` (or `abi_minor`) and fall back if it is missing.
+- `HORIZON_ABI_MINOR` is 9 today: 1 = textures and `save_replay`, 2 = panels and host flags, 3 = `open_page`, toasts (`notify`), the TM Horizon bridge (`bridge_request`, `bridge_state`) and `HorizonDeviceCallbacks.post_present`, see "ABI 1.3" above, 4 = `ui_metrics`, see "ABI 1.4", 5 = `suspend_widgets` and `HORIZON_PANEL_NO_BACKGROUND`, see "ABI 1.5", 6 = `play_map_file` flag `HORIZON_PLAY_ADD_GHOST`, see "ABI 1.6", 7 = `HORIZON_PANEL_SQUARE`, see "ABI 1.7", 8 = themes (`HorizonStyle.theme` and the fields after it), see "ABI 1.8", 9 = the menu's glass and big titles (`HorizonStyle.menu_flags` and the fields after it), see "ABI 1.9". It counts additive changes. A plugin built against a newer minor still loads in an older host. Before using a function added later I check `host->size` (or `abi_minor`) and fall back if it is missing.
 - `HORIZON_ABI` changes only if something cannot stay compatible. The host refuses a plugin with a different `abi`.
 
 ## Building

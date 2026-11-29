@@ -76,6 +76,11 @@ ImVec4 accent() { return tok(&HorizonStyle::accent, ImVec4(1.0f, 0.42f, 0.10f, 1
 ImVec4 muted() { return tok(&HorizonStyle::muted, ImVec4(0.56f, 0.59f, 0.64f, 1.0f)); }
 ImVec4 warn() { return tok(&HorizonStyle::warn, ImVec4(0.95f, 0.76f, 0.31f, 1.0f)); }
 ImVec4 bad() { return tok(&HorizonStyle::bad, ImVec4(1.0f, 0.36f, 0.36f, 1.0f)); }
+// the theme's corners (ABI 1.8, Stadium square); fallback: the look of older hosts
+float themeRadius(float fallback) {
+    const HorizonStyle* s = style();
+    return HORIZON_STYLE_HAS(s, theme) ? s->radius : fallback;
+}
 float uiScale() {
     const HorizonStyle* s = style();
     return (s && s->scale > 0.0f) ? s->scale : 1.0f;
@@ -237,7 +242,7 @@ void drawBanner() {
     if (!g_cp) return;
     ImVec4 w = warn();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(w.x, w.y, w.z, 0.14f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f * uiScale());
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, themeRadius(8.0f * uiScale()));
     if (ImGui::BeginChild("##cp", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding)) {
         ImGui::PushStyleColor(ImGuiCol_Text, w);
         ImGui::TextUnformatted("Competition Patch: read only");

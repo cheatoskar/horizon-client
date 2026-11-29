@@ -3,6 +3,8 @@
 
 #include "ui.h"
 #include "imgui.h"
+// the themed shapes the plugins draw too (buttons, segments, tabs, switches), from the HorizonStyle of the theme
+#include "../../../plugins/client-common/ckui.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -13,6 +15,11 @@
 namespace horizon {
 namespace ui {
 namespace detail {
+
+// The theme as ckui's look (uiStyle(): the tokens, scaled, with the fonts).
+inline ck::Look look() { return ck::look(uiStyle()); }
+// Exchange and Classic: the menu is a card with the sidebar, rounded shapes (Stadium: round tabs, bars, square).
+inline bool cardTheme() { return cardLayout(tokens().theme); }
 
 inline Rgba hex(unsigned v, float a = 1.0f) {
     return Rgba{static_cast<float>((v >> 16) & 255u) / 255.0f, static_cast<float>((v >> 8) & 255u) / 255.0f,
@@ -188,38 +195,26 @@ inline float chipWidth(ImFont* f, const std::string& text, bool dot) {
 }
 inline float drawChip(ImDrawList* dl, ImVec2 p, float h, ImFont* f, const std::string& text, const Rgba& colour,
                       bool dot) {
-    const float s = scale();
-    const float w = chipWidth(f, text, dot);
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U(colour, 0.15f), h * 0.5f);
-    dl->AddRect(p, ImVec2(p.x + w, p.y + h), U(colour, 0.28f), h * 0.5f, 0, 1.0f);
-    float x = p.x + 10.0f * s;
-    if (dot) {
-        dl->AddCircleFilled(ImVec2(x + 3.0f * s, p.y + h * 0.5f), 3.0f * s, U(colour), 12);
-        x += 12.0f * s;
-    }
-    const ImVec2 sz = textSize(f, text);
-    drawText(dl, f, ImVec2(x, p.y + (h - sz.y) * 0.5f), U(colour), text);
-    return w;
+    f = F(f);
+    return ck::drawChip(look(), dl, p, h, f, f->FontSize, text.c_str(), HorizonColor{colour.r, colour.g, colour.b, colour.a}, dot);
 }
 
-// Pill switch. t: animation 0..1 (position).
+// The theme's switch (square in Stadium, a pill in Exchange). t: animation 0..1 (position).
 inline void drawSwitch(ImDrawList* dl, ImVec2 p, ImVec2 size, float t, bool usable, bool hovered) {
-    const Tokens& tk = tokens();
-    const float r = size.y * 0.5f;
-    const Rgba off{0.26f, 0.29f, 0.34f, 1.0f};
-    Rgba track = off;
-    if (usable) {
-        const Rgba on = hovered ? tk.accent2 : tk.accent;
-        track = Rgba{off.r + (on.r - off.r) * t, off.g + (on.g - off.g) * t, off.b + (on.b - off.b) * t, 1.0f};
-        if (hovered && t < 0.5f) track = lighten(track, 0.05f);
-    } else {
-        track = Rgba{0.16f, 0.18f, 0.21f, 1.0f};
-    }
-    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), U(track), r);
-    const float knobR = r - 3.0f * scale();
-    const float x0 = p.x + r, x1 = p.x + size.x - r;
-    const ImVec2 c(x0 + (x1 - x0) * t, p.y + r);
-    dl->AddCircleFilled(c, knobR, usable ? U(Rgba{1.0f, 1.0f, 1.0f, 1.0f}) : U(Rgba{0.45f, 0.48f, 0.53f, 1.0f}), 24);
+    ck::drawToggle(look(), dl, p, size, t, usable, hovered);
+}
+
+// A button in the theme (ckui): slanted in Stadium, rounded in Exchange. Same id and size rules as ImGui::Button.
+inline bool button(const char* label, ImVec2 size = ImVec2(0.0f, 0.0f), bool primary = false) {
+    return ck::button(look(), label, size, primary);
+}
+inline float buttonW(const char* label) { return ck::buttonSize(look(), label).x; }
+
+// A section heading in the theme at the cursor, w wide; advances the cursor.
+inline void sectionHeading(const char* text, float w, float size) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = ck::drawSectionHeader(look(), ImGui::GetWindowDrawList(), p, w, text, size);
+    ImGui::Dummy(ImVec2(w, h));
 }
 
 } // namespace detail

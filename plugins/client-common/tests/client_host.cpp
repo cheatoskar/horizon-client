@@ -474,6 +474,11 @@ int fixtureAnswer(const std::string& method, const std::string& path, std::strin
         *body = "{\"ok\":true,\"found\":true,\"site\":\"tmnf.exchange\",\"trackId\":2233,\"replayId\":77,\"time\":24420,\"player\":\"WR Holder\"}";
         return 200;
     }
+    if (path.compare(0, 16, "/v1/tmx/records?") == 0) {
+        *body = "{\"ok\":true,\"found\":true,\"site\":\"tmnf.exchange\",\"trackId\":2233,\"more\":true,\"records\":["
+                "{\"rank\":1,\"time\":24420,\"player\":\"WR Holder\",\"replayId\":77},{\"rank\":2,\"time\":24700,\"player\":\"Two\",\"replayId\":78}]}";
+        return 200;
+    }
     if (path.compare(0, 15, "/v1/tmx/replay?") == 0) {
         *type = "application/octet-stream";
         *body = makeReplay("UidOfTheTestMap000000000aB", 24420, {5110, 9870, 15030, 19880, 24420}, "WR Holder");

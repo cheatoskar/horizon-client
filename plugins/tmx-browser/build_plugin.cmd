@@ -24,6 +24,11 @@ if exist %PD%\icon-alt.png copy /y %PD%\icon-alt.png "%OD%\icon-alt.png" >nul
 rem unit tests of the logic
 %CXX% /I%CK% /I%PD%\src /Fo"%TD%\tmxb\\" /Fd"%TD%\tmxb\t.pdb" %PD%\tests\tmx_browser_test.cpp || exit /b 1
 link /nologo /DEBUG /MACHINE:X86 /OUT:"%TD%\tmx_browser_test.exe" /PDB:"%TD%\tmxb\tmx_browser_test.pdb" "%TD%\tmxb\tmx_browser_test.obj" "%BD%\tmx_logic.obj" "%BD%\tmx_api.obj" "%BD%\tmx_net.obj" "%BD%\thumb_decode.obj" user32.lib kernel32.lib winhttp.lib || exit /b 1
+rem exit test: ExitProcess with an open WinHTTP session (and with each plugin DLL loaded) ends in < 1 s
+%CXX% /I%CK% /I%PD%\src /Fo"%TD%\tmxb\\" /Fd"%TD%\tmxb\t.pdb" %PD%\tests\exit_test.cpp || exit /b 1
+link /nologo /DEBUG /MACHINE:X86 /OUT:"%TD%\exit_test.exe" /PDB:"%TD%\tmxb\exit_test.pdb" "%TD%\tmxb\exit_test.obj" kernel32.lib || exit /b 1
+%CXX% /I%CK% /I%PD%\src /Fo"%TD%\tmxb\\" /Fd"%TD%\tmxb\t.pdb" %PD%\tests\exit_probe.cpp || exit /b 1
+link /nologo /DLL /DEBUG /MACHINE:X86 /OUT:"%TD%\exit_probe.dll" /PDB:"%TD%\tmxb\exit_probe.pdb" /IMPLIB:"%TD%\tmxb\exit_probe.lib" "%TD%\tmxb\exit_probe.obj" "%BD%\tmx_net.obj" "%BD%\tmx_logic.obj" "%BD%\tmx_api.obj" "%BD%\thumb_decode.obj" user32.lib kernel32.lib winhttp.lib || exit /b 1
 rem fake-host test: loads the DLL, drives it through HorizonClient_TestHook
 %CXX% /I%CK% /I%CK%\tests /I%PD%\src /Fo"%TD%\tmxb\\" /Fd"%TD%\tmxb\t.pdb" %PD%\tests\tmx_browser_fakehost.cpp || exit /b 1
 link /nologo /DEBUG /MACHINE:X86 /OUT:"%TD%\tmx_browser_fakehost.exe" /PDB:"%TD%\tmxb\tmx_browser_fakehost.pdb" "%TD%\tmxb\tmx_browser_fakehost.obj" "%BD%\tmx_logic.obj" "%BD%\tmx_api.obj" "%BD%\thumb_decode.obj" build\client\clienthost.lib build\imgui_core.lib user32.lib kernel32.lib shell32.lib gdi32.lib || exit /b 1

@@ -68,6 +68,10 @@ struct Anchor {
 Anchor anchorOf(float x, float y, float w, float h, float screenW, float screenH);
 // The top-left corner for a widget of size w x h on this screen, kept on the screen.
 void placeAt(const Anchor& a, float w, float h, float screenW, float screenH, float& x, float& y);
+// A widget split into `parts`: the saved entry of the old one ("d,k,l,c,hc,o,x,y,w,h,mn,scale[,anchor]") for part
+// `index`, stacked: the same x, y moved down by index * h / parts, height h / parts, no anchor (the host makes a new
+// one from the pixels). An unplaced entry (x < 0) stays unplaced. "" when the old entry is empty or unreadable.
+std::string splitEntry(const std::string& old, int index, int parts);
 
 } // namespace setup
 } // namespace horizon

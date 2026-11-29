@@ -1,11 +1,15 @@
 // Unit tests for the host's pure logic: profile.json, plugin.json, hotkeys, settings, JSON writer.
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
+#include "common/exit_safe_thread.h"
+#include "common/forever_variant.h"
 #include "common/hotkeys.h"
 #include "common/json.h"
 #include "common/modules.h"
@@ -21,15 +25,42 @@
 #include "host/onlinefix_names.h"
 #include "host/input_gate.h"
 #include "gamectl/gamectl_pick.h"
+#include "gamectl/gamectl_ghost.h"
+#include "gamectl/gamectl_replay.h"
 #include "host/stats_log.h"
 #include "host/toast_queue.h"
 #include "../tests/abi12/abi12_sizes.h"
+#include "host/ui/ui_theme.h"
+#include "../plugins/client-common/ckui.h" // ck::look (no ImGui part without imgui.h)
 
 // ABI 1.3 layout: one minor for three branches' additions, appended after the 1.2 tables in a fixed order
 // (open_page, notify, bridge_request, bridge_state; post_present at the end of the device callbacks).
 // ABI12_* are the sizes the 1.2 test plugin (tests/abi12) is built with.
 static_assert(sizeof(void*) == 4, "the plugin ABI is 32-bit x86");
-static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 5, "ABI 1.5");
+static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 11, "ABI 1.11");
+static_assert(offsetof(HorizonGameInfo, variant) == offsetof(HorizonGameInfo, safe_mode) + 4 && sizeof(HorizonGameInfo) == offsetof(HorizonGameInfo, variant) + 8,
+              "1.11 appends variant and install_folder to HorizonGameInfo");
+// ABI 1.8 themes: HorizonStyle grows at the end; the 1.7 style ended with font_mono at 240 bytes.
+static_assert(offsetof(HorizonStyle, font_mono) + sizeof(void*) == 240 && offsetof(HorizonStyle, theme) == 240, "1.8 style fields start after 1.7");
+static_assert(offsetof(HorizonStyle, accent_deep) == 248 && offsetof(HorizonStyle, radius_pill) == 520, "1.8 style layout");
+static_assert(offsetof(HorizonStyle, font_label) == 532 && offsetof(HorizonStyle, font_small) + sizeof(void*) == 544, "the 1.8 style ends at 544");
+static_assert(offsetof(HorizonStyle, menu_flags) == 544 && offsetof(HorizonStyle, menu_tint) == 548 && offsetof(HorizonStyle, menu_blur) == 564,
+              "1.9 style fields start after 1.8");
+static_assert(offsetof(HorizonStyle, menu_blur_h) == 572 && offsetof(HorizonStyle, font_display) == 576, "the 1.9 style ends at 580");
+static_assert(offsetof(HorizonStyle, widget_alpha) == 580 && offsetof(HorizonStyle, card) == 584 && sizeof(HorizonStyle) == 600,
+              "nothing else in the 1.10 style");
+static_assert(HORIZON_HOST_FLAG_CAPTURE == 0x01u && HORIZON_HOST_FLAG_PHOTO == 0x02u && HORIZON_HOST_FLAG_COMPETITION_PATCH == 0x200u, "ABI 1.10 host flags");
+static_assert(offsetof(HorizonPanelDef, default_bg) == offsetof(HorizonPanelDef, default_h) + sizeof(float), "ABI 1.10 panel default_bg");
+static_assert(HORIZON_PANEL_ON_MAP == 0x40u && (HORIZON_PANEL_ON_MAP & (HORIZON_PANEL_OWN_TABS | HORIZON_PANEL_SQUARE | HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_START_HIDDEN | HORIZON_PANEL_HUD | HORIZON_PANEL_MENU_PAGE)) == 0, "ABI 1.10 panel flag");
+static_assert(HORIZON_MENU_FULLSCREEN == 0x01u && HORIZON_MENU_BLUR == 0x02u, "ABI 1.9 menu flags");
+static_assert(HORIZON_THEME_STADIUM == 0u && HORIZON_THEME_EXCHANGE == 1u && HORIZON_THEME_CLASSIC == 2u, "ABI 1.9: theme values");
+static_assert(offsetof(HorizonHostApi, select_panel) == offsetof(HorizonHostApi, suspend_widgets) + sizeof(void*) &&
+                  sizeof(HorizonHostApi) == offsetof(HorizonHostApi, select_panel) + sizeof(void*),
+              "ABI 1.9: select_panel is the one field after suspend_widgets");
+static_assert(HORIZON_PANEL_OWN_TABS == 0x20u && !(HORIZON_PANEL_OWN_TABS & (HORIZON_PANEL_MENU_PAGE | HORIZON_PANEL_HUD | HORIZON_PANEL_START_HIDDEN |
+                                                                      HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_SQUARE)),
+              "ABI 1.9: HORIZON_PANEL_OWN_TABS is its own bit");
+static_assert(HORIZON_PANEL_SQUARE == 0x10u && !(HORIZON_PANEL_SQUARE & (HORIZON_PANEL_MENU_PAGE | HORIZON_PANEL_HUD | HORIZON_PANEL_START_HIDDEN | HORIZON_PANEL_NO_BACKGROUND)), "ABI 1.7: HORIZON_PANEL_SQUARE is its own bit");
 static_assert(offsetof(HorizonHostApi, host_flags) + sizeof(void*) == ABI12_HOST_API_SIZE, "1.2 table ends with host_flags");
 static_assert(offsetof(HorizonHostApi, open_page) == ABI12_HOST_API_SIZE, "open_page is the first 1.3 field");
 static_assert(offsetof(HorizonHostApi, notify) == ABI12_HOST_API_SIZE + 4, "notify follows open_page");
@@ -37,7 +68,7 @@ static_assert(offsetof(HorizonHostApi, bridge_request) == ABI12_HOST_API_SIZE + 
 static_assert(offsetof(HorizonHostApi, bridge_state) == ABI12_HOST_API_SIZE + 12, "bridge_state follows bridge_request");
 static_assert(offsetof(HorizonHostApi, ui_metrics) == ABI12_HOST_API_SIZE + 16, "ui_metrics (1.4) follows the 1.3 table");
 static_assert(offsetof(HorizonHostApi, suspend_widgets) == ABI12_HOST_API_SIZE + 20, "suspend_widgets (1.5) follows ui_metrics");
-static_assert(sizeof(HorizonHostApi) == ABI12_HOST_API_SIZE + 24, "nothing else in 1.5");
+static_assert(sizeof(HorizonHostApi) == ABI12_HOST_API_SIZE + 28, "1.5 ended with suspend_widgets; 1.9 added select_panel only");
 static_assert(offsetof(HorizonUiMetrics, page_h) == 32 && sizeof(HorizonUiMetrics) == 36, "HorizonUiMetrics layout");
 static_assert(offsetof(HorizonDeviceCallbacks, post_present) == ABI12_DEVICE_CALLBACKS_SIZE, "post_present appended");
 static_assert(sizeof(HorizonDeviceCallbacks) == ABI12_DEVICE_CALLBACKS_SIZE + 4, "nothing else in the 1.3 callbacks");
@@ -55,6 +86,210 @@ static int g_failed = 0, g_passed = 0;
             printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);                 \
         }                                                                          \
     } while (0)
+
+// Themes (General -> Display): the tokens per theme and per game, and what plugins see through HorizonStyle (ABI 1.8)
+// from new hosts, old hosts (a 1.7 style without the theme fields) and no host.
+static bool sameRgb(const ui::Rgba& c, uint32_t hex) {
+    const ui::Rgba h = ui::hexRgba(hex);
+    return std::fabs(c.r - h.r) < 0.002f && std::fabs(c.g - h.g) < 0.002f && std::fabs(c.b - h.b) < 0.002f;
+}
+static bool sameColour(const HorizonColor& c, const ui::Rgba& t) {
+    return std::fabs(c.r - t.r) < 0.002f && std::fabs(c.g - t.g) < 0.002f && std::fabs(c.b - t.b) < 0.002f && std::fabs(c.a - t.a) < 0.002f;
+}
+static void testThemes() {
+    using namespace horizon::ui;
+    // Stadium: the same for every game
+    const Tokens st = themeTokens(kThemeStadium, HORIZON_GAME_TMNF);
+    CHECK(st.theme == kThemeStadium);
+    CHECK(sameRgb(st.accent, 0x40e894) && sameRgb(st.accentInk, 0x06120d) && sameRgb(st.bg, 0x081013));
+    CHECK(sameRgb(st.text, 0xeef6f2) && sameRgb(st.muted, 0xa9bdb5) && sameRgb(st.text2, 0xcfdcd6) && sameRgb(st.headerBand, 0x0d2148));
+    CHECK(st.radius == 0.0f && st.radiusSm == 0.0f && st.radiusLg == 0.0f && st.radiusWidget == 0.0f && st.upperLabels);
+    CHECK(std::fabs(st.skew - 0.2493f) < 0.001f);
+    CHECK(std::fabs(st.rowSelected.a - 0.14f) < 0.001f && std::fabs(st.row.a - 0.055f) < 0.001f);
+    CHECK(std::fabs(st.widgetBg.a - 0.45f) < 0.001f && std::fabs(st.widgetGhost.a - 0.35f) < 0.001f && std::fabs(st.widgetYou.a - 0.45f) < 0.001f);
+    CHECK(sameRgb(st.ahead, 0x7ab8ff) && sameRgb(st.behind, 0xff7a6b));
+    CHECK(sameRgb(themeTokens(kThemeStadium, HORIZON_GAME_TMUF).accent, 0x40e894));
+    CHECK(sameRgb(themeTokens(kThemeStadium, 0).accent, 0x40e894));
+    // Exchange: the website's greys and the game's colour (bright for lines, deep for filled buttons)
+    struct G {
+        uint32_t game, bright, deep;
+    };
+    const G games[] = {{HORIZON_GAME_TMNF, 0xd92828, 0xaa1c1c}, {HORIZON_GAME_TMUF, 0x3987e5, 0x1d5f96}, {HORIZON_GAME_ESWC, 0xc98500, 0x8a5c00},
+                       {HORIZON_GAME_SUNRISE, 0xd95926, 0xa03d16}, {HORIZON_GAME_ORIGINAL, 0x9085e9, 0x5d4fc2}, {0, 0xd92828, 0xaa1c1c},
+                       {0x80, 0xd92828, 0xaa1c1c}};
+    for (const G& g : games) {
+        const Tokens ex = themeTokens(kThemeExchange, g.game);
+        CHECK(ex.theme == kThemeExchange && sameRgb(ex.accent, g.bright) && sameRgb(ex.accentDeep, g.deep));
+        CHECK(sameRgb(ex.accentGround, g.bright) && std::fabs(ex.accentGround.a - 0.16f) < 0.001f);
+        CHECK(sameRgb(ex.widgetYou, g.bright) && std::fabs(ex.widgetYou.a - 0.45f) < 0.001f);
+    }
+    const Tokens ex = themeTokens(kThemeExchange, HORIZON_GAME_TMUF);
+    CHECK(sameRgb(ex.bg, 0x303030) && sameRgb(ex.surface, 0x3e3e3e) && sameRgb(ex.surface2, 0x494949) && sameRgb(ex.surface3, 0x525252));
+    CHECK(sameRgb(ex.header, 0x222222) && sameRgb(ex.field, 0x2a2a2a) && sameRgb(ex.fieldBorder, 0x585858));
+    CHECK(sameRgb(ex.text, 0xeeeeee) && sameRgb(ex.text2, 0xdddddd) && sameRgb(ex.muted, 0xa8aaae) && sameRgb(ex.accentInk, 0xffffff));
+    CHECK(ex.radius == 10.0f && ex.radiusSm == 6.0f && ex.radiusPill == 15.0f && ex.radiusWidget == 4.0f && ex.skew == 0.0f && !ex.upperLabels);
+    CHECK(std::fabs(ex.widgetBg.a - 0.66f) < 0.001f && std::fabs(ex.widgetGhost.a - 0.12f) < 0.001f && sameRgb(ex.behind, 0xff8a7a));
+    // the setting: 1 Exchange, anything else Stadium (the default)
+    CHECK(themeFromSetting(1) == kThemeExchange && themeFromSetting(0) == kThemeStadium && themeFromSetting(7) == kThemeStadium &&
+          themeFromSetting(-1) == kThemeStadium);
+    CHECK(themeTokens(42, HORIZON_GAME_TMUF).theme == kThemeStadium);
+
+    // what plugins read (ckui): a 1.8 host's style as it is
+    HorizonStyle s = {};
+    s.size = sizeof(HorizonStyle);
+    s.scale = 1.5f;
+    s.accent = HorizonColor{0.85f, 0.16f, 0.16f, 1.0f};
+    s.theme = HORIZON_THEME_EXCHANGE;
+    s.style_flags = 0;
+    s.skew = 0.0f;
+    s.radius_pill = 22.5f;
+    s.accent_deep = HorizonColor{0.67f, 0.11f, 0.11f, 1.0f};
+    s.widget_you = HorizonColor{0.85f, 0.16f, 0.16f, 0.45f};
+    int fontBody = 0, fontLabel = 0;
+    s.font_body = &fontBody;
+    s.font_label = &fontLabel;
+    CHECK(HORIZON_STYLE_HAS(&s, theme) && HORIZON_STYLE_HAS(&s, font_small));
+    ck::Look L = ck::look(&s);
+    CHECK(!L.legacy && ck::exchange(L) && !L.upper && L.radiusPill == 22.5f && L.scale == 1.5f);
+    CHECK(L.accentDeep.r == 0.67f && L.widgetYou.a == 0.45f && L.fontLabel == &fontLabel);
+    CHECK(L.fontBold == &fontBody && L.fontSmall == &fontBody); // not given: the body font
+    s.theme = HORIZON_THEME_STADIUM;
+    s.style_flags = HORIZON_STYLE_UPPER_LABELS;
+    s.skew = 0.2493f;
+    L = ck::look(&s);
+    CHECK(!ck::exchange(L) && L.upper && L.skew == 0.2493f);
+    CHECK(ck::caps(L, "Settings###settings") == "SETTINGS###settings" && ck::caps(L, "Edit layout##x") == "EDIT LAYOUT##x");
+    // an older host (1.7): its style ends at font_mono; the theme fields are made from what it has
+    HorizonStyle old = s;
+    old.size = static_cast<uint32_t>(offsetof(HorizonStyle, theme));
+    old.theme = HORIZON_THEME_EXCHANGE; // stale memory past the end must not be read
+    old.skew = 9.0f;
+    old.radius_sm = 15.0f;
+    CHECK(!HORIZON_STYLE_HAS(&old, theme) && HORIZON_STYLE_HAS(&old, font_mono));
+    L = ck::look(&old);
+    CHECK(L.legacy && L.theme == HORIZON_THEME_STADIUM && !L.upper && L.skew == 0.0f && L.radiusPill == 15.0f);
+    CHECK(L.accentDeep.r == old.accent.r && L.fontLabel == &fontBody && L.fontBold == &fontBody);
+    CHECK(ck::caps(L, "Settings") == "Settings");
+    // a style that stops one field short of the end counts as older too (no partial 1.8 fields)
+    HorizonStyle cut = s;
+    cut.size = static_cast<uint32_t>(offsetof(HorizonStyle, font_small));
+    CHECK(HORIZON_STYLE_HAS(&cut, font_bold) && !HORIZON_STYLE_HAS(&cut, font_small) && ck::look(&cut).legacy);
+    // no host style at all: Stadium
+    L = ck::look(static_cast<const HorizonStyle*>(nullptr));
+    const Tokens def = themeTokens(kThemeStadium, 0);
+    CHECK(!L.legacy && !ck::exchange(L) && L.upper && sameColour(L.accent, def.accent) && sameColour(L.widgetBg, def.widgetBg) &&
+          sameColour(L.accentInk, def.accentInk) && sameColour(L.headerBand, def.headerBand) && std::fabs(L.skew - def.skew) < 0.001f);
+    CHECK(sameColour(L.menuTint, def.menuTint));
+}
+
+// ABI 1.9 and round 2 of the themes: the glass tint, the menu layout per theme, the first-start screen, the cycler.
+// Classic (theme 2): the tokens of 0.3, read and written as host.json ui.theme 2; plugins draw it as an older host's look.
+// The Background levels (ui.background) and the tint's alpha.
+static void testClassicAndBackground() {
+    using namespace horizon::ui;
+    CHECK(themeFromSetting(2) == kThemeClassic && themeFromSetting(1) == kThemeExchange && themeFromSetting(0) == kThemeStadium);
+    CHECK(themeFromSetting(3) == kThemeStadium && themeFromSetting(-1) == kThemeStadium);
+    CHECK(std::string(themeName(kThemeClassic)) == "Classic" && std::string(themeName(kThemeExchange)) == "Exchange" &&
+          std::string(themeName(9)) == "Stadium");
+    CHECK(cardLayout(kThemeClassic) && cardLayout(kThemeExchange) && !cardLayout(kThemeStadium) && !cardLayout(5));
+    const Tokens c = themeTokens(kThemeClassic, HORIZON_GAME_TMUF); // the game does not change Classic
+    const Tokens c2 = themeTokens(kThemeClassic, HORIZON_GAME_TMNF);
+    CHECK(c.theme == kThemeClassic && c.accent.r == c2.accent.r && c.accent.g == c2.accent.g);
+    CHECK(std::fabs(c.accent.r * 255.0f - 255.0f) < 0.01f && std::fabs(c.accent.g * 255.0f - 107.0f) < 0.01f &&
+          std::fabs(c.accent.b * 255.0f - 26.0f) < 0.01f); // #ff6b1a
+    CHECK(std::fabs(c.bg.r * 255.0f - 10.0f) < 0.01f && std::fabs(c.bg.b * 255.0f - 17.0f) < 0.01f && std::fabs(c.bg.a - 0.97f) < 0.001f);
+    CHECK(std::fabs(c.surface.r * 255.0f - 27.0f) < 0.01f && std::fabs(c.text2.r * 255.0f - 195.0f) < 0.01f);
+    CHECK(c.radiusSm == 10.0f && c.radius == 14.0f && c.radiusLg == 20.0f && c.radiusWidget == 0.0f && c.skew == 0.0f && !c.upperLabels);
+    CHECK(c.header.a == 0.0f && c.headerBand.a == 0.0f && c.fieldBorder.a == 0.0f && c.row.a == 0.0f);
+    CHECK(std::fabs(c.button.r * 255.0f - 42.0f) < 0.01f && std::fabs(c.widgetYou.a - 0.30f) < 0.001f);
+    // the menu: Classic opens as a window until the player picks one
+    CHECK(!menuFullscreen(kMenuByTheme, kThemeClassic) && menuFullscreen(kMenuFullscreen, kThemeClassic));
+    // Background: Light .40, Medium .62 (default), Dark .80; anything else Medium
+    CHECK(backgroundFromSetting(0) == kBackgroundLight && backgroundFromSetting(2) == kBackgroundDark);
+    CHECK(backgroundFromSetting(1) == kBackgroundMedium && backgroundFromSetting(7) == kBackgroundMedium && backgroundFromSetting(-3) == kBackgroundMedium);
+    CHECK(std::fabs(backgroundAlpha(kBackgroundLight) - 0.40f) < 0.001f && std::fabs(backgroundAlpha(kBackgroundMedium) - 0.62f) < 0.001f &&
+          std::fabs(backgroundAlpha(kBackgroundDark) - 0.80f) < 0.001f && std::fabs(backgroundAlpha(42) - 0.62f) < 0.001f);
+    CHECK(backgroundAlpha(kBackgroundLight) < backgroundAlpha(kBackgroundMedium) && backgroundAlpha(kBackgroundMedium) < backgroundAlpha(kBackgroundDark));
+
+    // what plugins read from a Classic style: the legacy look (no capitals, upright), the host's own tokens
+    HorizonStyle s = {};
+    s.size = sizeof(HorizonStyle);
+    s.theme = HORIZON_THEME_CLASSIC;
+    s.accent = HorizonColor{1.0f, 0.42f, 0.10f, 1.0f};
+    s.radius_sm = 10.0f;
+    s.menu_tint = HorizonColor{0.04f, 0.05f, 0.07f, 0.80f};
+    ck::Look L = ck::look(&s);
+    CHECK(L.legacy && !ck::exchange(L) && L.theme == HORIZON_THEME_CLASSIC && !L.upper && L.skew == 0.0f);
+    CHECK(L.accent.g == 0.42f && L.radiusSm == 10.0f && L.menuTint.a == 0.80f);
+    s.theme = HORIZON_THEME_EXCHANGE;
+    CHECK(!ck::look(&s).legacy && ck::exchange(ck::look(&s)));
+    s.theme = HORIZON_THEME_STADIUM;
+    CHECK(!ck::look(&s).legacy && !ck::exchange(ck::look(&s)));
+    s.theme = 7; // a theme of a later host: neither, drawn from the tokens (Stadium's shapes)
+    CHECK(!ck::look(&s).legacy && !ck::exchange(ck::look(&s)));
+}
+
+static void testMenuLook() {
+    using namespace horizon::ui;
+    // the tint over the blurred game
+    const Tokens st = themeTokens(kThemeStadium, HORIZON_GAME_TMNF), ex = themeTokens(kThemeExchange, HORIZON_GAME_TMUF);
+    CHECK(std::fabs(st.menuTint.r * 255.0f - 6.0f) < 0.01f && std::fabs(st.menuTint.g * 255.0f - 12.0f) < 0.01f &&
+          std::fabs(st.menuTint.b * 255.0f - 16.0f) < 0.01f && std::fabs(st.menuTint.a - 0.62f) < 0.001f);
+    CHECK(std::fabs(ex.menuTint.r * 255.0f - 20.0f) < 0.01f && std::fabs(ex.menuTint.a - 0.60f) < 0.001f);
+    // the menu: fullscreen or a window; until the player picks one, Stadium fullscreen and Exchange a window
+    CHECK(menuFullscreen(kMenuByTheme, kThemeStadium) && !menuFullscreen(kMenuByTheme, kThemeExchange));
+    CHECK(menuFullscreen(kMenuFullscreen, kThemeExchange) && !menuFullscreen(kMenuWindow, kThemeStadium));
+    CHECK(menuFullscreen(7, kThemeStadium) && !menuFullscreen(-1, kThemeExchange)); // unknown values: the theme's own
+    // the first-start screen: once, and not on an install that has display settings already
+    CHECK(welcomeWanted(false, false, false));  // new install
+    CHECK(welcomeWanted(false, true, false));   // host.json without any ui.* key
+    CHECK(!welcomeWanted(false, true, true));   // an install the player set up
+    CHECK(!welcomeWanted(true, false, false) && !welcomeWanted(true, true, true)); // done
+    CHECK(welcomeWanted(false, false, true));   // ui.* keys but no host.json of its own (the shared setup): first start of this game
+    CHECK(welcomeWantedVersion(0) && welcomeWantedVersion(kWelcomeVersion - 1) && !welcomeWantedVersion(kWelcomeVersion)); // once per version
+    {
+        // HORIZON_PANEL_ON_MAP: WR Hunter's Records in its own window (HUD | SQUARE | ON_MAP), the case of 2026-11-27
+        const uint32_t rec = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
+        CHECK(panelHiddenOffMap(rec, false, false, HORIZON_STATE_MAIN_MENU));   // main menu, menu closed: hidden
+        CHECK(panelHiddenOffMap(rec, false, false, HORIZON_STATE_LOADING) && panelHiddenOffMap(rec, false, false, HORIZON_STATE_EDITOR) &&
+              panelHiddenOffMap(rec, false, false, HORIZON_STATE_UNKNOWN));
+        CHECK(panelHiddenOffMap(rec, true, false, HORIZON_STATE_MAIN_MENU));    // the Horizon menu open off a map: still hidden
+        CHECK(!panelHiddenOffMap(rec, true, false, HORIZON_STATE_SOLO_RACE));   // the menu open on a map: shown
+        CHECK(!panelHiddenOffMap(rec, false, true, HORIZON_STATE_MAIN_MENU));   // layout mode: shown
+        CHECK(!panelHiddenOffMap(rec, false, false, HORIZON_STATE_SOLO_RACE) && !panelHiddenOffMap(rec, false, false, HORIZON_STATE_END_RACE) &&
+              !panelHiddenOffMap(rec, false, false, HORIZON_STATE_NET_RACE) && !panelHiddenOffMap(rec, false, false, HORIZON_STATE_REPLAY));
+        CHECK(!panelHiddenOffMap(HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE, false, false, HORIZON_STATE_MAIN_MENU)); // without the flag: as before
+    }
+    // the cycler steps and wraps
+    CHECK(ck::cycleIndex(0, 3, 1) == 1 && ck::cycleIndex(2, 3, 1) == 0 && ck::cycleIndex(0, 3, -1) == 2 && ck::cycleIndex(1, 3, -1) == 0);
+    CHECK(ck::cycleIndex(-1, 4, 1) == 0 && ck::cycleIndex(-1, 4, -1) == 3 && ck::cycleIndex(9, 4, 1) == 0 && ck::cycleIndex(2, 0, 1) == 2);
+    CHECK(ck::cycleIndex(0, 1, 1) == 0 && ck::cycleIndex(0, 1, -1) == 0);
+
+    // what plugins read: a 1.9 style gives the display font and the tint; a 1.8 one the title font and the theme's tint
+    HorizonStyle s = {};
+    s.size = sizeof(HorizonStyle);
+    s.theme = HORIZON_THEME_EXCHANGE;
+    int title = 0, display = 0;
+    s.font_title = &title;
+    s.font_display = &display;
+    s.menu_tint = HorizonColor{0.1f, 0.2f, 0.3f, 0.5f};
+    s.menu_flags = HORIZON_MENU_FULLSCREEN | HORIZON_MENU_BLUR;
+    CHECK(HORIZON_STYLE_HAS(&s, font_display) && HORIZON_STYLE_HAS(&s, menu_blur));
+    ck::Look L = ck::look(&s);
+    CHECK(L.fontDisplay == &display && L.menuTint.b == 0.3f && L.menuTint.a == 0.5f);
+    HorizonStyle v18 = s;
+    v18.size = static_cast<uint32_t>(offsetof(HorizonStyle, menu_flags));
+    CHECK(HORIZON_STYLE_HAS(&v18, font_small) && !HORIZON_STYLE_HAS(&v18, menu_flags) && !HORIZON_STYLE_HAS(&v18, font_display));
+    L = ck::look(&v18);
+    CHECK(!L.legacy && L.fontDisplay == &title && std::fabs(L.menuTint.a - 0.60f) < 0.001f && std::fabs(L.menuTint.r * 255.0f - 20.0f) < 0.01f);
+    v18.theme = HORIZON_THEME_STADIUM;
+    L = ck::look(&v18);
+    CHECK(std::fabs(L.menuTint.a - 0.62f) < 0.001f && std::fabs(L.menuTint.b * 255.0f - 16.0f) < 0.01f);
+    // a 1.9 style cut inside the new fields: no display font, no blur
+    HorizonStyle cut = s;
+    cut.size = static_cast<uint32_t>(offsetof(HorizonStyle, font_display));
+    CHECK(HORIZON_STYLE_HAS(&cut, menu_blur_h) && !HORIZON_STYLE_HAS(&cut, font_display) && ck::look(&cut).fontDisplay == &title);
+}
 
 static void testProfile() {
     // the full format
@@ -288,6 +523,14 @@ static void testSharedSetup() {
 
     // anchors: a widget keeps its edge at any window size
     float x = 0, y = 0;
+    // a widget split in three (WR Hunter's run widget): the old entry, stacked, without its anchor
+    {
+        const std::string old = "1,0,0,0,1,90,1500,300,220,90,0,1.25,2,0,0.10000,0.20000";
+        CHECK(setup::splitEntry(old, 0, 3) == "1,0,0,0,1,90,1500,300,220,30,0,1.25");
+        CHECK(setup::splitEntry(old, 2, 3) == "1,0,0,0,1,90,1500,360,220,30,0,1.25");
+        CHECK(setup::splitEntry("0,0,0,0,1,100,-1,-1,0,0,0,1.00", 1, 3) == "0,0,0,0,1,100,-1,-1,0,0,0,1.00"); // unplaced stays unplaced
+        CHECK(setup::splitEntry("", 0, 3).empty() && setup::splitEntry("1,2,3", 0, 3).empty() && setup::splitEntry(old, 3, 3).empty());
+    }
     setup::Anchor tr = setup::anchorOf(1110, 18, 152, 60, 1280, 960); // top right at 1280x960
     CHECK(tr.valid && tr.ax == 1.0f && tr.ay == 0.0f);
     setup::placeAt(tr, 152, 60, 1280, 960, x, y);
@@ -494,6 +737,44 @@ static void testForeverObserve() {
     // a bad player count blocks the fallback
     m.w[kRace + 0x24] = 0;
     CHECK(!poll(m).haveInfo);
+}
+
+static void testForeverRespawns() {
+    // a synthetic run: start, respawn counter 0 -> 1 -> 3 (two in one frame) while running, finish with 3
+    auto frame = [](uint32_t state, int32_t time, int32_t respawns) {
+        fpoll::Obs o;
+        o.app = true;
+        o.challenge = 0x2000;
+        o.nameLen = 6;
+        o.race = 0x3000;
+        o.raceKind = fpoll::Kind::RaceSolo;
+        o.info = 0x1000;
+        o.haveInfo = true;
+        o.raceState = state;
+        o.raceTime = time;
+        o.best = fpoll::kNoTime;
+        o.respawns = respawns;
+        return o;
+    };
+    fpoll::Tracker t;
+    t.step(frame(0, -1500, 0));
+    fpoll::Step s = t.step(frame(1, 10, 0));
+    CHECK(s.raceStart && s.respawned == 0);
+    CHECK(t.step(frame(1, 5000, 0)).respawned == 0);
+    s = t.step(frame(1, 7000, 1));
+    CHECK(s.respawned == 1 && s.respawns == 1);
+    CHECK(t.step(frame(1, 7100, 1)).respawned == 0);
+    s = t.step(frame(1, 9000, 3));
+    CHECK(s.respawned == 2 && s.respawns == 3);
+    s = t.step(frame(2, 30000, 3));
+    CHECK(s.finish && s.respawns == 3 && s.respawned == 0);
+    // a new run: the counter back to 0 is no respawn; unreadable (-1) never counts
+    t.step(frame(0, -1500, 0));
+    s = t.step(frame(1, 10, 0));
+    CHECK(s.raceStart && s.respawned == 0);
+    CHECK(t.step(frame(1, 500, -1)).respawned == 0);
+    CHECK(t.step(frame(1, 900, 2)).respawned == 0); // after an unreadable frame: no guess
+    CHECK(t.step(frame(1, 1200, 3)).respawned == 1);
 }
 
 static void testForeverTracker() {
@@ -1027,6 +1308,400 @@ static void testKeyMsgGate() {
     CHECK(g.pass(WM_MOUSEMOVE, 0, true) && g.pass(WM_ACTIVATE, 0, true));
 }
 
+// ---- race against a replay on ESWC / Sunrise / Original (gamectl_replay.h)
+// The real bytes at the addresses of the table (dumped from the three exes, link base 0x400000).
+static std::vector<uint8_t> hexBytes(const char* h) {
+    std::vector<uint8_t> v;
+    for (const char* p = h; *p;) {
+        if (*p == ' ') {
+            p++;
+            continue;
+        }
+        v.push_back(static_cast<uint8_t>(strtoul(std::string(p, 2).c_str(), nullptr, 16)));
+        p += 2;
+    }
+    return v;
+}
+
+static void testReplaySignatures() {
+    struct Dump {
+        gamectl::Game game;
+        const char *onPlay, *onOk, *rescan, *idFn;
+    };
+    const Dump dumps[] = {
+        {gamectl::Game::Eswc, "c7 81 e0 02 00 00 18 00 00 00 c3",
+         "83 ec 0c 53 55 33 db 56 8b f1 89 9e ec 02 00 00 8b 2d 44 f5 ca 00 3b eb 89 6c 24 14 89 5c 24 0c 0f 86 cd 00 00 00 57 a1 48 f5 ca 00",
+         "8b 81 f0 01 00 00 85 c0 74 10 8b 89 f4 01 00 00 51 50 e8 b9 67 09 00 83 c4 08 c3", "8b 44 24 08 85 c0 53 8b 5c 24 08 ba 55 6e 61 73"},
+        {gamectl::Game::Original, "c7 81 54 02 00 00 12 00 00 00 c3",
+         "83 ec 0c 53 55 33 db 56 8b f1 89 9e 60 02 00 00 8b 2d 6c 86 bc 00 3b eb 89 6c 24 14 89 5c 24 0c 0f 86 cd 00 00 00 57 a1 70 86 bc 00",
+         "8b 81 b8 01 00 00 85 c0 74 10 8b 89 bc 01 00 00 51 50 e8 69 a0 07 00 83 c4 08 c3", "8b 44 24 08 85 c0 53 8b 5c 24 08 74 36 80 38 00"},
+        {gamectl::Game::Sunrise, "c7 81 54 02 00 00 12 00 00 00 c3",
+         "83 ec 0c 53 55 33 db 56 8b f1 89 9e 60 02 00 00 8b 2d 38 d4 bc 00 3b eb 89 6c 24 14 89 5c 24 0c 0f 86 cd 00 00 00 57 a1 3c d4 bc 00",
+         "8b 81 b8 01 00 00 85 c0 74 10 8b 89 bc 01 00 00 51 50 e8 49 a1 07 00 83 c4 08 c3", "6a ff 68 ef f9 9d 00 64 a1 00 00 00 00 50 64 89"},
+    };
+    for (const Dump& d : dumps) {
+        const gamectl::ReplaySpec* r = gamectl::findReplaySpec(d.game);
+        CHECK(r != nullptr);
+        if (!r) continue;
+        const auto onPlay = hexBytes(d.onPlay), onOk = hexBytes(d.onOk), rescan = hexBytes(d.rescan), idFn = hexBytes(d.idFn);
+        const gamectl::Sig sp = gamectl::sigOnPlay(*r), so = gamectl::sigOnOk(*r, 0), sr = gamectl::sigRescan(*r, 0), si = gamectl::sigIdFn(*r);
+        CHECK(sp.len == onPlay.size() && gamectl::sigMatches(sp, onPlay.data(), onPlay.size()));
+        CHECK(so.len == onOk.size() && gamectl::sigMatches(so, onOk.data(), onOk.size()));
+        CHECK(sr.len == rescan.size() && gamectl::sigMatches(sr, rescan.data(), rescan.size()));
+        CHECK(si.len <= idFn.size() && gamectl::sigMatches(si, idFn.data(), idFn.size()));
+        // one changed byte (another exe version) fails each signature
+        auto bad = onPlay;
+        bad[6] ^= 1;
+        CHECK(!gamectl::sigMatches(sp, bad.data(), bad.size()));
+        auto bad2 = onOk;
+        bad2[20] ^= 1; // inside the address of s_ReplayRecordInfos
+        CHECK(!gamectl::sigMatches(so, bad2.data(), bad2.size()));
+        auto bad3 = rescan;
+        bad3[19] ^= 1; // the call target
+        CHECK(!gamectl::sigMatches(sr, bad3.data(), bad3.size()));
+        // a relocated image: the absolute addresses move, the relative call does not
+        const uint32_t delta = 0x01230000;
+        auto moved = onOk;
+        const uint32_t cnt = static_cast<uint32_t>(r->infos + delta), items = static_cast<uint32_t>(r->infos + 4 + delta);
+        memcpy(&moved[18], &cnt, 4);
+        memcpy(&moved[40], &items, 4);
+        CHECK(gamectl::sigMatches(gamectl::sigOnOk(*r, delta), moved.data(), moved.size()));
+        CHECK(!gamectl::sigMatches(gamectl::sigOnOk(*r, 0), moved.data(), moved.size()));
+        CHECK(gamectl::sigMatches(gamectl::sigRescan(*r, delta), rescan.data(), rescan.size()));
+    }
+    // TMNF/TMUF have no entry (the host hands the file to the game there), and the three differ where they must
+    CHECK(gamectl::findReplaySpec(gamectl::Game::Tmnf) == nullptr && gamectl::findReplaySpec(gamectl::Game::Tmuf) == nullptr);
+    CHECK(gamectl::findReplaySpec(gamectl::Game::Eswc)->playValue == 0x18 && gamectl::findReplaySpec(gamectl::Game::Sunrise)->playValue == 0x12);
+    CHECK(gamectl::findReplaySpec(gamectl::Game::Eswc)->menusDialogResult == 0x2e0 &&
+          gamectl::findReplaySpec(gamectl::Game::Original)->menusDialogResult == 0x254);
+    // GBX heads of real replays: race replay class 0x2403F000 (Sunrise campaign), 0x2407E000 (ESWC, stunts); a map is not one
+    const auto race = hexBytes("47 42 58 06 00 42 55 43 52 00 f0 03 24");
+    const auto stunt = hexBytes("47 42 58 06 00 42 55 43 52 00 e0 07 24");
+    const auto map = hexBytes("47 42 58 06 00 42 55 43 52 00 30 00 24");
+    CHECK(gamectl::isReplayGbxHead(race.data(), race.size()) && gamectl::isReplayGbxHead(stunt.data(), stunt.size()));
+    CHECK(!gamectl::isReplayGbxHead(map.data(), map.size()) && !gamectl::isReplayGbxHead(race.data(), 12));
+}
+
+// ---- a replay's ghost into the running solo race, TMNF/TMUF (gamectl_ghost.h)
+// Fake code memory built from the tables themselves: every signature ("??" as 0) and every wiring entry written in.
+// ghostCodeOk must accept it at any image base, and reject one wrong byte, one wrong call target or global. The tables
+// against the real exes: tm-re\scripts\ghostsig.py ("ALL OK" for TMNF and TMUF).
+struct FakeCode {
+    std::map<uintptr_t, uint8_t> mem;
+    void put(uintptr_t a, uint8_t b) { mem[a] = b; }
+    void put32(uintptr_t a, uint32_t v) {
+        for (int i = 0; i < 4; i++) put(a + i, static_cast<uint8_t>(v >> (8 * i)));
+    }
+};
+static bool fakeRead(uintptr_t addr, uint8_t* out, size_t n, void* ctx) {
+    auto* f = static_cast<FakeCode*>(ctx);
+    for (size_t i = 0; i < n; i++) {
+        auto it = f->mem.find(addr + i);
+        if (it == f->mem.end()) return false;
+        out[i] = it->second;
+    }
+    return true;
+}
+static FakeCode fakeGhostCode(const gamectl::GhostSpec& s, uintptr_t delta) {
+    FakeCode f;
+    size_t n = 0;
+    const gamectl::GhostSig* sigs = gamectl::ghostSigs(&n);
+    for (size_t k = 0; k < n; k++) {
+        uintptr_t a = s.fn[sigs[k].fn] + delta + sigs[k].offset;
+        for (const char* p = sigs[k].hex; *p;) {
+            if (*p == ' ') {
+                p++;
+                continue;
+            }
+            f.put(a++, p[0] == '?' ? 0 : static_cast<uint8_t>(strtoul(std::string(p, 2).c_str(), nullptr, 16)));
+            p += 2;
+        }
+    }
+    const gamectl::GhostWire* w = gamectl::ghostWiring(&n);
+    for (size_t k = 0; k < n; k++) {
+        const uintptr_t at = s.fn[w[k].fn] + delta + w[k].offset;
+        if (w[k].isCall) {
+            f.put(at, 0xe8);
+            f.put32(at + 1, static_cast<uint32_t>(s.fn[w[k].target] + delta - (at + 5)));
+        } else {
+            f.put32(at, static_cast<uint32_t>(s.global[w[k].target] + delta));
+        }
+    }
+    return f;
+}
+
+static void testGhostTables() {
+    using namespace gamectl;
+    // only TMNF and TMUF (another exe gets nothing)
+    CHECK(findGhostSpec(Game::Tmnf) && findGhostSpec(Game::Tmuf));
+    CHECK(!findGhostSpec(Game::Eswc) && !findGhostSpec(Game::Sunrise) && !findGhostSpec(Game::Original) && !findGhostSpec(Game::Unknown));
+    CHECK(findGhostSpec(Game::Tmnf)->fn[kResetGhost] == 0x004fc4e0 && findGhostSpec(Game::Tmuf)->fn[kResetGhost] == 0x004fc160);
+    CHECK(findGhostSpec(Game::Tmnf)->global[kCrypted] == 0x00ce8e98 && findGhostSpec(Game::Tmuf)->global[kCrypted] == 0x00ceae98);
+    // signature strings
+    CHECK(hexSigLen("83 41 04 01") == 4 && hexSigLen("6a ?? 68") == 3 && hexSigLen("6a 0") == 0 && hexSigLen("zz") == 0);
+    const uint8_t b[] = {0x6a, 0x12, 0x68};
+    CHECK(hexSigMatches("6a ?? 68", b, 3) && !hexSigMatches("6a ?? 69", b, 3) && !hexSigMatches("6a ?? 68 00", b, 3));
+    size_t n = 0;
+    const GhostSig* sigs = ghostSigs(&n);
+    bool allParse = n > 0;
+    for (size_t k = 0; k < n; k++) allParse = allParse && hexSigLen(sigs[k].hex) > 0 && hexSigLen(sigs[k].hex) <= 256;
+    CHECK(allParse);
+    // the fake code passes at the link base and relocated, for both exes
+    for (Game g : {Game::Tmnf, Game::Tmuf}) {
+        const GhostSpec& s = *findGhostSpec(g);
+        for (uintptr_t delta : {uintptr_t(0), uintptr_t(0x00350000)}) {
+            FakeCode f = fakeGhostCode(s, delta);
+            char why[96] = {};
+            CHECK(ghostCodeOk(s, delta, &fakeRead, &f, why, sizeof(why)));
+            // read at the wrong base: rejected
+            CHECK(!ghostCodeOk(s, delta + 0x1000, &fakeRead, &f, why, sizeof(why)));
+        }
+        // one byte of ResetGhost's signature changed (ghost+0x90 -> +0x94)
+        FakeCode f = fakeGhostCode(s, 0);
+        f.put(s.fn[kResetGhost] + 24, 0x94);
+        char why[96] = {};
+        CHECK(!ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "Ghosts_ResetGhost") != nullptr);
+        // another mod hooks Duplicate (CoreMod 1.0.12: "e9 rel32 cc cc"): accepted and reported; the same at a function
+        // that is only checked, or a hook that also changed bytes after the first instructions, is refused
+        f = fakeGhostCode(s, 0);
+        const uint8_t hook[] = {0xe9, 0x8b, 0x3b, 0x2c, 0x73, 0xcc, 0xcc};
+        for (size_t i = 0; i < sizeof(hook); i++) f.put(s.fn[kDuplicate] + i, hook[i]);
+        uint32_t hooked = 0;
+        CHECK(ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why), &hooked) && hooked == (1u << kDuplicate));
+        f.put(s.fn[kDuplicate] + 7, 0x90);
+        CHECK(!ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "Duplicate") != nullptr);
+        f = fakeGhostCode(s, 0);
+        for (size_t i = 0; i < sizeof(hook); i++) f.put(s.fn[kGhostsRestart] + i, hook[i]);
+        CHECK(!ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "Ghosts_Restart") != nullptr);
+        // Ghosts_Restart calls something else
+        f = fakeGhostCode(s, 0);
+        f.put32(s.fn[kGhostsRestart] + 0x1c + 1, 0x12345678);
+        CHECK(!ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "Ghosts_Restart") != nullptr);
+        // LoadGhostFromIndex writes another global
+        f = fakeGhostCode(s, 0);
+        f.put32(s.fn[kLoadGhostFromIndex] + 0x33, 0x00c00000);
+        CHECK(!ghostCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "LoadGhostFromIndex") != nullptr);
+    }
+    // the table of one exe does not pass on the other's code
+    FakeCode nf = fakeGhostCode(*findGhostSpec(Game::Tmnf), 0);
+    char why[96] = {};
+    CHECK(!ghostCodeOk(*findGhostSpec(Game::Tmuf), 0, &fakeRead, &nf, why, sizeof(why)));
+}
+
+// The opponent list refresh (UpdatePositions): its own tables, the same fake code method.
+static FakeCode fakeListCode(const gamectl::ListSpec& s, uintptr_t delta) {
+    FakeCode f;
+    size_t n = 0;
+    const gamectl::ListSig* sigs = gamectl::listSigs(&n);
+    for (size_t k = 0; k < n; k++) {
+        uintptr_t a = s.fn[sigs[k].fn] + delta + sigs[k].offset;
+        for (const char* p = sigs[k].hex; *p;) {
+            if (*p == ' ') {
+                p++;
+                continue;
+            }
+            f.put(a++, p[0] == '?' ? 0 : static_cast<uint8_t>(strtoul(std::string(p, 2).c_str(), nullptr, 16)));
+            p += 2;
+        }
+    }
+    const uintptr_t at = s.fn[gamectl::kMainLoop] + delta + gamectl::kMainLoopListCall;
+    f.put(at, 0xe8);
+    f.put32(at + 1, static_cast<uint32_t>(s.fn[gamectl::kUpdatePositions] + delta - (at + 5)));
+    return f;
+}
+
+static void testListTables() {
+    using namespace gamectl;
+    CHECK(findListSpec(Game::Tmnf) && findListSpec(Game::Tmuf) && !findListSpec(Game::Eswc) && !findListSpec(Game::Unknown));
+    CHECK(findListSpec(Game::Tmnf)->fn[kUpdatePositions] == 0x004c42d0 && findListSpec(Game::Tmuf)->fn[kUpdatePositions] == 0x004c3f20);
+    size_t n = 0;
+    const ListSig* sigs = listSigs(&n);
+    bool allParse = n > 0;
+    for (size_t k = 0; k < n; k++) allParse = allParse && hexSigLen(sigs[k].hex) > 0 && hexSigLen(sigs[k].hex) <= 128;
+    CHECK(allParse);
+    for (Game g : {Game::Tmnf, Game::Tmuf}) {
+        const ListSpec& s = *findListSpec(g);
+        char why[64] = {};
+        for (uintptr_t delta : {uintptr_t(0), uintptr_t(0x00350000)}) {
+            FakeCode f = fakeListCode(s, delta);
+            CHECK(listCodeOk(s, delta, &fakeRead, &f, why, sizeof(why)));
+            CHECK(!listCodeOk(s, delta + 0x1000, &fakeRead, &f, why, sizeof(why)));
+            // the vtable slot: only the game's GetRaceInterface at this base
+            CHECK(raceInterfaceSlotOk(s, delta, s.fn[kGetRaceInterface] + delta) && !raceInterfaceSlotOk(s, delta, s.fn[kGetRaceInterface]  + delta + 0x10));
+        }
+        // the race class check inside UpdatePositions changed (push 0x24018000)
+        FakeCode f = fakeListCode(s, 0);
+        f.put(s.fn[kUpdatePositions] + 0x3f, 0x01);
+        CHECK(!listCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "UpdatePositions") != nullptr);
+        // another mod hooks UpdatePositions' start: accepted (it is called through the hook)
+        f = fakeListCode(s, 0);
+        const uint8_t hook[] = {0xe9, 0x11, 0x22, 0x33, 0x44, 0xcc};
+        for (size_t i = 0; i < sizeof(hook); i++) f.put(s.fn[kUpdatePositions] + i, hook[i]);
+        CHECK(listCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)));
+        // GetRaceInterface reads another slot
+        f = fakeListCode(s, 0);
+        f.put(s.fn[kGetRaceInterface] + 4, 0x98);
+        CHECK(!listCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "GetRaceInterface") != nullptr);
+        // ChallengeMainLoop calls something else after AddSelectedGhosts
+        f = fakeListCode(s, 0);
+        f.put32(s.fn[kMainLoop] + kMainLoopListCall + 1, 0x12345678);
+        CHECK(!listCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "ChallengeMainLoop") != nullptr);
+        // the interface slot it calls is not +0xe8
+        f = fakeListCode(s, 0);
+        f.put(s.fn[kMainLoop] + 0x2338 + 0x1a, 0xec);
+        CHECK(!listCodeOk(s, 0, &fakeRead, &f, why, sizeof(why)) && strstr(why, "ChallengeMainLoop") != nullptr);
+    }
+    // TMNF's table on TMUF code: rejected
+    FakeCode nf = fakeListCode(*findListSpec(Game::Tmnf), 0);
+    char why[64] = {};
+    CHECK(!listCodeOk(*findListSpec(Game::Tmuf), 0, &fakeRead, &nf, why, sizeof(why)));
+}
+
+static void testGhostDecisions() {
+    using namespace gamectl;
+    GhostEnv e;
+    e.specKnown = e.codeOk = true;
+    e.state = State::SoloRace;
+    e.raceIs1P = true;
+    CHECK(ghostGuard(e) == Result::Ok);
+    GhostEnv x = e;
+    x.codeOk = false;
+    CHECK(ghostGuard(x) == Result::NotSupported);
+    x = e;
+    x.specKnown = false;
+    CHECK(ghostGuard(x) == Result::NotSupported);
+    x = e;
+    x.competitionPatch = true;
+    CHECK(ghostGuard(x) == Result::CompPatch);
+    x.state = State::NetRace; // Competition Patch is named first
+    CHECK(ghostGuard(x) == Result::CompPatch);
+    x = e;
+    x.state = State::NetRace;
+    CHECK(ghostGuard(x) == Result::WrongState);
+    x.state = State::MainMenu;
+    CHECK(ghostGuard(x) == Result::WrongState);
+    x.state = State::Editor;
+    CHECK(ghostGuard(x) == Result::WrongState);
+    x = e;
+    x.raceIs1P = false; // a race of another class (replay, turn based)
+    CHECK(ghostGuard(x) == Result::WrongState);
+    x = e;
+    x.addedThisRace = kMaxAddedGhosts - 1;
+    CHECK(ghostGuard(x) == Result::Ok);
+    x.addedThisRace = kMaxAddedGhosts;
+    CHECK(ghostGuard(x) == Result::WrongState);
+    // map: uid and collection ids must both match; no map in the replay = another map
+    const uint32_t a[2] = {0x40001234, 0x40000010}, same[2] = {0x40001234, 0x40000010}, otherUid[2] = {0x40001235, 0x40000010},
+                   otherColl[2] = {0x40001234, 0x40000011}, none[2] = {0xffffffffu, 0};
+    CHECK(sameMapIdent(true, a, true, same));
+    CHECK(!sameMapIdent(true, a, true, otherUid) && !sameMapIdent(true, a, true, otherColl));
+    CHECK(!sameMapIdent(true, a, false, same) && !sameMapIdent(false, a, true, same));
+    CHECK(!sameMapIdent(true, none, true, none));
+    // best finished ghost
+    const int32_t t1[] = {-1, 52340, 51990, -1};
+    CHECK(pickGhost(t1, 4) == 2);
+    const int32_t t2[] = {-1, -1};
+    CHECK(pickGhost(t2, 2) == -1 && pickGhost(t1, 0) == -1);
+    const int32_t t3[] = {60000};
+    CHECK(pickGhost(t3, 1) == 0);
+    // live only before the start or while running, with a start time
+    CHECK(startLive(true, 0, 123456) && startLive(true, 1, 123456));
+    CHECK(!startLive(true, 2, 123456) && !startLive(false, 1, 123456) && !startLive(true, 1, 0) && !startLive(true, 1, 0xffffffffu));
+}
+
+static void testReplaySteps() {
+    using namespace gamectl;
+    ReplayRun run;
+    ReplayWhy why = ReplayWhy::None;
+    ReplayObs o;
+    o.nowMs = 1000;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None); // idle: nothing happens
+    // viewer page known: needs the layer shown, dialog result 0 and the viewer's page for 3 frames in a row
+    replayStart(run, 1000);
+    o.pageKnown = true;
+    for (int i = 0; i < 20; i++, o.nowMs += 16) CHECK(replayStep(run, o, &why) == ReplayAction::None); // no dialog yet
+    o.layerShown = true; // another dialog's page ("Please wait")
+    for (int i = 0; i < 20; i++, o.nowMs += 16) CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.pageIsViewer = true;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.nowMs += 16;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.pageIsViewer = false; // flickers away: the count starts again
+    o.nowMs += 16;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None && run.stable == 0);
+    o.pageIsViewer = true;
+    for (int i = 0; i < 2; i++, o.nowMs += 16) CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    CHECK(replayStep(run, o, &why) == ReplayAction::PressPlay && run.phase == ReplayPhase::Pressed && run.presses == 1);
+    // pressed: the dialog closes -> done
+    o.nowMs += 16;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.layerShown = false;
+    o.nowMs += 16;
+    CHECK(replayStep(run, o, &why) == ReplayAction::Finished && why == ReplayWhy::DialogClosed && run.phase == ReplayPhase::Idle);
+
+    // a non-zero dialog result (the player pressed something) is never overwritten
+    replayStart(run, 5000);
+    o = ReplayObs();
+    o.nowMs = 5000;
+    o.layerShown = true;
+    o.pageKnown = true;
+    o.pageIsViewer = true;
+    o.dialogResult = 0x19;
+    for (int i = 0; i < 10; i++, o.nowMs += 16) CHECK(replayStep(run, o, &why) == ReplayAction::None);
+
+    // viewer never comes: gives up after the timeout, once
+    replayStart(run, 0);
+    o = ReplayObs();
+    o.nowMs = kReplayViewerTimeoutMs;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.nowMs = kReplayViewerTimeoutMs + 1;
+    CHECK(replayStep(run, o, &why) == ReplayAction::GiveUp && why == ReplayWhy::ViewerTimeout && run.phase == ReplayPhase::Idle);
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+
+    // page unknown (weak): 30 frames
+    replayStart(run, 0);
+    o = ReplayObs();
+    o.layerShown = true;
+    int n = 0;
+    ReplayAction a = ReplayAction::None;
+    for (; n < 100 && a == ReplayAction::None; o.nowMs += 16) {
+        a = replayStep(run, o, &why);
+        n++;
+    }
+    CHECK(a == ReplayAction::PressPlay && n == kReplayStableWeak);
+
+    // the game left the menus before the press (race loading) and after it
+    replayStart(run, 0);
+    o = ReplayObs();
+    o.inMenu = false;
+    CHECK(replayStep(run, o, &why) == ReplayAction::Finished && why == ReplayWhy::Started);
+    replayStart(run, 0);
+    o = ReplayObs();
+    o.layerShown = true;
+    o.pageKnown = o.pageIsViewer = true;
+    for (int i = 0; i < kReplayStableStrong; i++) a = replayStep(run, o, &why);
+    CHECK(a == ReplayAction::PressPlay);
+    o.inMenu = false;
+    CHECK(replayStep(run, o, &why) == ReplayAction::Finished && why == ReplayWhy::Started);
+
+    // pressed but the dialog stays: two more presses 2.5 s apart, then it gives up
+    replayStart(run, 0);
+    o = ReplayObs();
+    o.layerShown = true;
+    o.pageKnown = o.pageIsViewer = true;
+    o.nowMs = 100;
+    for (int i = 0; i < kReplayStableStrong; i++) a = replayStep(run, o, &why);
+    CHECK(a == ReplayAction::PressPlay && run.presses == 1);
+    o.nowMs += kReplayPressTimeoutMs;
+    CHECK(replayStep(run, o, &why) == ReplayAction::None);
+    o.nowMs += 1;
+    CHECK(replayStep(run, o, &why) == ReplayAction::PressPlay && run.presses == 2);
+    o.nowMs += kReplayPressTimeoutMs + 1;
+    CHECK(replayStep(run, o, &why) == ReplayAction::PressPlay && run.presses == 3);
+    o.nowMs += kReplayPressTimeoutMs + 1;
+    CHECK(replayStep(run, o, &why) == ReplayAction::GiveUp && why == ReplayWhy::DialogStuck && run.phase == ReplayPhase::Idle);
+}
+
 static void testPickNewChallenge() {
     int objs[16] = {};
     std::map<void*, int> gold;
@@ -1106,7 +1781,79 @@ static void testPickNewChallenge() {
           !gamectl::sameFileName("HZ_1.Challenge.Gbx.bak", "HZ_1.Challenge.Gbx") && !gamectl::sameFileName("", "x"));
 }
 
+// Host 0.3.3 crashed on every TmForever quit: ExitProcess ends the threads without the shutdown that joins them, and
+// the joinable std::thread global (stats.cpp g_worker) called std::terminate at DLL detach. A std::thread here would
+// abort this test program at the end of the block.
+static HorizonGameInfo g_fakeInfo;
+static const HorizonGameInfo* HORIZON_CALL fakeGameInfo() { return &g_fakeInfo; }
+
+static void testForeverVariant() {
+    // ---- the install: United has the other environments' packs
+    char tmp[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+    const std::wstring dir = wide(std::string(tmp)) + L"hz-variant-test\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW((dir + L"Packs").c_str(), nullptr);
+    auto touch = [](const std::wstring& f) {
+        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    };
+    CHECK(!foreverInstall(dir) && !unitedPacks(dir));
+    touch(dir + L"Packs\\Game.pak");
+    touch(dir + L"Packs\\Stadium.pak");
+    CHECK(foreverInstall(dir) && !unitedPacks(dir));                  // Nations: Stadium only
+    touch(dir + L"Packs\\Island.pak");
+    CHECK(unitedPacks(dir) && unitedPacks(dir.substr(0, dir.size() - 1))); // United, with or without the backslash
+    CHECK(!unitedPacks(L"") && !foreverInstall(L""));
+    DeleteFileW((dir + L"Packs\\Game.pak").c_str());
+    DeleteFileW((dir + L"Packs\\Stadium.pak").c_str());
+    DeleteFileW((dir + L"Packs\\Island.pak").c_str());
+    RemoveDirectoryW((dir + L"Packs").c_str());
+    RemoveDirectoryW(dir.c_str());
+    // ---- TMLoader's settings.yaml
+    CHECK(yamlInstallPath("version: 1\r\ninstall: 'C:/Program Files (x86)/TmUnitedForever'\r\n") == "C:/Program Files (x86)/TmUnitedForever");
+    CHECK(yamlInstallPath("  install:  \"D:\\TM\"  ") == "D:\\TM" && yamlInstallPath("name: x\n").empty());
+
+    // ---- plugins: ck::gameVariant / siteCode / lookupSites, with and without the 1.11 fields
+    HorizonHostApi api = {};
+    api.game_info = &fakeGameInfo;
+    g_fakeInfo = HorizonGameInfo();
+    g_fakeInfo.size = sizeof(HorizonGameInfo);
+    g_fakeInfo.game = HORIZON_GAME_TMNF;
+    g_fakeInfo.variant = HORIZON_VARIANT_UNITED; // TMLoader United
+    CHECK(ck::gameVariant(&api) == HORIZON_VARIANT_UNITED && std::string(ck::siteCode(&api)) == "tmuf");
+    g_fakeInfo.variant = HORIZON_VARIANT_NATIONS;
+    CHECK(std::string(ck::siteCode(&api)) == "tmnf");
+    g_fakeInfo.variant = HORIZON_VARIANT_UNITED;
+    g_fakeInfo.size = offsetof(HorizonGameInfo, variant); // a host before 1.11: the game id decides
+    CHECK(ck::gameVariant(&api) == HORIZON_VARIANT_NATIONS && std::string(ck::siteCode(&api)) == "tmnf");
+    g_fakeInfo.game = HORIZON_GAME_TMUF;
+    CHECK(ck::gameVariant(&api) == HORIZON_VARIANT_UNITED && std::string(ck::siteCode(&api)) == "tmuf");
+    g_fakeInfo.game = HORIZON_GAME_ESWC;
+    CHECK(ck::gameVariant(&api) == HORIZON_VARIANT_UNKNOWN && std::string(ck::siteCode(&api)) == "tmn");
+    CHECK(ck::lookupSites("tmuf") == std::vector<std::string>({"tmuf", "tmnf"}) && ck::lookupSites("tmnf") == std::vector<std::string>({"tmnf"}) &&
+          ck::lookupSites("").empty());
+}
+
+static void testExitSafeThread() {
+    std::atomic<bool> ran{false};
+    {
+        ExitSafeThread t;
+        CHECK(!t.joinable());
+        t = std::thread([&ran] { ran = true; }); // the same assignment the globals use
+        CHECK(t.joinable());
+        while (!ran) Sleep(1);
+        // left joinable on purpose, like a global at ExitProcess
+    }
+    CHECK(ran);
+    ExitSafeThread joined;
+    joined = std::thread([] {});
+    joined.join(); // normal shutdown still joins
+    CHECK(!joined.joinable());
+}
+
 int main() {
+    testForeverVariant();
     testProfile();
     testManifest();
     testHotkeys();
@@ -1117,6 +1864,7 @@ int main() {
     testIds();
     testForeverObserve();
     testForeverTracker();
+    testForeverRespawns();
     testForeverTrackerEdges();
     testToasts();
     testBridgeLogic();
@@ -1125,9 +1873,18 @@ int main() {
     testKeepBindings();
     testSunriseMasterNames();
     testPickNewChallenge();
+    testReplaySignatures();
+    testReplaySteps();
+    testGhostTables();
+    testListTables();
+    testGhostDecisions();
     testInputGate();
     testKeyMsgGate();
     testCpWatch();
+    testExitSafeThread();
+    testThemes();
+    testMenuLook();
+    testClassicAndBackground();
     printf("unit tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -3,9 +3,45 @@
 #include "host/host.h"
 
 #include "common/util.h"
+#include "common/forever_variant.h"
 #include "host/exe_known.h"
 
 namespace horizon {
+
+namespace {
+std::wstring withSlash(std::wstring f) {
+    if (!f.empty() && f.back() != L'\\' && f.back() != L'/') f += L'\\';
+    return f;
+}
+
+// Forever: which game (Nations or United) and its install folder. The exe's folder, the working folder (TMLoader
+// starts its exe there) and TMLoader's settings.yaml install path are tried in this order.
+void findVariant(GameIdentity& g) {
+    if (!(g.game & HORIZON_GAME_FOREVER)) return;
+    std::wstring cands[3];
+    cands[0] = withSlash(g.exeFolder);
+    wchar_t cwd[MAX_PATH] = L"";
+    if (GetCurrentDirectoryW(MAX_PATH, cwd)) cands[1] = withSlash(cwd);
+    std::string yaml;
+    if (readFile(withSlash(g.exeFolder) + L"..\\settings.yaml", yaml)) {
+        std::wstring p = wide(yamlInstallPath(yaml));
+        for (wchar_t& c : p)
+            if (c == L'/') c = L'\\';
+        cands[2] = withSlash(p);
+    }
+    const char* from[3] = {"exe folder", "working folder", "TMLoader install"};
+    for (int i = 0; i < 3; i++) {
+        if (cands[i].empty() || !foreverInstall(cands[i])) continue;
+        g.installFolder = cands[i];
+        const bool united = unitedPacks(cands[i]);
+        g.variant = g.game == HORIZON_GAME_TMUF || united ? HORIZON_VARIANT_UNITED : HORIZON_VARIANT_NATIONS;
+        g.variantWhy = std::string(from[i]) + " " + utf8(cands[i]) + (united ? ": other environments' packs" : ": Stadium only");
+        return;
+    }
+    g.variant = g.game == HORIZON_GAME_TMUF ? HORIZON_VARIANT_UNITED : HORIZON_VARIANT_NATIONS;
+    g.variantWhy = "no install folder found, from the exe";
+}
+} // namespace
 
 GameIdentity identifyGame(bool testMode) {
     GameIdentity g;
@@ -31,6 +67,7 @@ GameIdentity identifyGame(bool testMode) {
         g.game = m.exe->game;
         g.name = m.exe->name;
         g.version = m.exe->version;
+        findVariant(g);
         return g;
     }
     if (testMode) {

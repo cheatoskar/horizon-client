@@ -517,6 +517,19 @@ bool Game::selectFullscreenMode(uint8_t* vp, int w, int h, int hz) {
     return true;
 }
 
+bool Game::preselectFullscreenMode(int w, int h, int hz) {
+    if (w <= 0 || h <= 0 || !fsModeOk()) return false;
+    uint8_t* vp = viewport();
+    uint32_t count = 0, list = 0;
+    if (!vp || !modeList(vp, &count, &list) || count == 0) return false; // the list comes with the device: tried again
+    int cw = 0, ch = 0;
+    if (fullscreenModeSize(&cw, &ch) && cw == w && ch == h) {
+        logf(0, "start: the game's fullscreen mode is already the monitor's %dx%d", w, h);
+        return true;
+    }
+    return selectFullscreenMode(vp, w, h, hz);
+}
+
 void Game::restoreFullscreenMode(uint8_t* vp) {
     if (!fsSaved_ || !vp) return;
     fsSaved_ = false;

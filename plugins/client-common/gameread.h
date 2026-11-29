@@ -107,6 +107,9 @@ public:
     const Car& car() const { return car_; }
     // The best opponent ghost of the race (Forever: a medal, your best, a loaded replay), false none.
     bool bestGhost(Mem& m, GhostTimes* out) const;
+    // Every ghost of the race's opponent list (Forever), in list order: race time (-1 unreadable) and checkpoints
+    // (empty unreadable). False: no race or the list is not readable (then nothing is known about it).
+    bool raceGhosts(Mem& m, std::vector<GhostTimes>* out) const;
     // Checkpoint list of a buffer {count, {time, score}*}: false when it does not look like one.
     static bool readTimes(Mem& m, uintptr_t buf, std::vector<int>* out);
 

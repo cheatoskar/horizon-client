@@ -17,6 +17,8 @@
 #include "common/setup.h"
 #include "common/util.h"
 #include "host/plugins.h"
+#include "host/ui/ui_theme.h" // panelHiddenOffMap
+#include "host/ui/ui_common.h" // themed buttons
 #include "imgui.h"
 #include "imgui_internal.h" // MovingWindow: snapping while a window is dragged
 #include "horizon_imgui.h"  // HZ_ICON_* (after imgui.h)
@@ -38,6 +40,9 @@ struct HostPanel {
     bool clickThrough = false;
     bool hideInCapture = true;
     int opacity = 100;              // percent, 30..100
+    int bg = -1;                    // this widget's own background (0..100 like General's slider); -1: the global one
+    int defaultBg = -1;             // HorizonPanelDef.default_bg: bg for players who never set it (-1: none)
+    int offMapLogged = 0;           // HORIZON_PANEL_ON_MAP: last logged state (0 none, 1 hidden, 2 shown)
     float x = -1, y = -1, w = 0, h = 0; // pixels; x < 0 = not placed yet
     bool minimized = false;         // shown as a small icon at the nearest screen edge
     float scale = 1.0f;             // widgets that fit their content: resized = scaled (0.5..2.5)
@@ -88,9 +93,35 @@ void save(HostPanel& q) {
         snprintf(buf + n, sizeof(buf) - static_cast<size_t>(n), ",%d,%d,%.5f,%.5f", static_cast<int>(q.anchor.ax * 2.0f + 0.5f),
                  static_cast<int>(q.anchor.ay * 2.0f + 0.5f), q.anchor.ox, q.anchor.oy);
     hostSetSetting(settingKey(q), buf);
+    hostSetSettingInt(settingKey(q) + ".bg", q.bg);
+}
+
+// A widget split into several: a new part without a saved place gets the old widget's entry (shown or not, size,
+// opacity, background), stacked under the parts before it (setup::splitEntry). WR Hunter's "run" (0.4.x test
+// builds) became Checkpoints, Respawns and No respawns.
+void migrateSplit(const HostPanel& q) {
+    struct Split {
+        const char* plugin;
+        const char* from;
+        const char* to;
+        int index, parts;
+    };
+    static const Split kSplits[] = {{"wr-hunter", "run", "run-cp", 0, 3}, {"wr-hunter", "run", "run-respawns", 1, 3}, {"wr-hunter", "run", "run-clean", 2, 3}};
+    for (const Split& m : kSplits) {
+        if (q.plugin->id != m.plugin || q.key != m.to) continue;
+        const std::string old = hostSetting("panel." + q.plugin->id + "." + m.from, "");
+        const std::string entry = setup::splitEntry(old, m.index, m.parts);
+        if (entry.empty()) return;
+        hostSetSetting(settingKey(q), entry);
+        const int bg = hostSettingInt("panel." + q.plugin->id + "." + m.from + ".bg", -2);
+        if (bg != -2) hostSetSettingInt(settingKey(q) + ".bg", bg);
+        HLOG("panels: %s.%s takes the place of %s (part %d of %d)", q.plugin->id.c_str(), m.to, m.from, m.index + 1, m.parts);
+        return;
+    }
 }
 
 bool load(HostPanel& q) {
+    if (hostSetting(settingKey(q), "").empty()) migrateSplit(q);
     const std::string v = hostSetting(settingKey(q), "");
     int d = 0, k = 0, l = 0, c = 0, hc = 1, o = 100, mn = 0, ax = -1, ay = -1;
     float x = -1, y = -1, w = 0, h = 0, sc = 1.0f, ox = 0, oy = 0;
@@ -118,6 +149,8 @@ bool load(HostPanel& q) {
     q.h = h;
     q.minimized = mn != 0;
     q.scale = sc < 0.5f ? 0.5f : sc > 2.5f ? 2.5f : sc;
+    const int bg = hostSettingInt(settingKey(q) + ".bg", -2); // -2: never saved, the plugin's default
+    q.bg = bg == -2 ? q.defaultBg : bg < 0 ? -1 : bg > 100 ? 100 : bg;
     return true;
 }
 
@@ -166,6 +199,20 @@ bool bare(const HostPanel& q) { return (q.flags & HORIZON_PANEL_HUD) && (q.flags
 bool autoSized(const HostPanel& q) { return q.w <= 0.0f && q.dw <= 0.0f; }
 bool isWidget(const HostPanel& q) { return q.detached && q.keepOpen; }   // on screen with the menu closed
 bool capturing() { return (hostFlagsAll() & HORIZON_HOST_FLAG_CAPTURE) != 0; }
+// HORIZON_PANEL_ON_MAP: a map runs (race, its end screen, a replay); menus, the editor and loading do not count.
+// Logged once per change for each such widget ("tmx-top hidden: not on a map").
+bool offMap(HostPanel& q, bool menuOpen, bool layout, bool log = false) {
+    if (!(q.flags & HORIZON_PANEL_ON_MAP)) return false;
+    const int state = static_cast<int>(game().gameState());
+    const bool hidden = ui::panelHiddenOffMap(q.flags, menuOpen, layout, state);
+    if (!log) return hidden;
+    const int was = q.offMapLogged;
+    q.offMapLogged = hidden ? 1 : 2;
+    if (was != q.offMapLogged)
+        logLine(HORIZON_LOG_INFO, q.plugin->id.c_str(), "%s %s (game state %d, menu %s%s)", q.key.c_str(), hidden ? "hidden: not on a map" : "shown",
+                state, menuOpen ? "open" : "closed", layout ? ", layout mode" : "");
+    return hidden;
+}
 int widgetOpacity() {
     const int v = hostSettingInt("widgets.opacity", 65);
     return v < 20 ? 20 : v > 100 ? 100 : v;
@@ -208,6 +255,19 @@ void drawOptions(HostPanel& q) {
     dirty |= ImGui::Checkbox("Hide in photos and videos", &q.hideInCapture);
     ImGui::SetNextItemWidth(220.0f * ImGui::GetFontSize() / 16.0f);
     dirty |= ImGui::SliderInt("Opacity", &q.opacity, 30, 100, "%d%%");
+    if (q.flags & HORIZON_PANEL_HUD) {
+        // the widget's own background instead of General's slider (e.g. a lighter Records strip)
+        bool own = q.bg >= 0;
+        if (ImGui::Checkbox("Own background", &own)) {
+            q.bg = own ? widgetOpacity() : -1;
+            dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: the widget background from General.");
+        if (own) {
+            ImGui::SetNextItemWidth(220.0f * ImGui::GetFontSize() / 16.0f);
+            dirty |= ImGui::SliderInt("Background", &q.bg, 0, 100, "%d%%");
+        }
+    }
     if (dirty) save(q);
 }
 
@@ -388,6 +448,7 @@ bool drawMinimisedIcons(bool clickable) {
         HostPanel& q = *up;
         if (!isWidget(q) || !q.minimized || !usable(q) || suspended(q)) continue;
         if (capturing() && q.hideInCapture) continue;
+        if (offMap(q, false, layoutModeOn())) continue;
         const float d = iconSize();
         const ImVec2 p = iconPlace(q, index++);
         ImGui::SetNextWindowPos(p, ImGuiCond_Always);
@@ -447,6 +508,9 @@ HorizonResult panelRegister(Plugin* p, const HorizonPanelDef* def) {
         q->dw = def->default_w;
         q->dh = def->default_h;
     }
+    if (def->size >= offsetof(HorizonPanelDef, default_bg) + sizeof(int32_t) && def->default_bg > 0)
+        q->defaultBg = def->default_bg > 100 ? 100 : def->default_bg;
+    if (fresh) q->bg = q->defaultBg; // load() below replaces it with the player's own choice, if any
     if (fresh && !load(*q) && (q->flags & HORIZON_PANEL_HUD) && !(q->flags & HORIZON_PANEL_START_HIDDEN)) {
         q->detached = true; // a HUD panel starts in its own window, on screen with the menu closed
         q->keepOpen = true;
@@ -510,6 +574,7 @@ std::vector<ui::PanelView> panelViews(const std::string& pluginId) {
         v.icon = q->icon;
         v.detached = q->detached;
         v.hud = (q->flags & HORIZON_PANEL_HUD) != 0;
+        v.ownTabs = (q->flags & HORIZON_PANEL_OWN_TABS) != 0;
         v.onScreen = isWidget(*q);
         v.usable = usable(*q);
         out.push_back(v);
@@ -536,7 +601,9 @@ void panelsBeginFrame() {
 bool panelsWantFrame(bool menuOpen) {
     const bool capture = capturing();
     for (auto& q : g_panels)
-        if (q->detached && usable(*q) && !suspended(*q) && (menuOpen || q->keepOpen) && !(capture && q->hideInCapture)) return true;
+        if (q->detached && usable(*q) && !suspended(*q) && (menuOpen || q->keepOpen) && !(capture && q->hideInCapture) &&
+            !offMap(*q, menuOpen, layoutModeOn()))
+            return true;
     return false;
 }
 
@@ -562,7 +629,7 @@ void panelDrawTab(const std::string& pluginId, const std::string& key) {
             ImGui::TextWrapped("Hidden while %s runs.", by->name.empty() ? by->id.c_str() : by->name.c_str());
         } else if (q->minimized && q->keepOpen) {
             ImGui::TextWrapped("%s is minimised to an icon at the screen edge.", q->title.c_str());
-            if (ImGui::Button("Show")) {
+            if (ui::detail::button("Show")) {
                 q->minimized = false;
                 q->placeNext = true;
                 save(*q);
@@ -573,12 +640,12 @@ void panelDrawTab(const std::string& pluginId, const std::string& key) {
         ImGui::Spacing();
         drawOptions(*q);
         ImGui::Spacing();
-        if (ImGui::Button((q->flags & HORIZON_PANEL_HUD) ? "Hide" : "Dock")) attach(*q);
+        if (ui::detail::button((q->flags & HORIZON_PANEL_HUD) ? "Hide" : "Dock")) attach(*q);
         return;
     }
     // a widget that is not on screen: one click shows it at its place
     if (q->flags & HORIZON_PANEL_HUD) {
-        if (ImGui::Button("Show")) showWidget(*q);
+        if (ui::detail::button("Show")) showWidget(*q);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show on screen.");
     }
     // the pop-out button: a square icon button the size of a normal button, top right of every panel tab
@@ -589,7 +656,7 @@ void panelDrawTab(const std::string& pluginId, const std::string& key) {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
     const std::string glyph = iconUtf8(HZ_ICON_SQUARE_ARROW_OUT_UP_RIGHT, false);
     const std::string popLabel = (glyph.empty() ? std::string("^") : glyph) + "##popout";
-    if (ImGui::Button(popLabel.c_str(), ImVec2(side, side))) detach(*q);
+    if (ui::detail::button(popLabel.c_str(), ImVec2(side, side))) detach(*q);
     ImGui::PopStyleVar();
     if (ImGui::IsItemHovered()) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -618,6 +685,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         if (!q.detached || !usable(q) || suspended(q)) continue;
         if (!menuOpen && !q.keepOpen) continue;
         if (capture && q.hideInCapture) continue;
+        if (offMap(q, menuOpen, f.layout, true)) continue; // a race widget outside a map
         if (q.keepOpen && q.minimized) continue; // drawn as an edge icon
         const bool widget = isWidget(q);
         const bool hud = widget && (q.flags & HORIZON_PANEL_HUD);
@@ -625,13 +693,14 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         // height and its content jumped down when the menu opened. With the menu open it moves by dragging
         // its body and resizes at its edges; the right-click menu has "Back to the menu".
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
-        // a widget without background (HORIZON_PANEL_NO_BACKGROUND): only its own drawing while the menu is closed;
-        // the frame comes back with the menu open and in layout mode, so it can be found and moved
-        const bool noFrame = hud && bare(q) && !menuOpen && !f.layout;
+        // a widget without background (HORIZON_PANEL_NO_BACKGROUND): only its own drawing, also with the menu open
+        // (2026-11-27: no box around the input display at all); layout mode draws its own frame around it to move it
+        const bool noFrame = hud && bare(q);
+        const bool noInputFrame = noFrame && !menuOpen && !f.layout; // with the menu open it can still be dragged
         if (!menuOpen) {
             flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoFocusOnAppearing |
                      ImGuiWindowFlags_NoBringToFrontOnFocus;
-            if (q.clickThrough || f.layout || noFrame) flags |= ImGuiWindowFlags_NoInputs; // layout mode: the frames take the mouse
+            if (q.clickThrough || f.layout || noInputFrame) flags |= ImGuiWindowFlags_NoInputs; // layout mode: the frames take the mouse
         }
         if (noFrame) flags |= ImGuiWindowFlags_NoBackground;
         if (q.locked) flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
@@ -706,18 +775,36 @@ bool panelsDrawWindows(const PanelsFrame& f) {
             ImGui::SetNextWindowPos(ImVec2(q.x, q.y), ImGuiCond_Always);
             if (!autoSize && q.w > 0.0f) ImGui::SetNextWindowSize(ImVec2(q.w, q.h), ImGuiCond_Always);
         }
-        // widgets: the player's widget background (General, default 65 %) times the panel's own opacity
-        const float widgetBg = widget ? static_cast<float>(widgetOpacity()) / 100.0f : 1.0f;
-        ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * widgetBg * (static_cast<float>(q.opacity) / 100.0f));
+        // widgets: the theme's widget box (Stadium rgba(6,10,12,.78), Exchange rgba(0,0,0,.66)) at the player's widget
+        // background (General, the default 65 % gives the theme's alpha) times the panel's own opacity
+        const HorizonStyle* hs = hostStyle();
+        const bool themedBox = widget && HORIZON_STYLE_HAS(hs, widget_bg);
+        if (themedBox) {
+            const int wo = q.bg >= 0 ? q.bg : widgetOpacity(); // its own background, else General's
+            const float a = std::fmin(1.0f, hs->widget_bg.a * static_cast<float>(wo) / 65.0f);
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(hs->widget_bg.r, hs->widget_bg.g, hs->widget_bg.b, 1.0f));
+            ImGui::SetNextWindowBgAlpha(a * (static_cast<float>(q.opacity) / 100.0f));
+        } else {
+            const float widgetBg = widget ? static_cast<float>(q.bg >= 0 ? q.bg : widgetOpacity()) / 100.0f : 1.0f;
+            ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * widgetBg * (static_cast<float>(q.opacity) / 100.0f));
+        }
         const std::string name = q.title + "###hzpanel." + q.plugin->id + "." + q.key;
         bool open = true;
         // a bare widget keeps a small padding in every state (its content must not jump when the frame shows)
+        // HORIZON_PANEL_SQUARE: the theme's widget corners (Stadium square, Exchange 4 px) instead of the rounded card, no
+        // border; the background stays the host's. Every widget box gets the theme's widget corners.
+        const bool square = hud && (q.flags & HORIZON_PANEL_SQUARE);
+        const float widgetRound = HORIZON_STYLE_HAS(hs, radius_widget) ? hs->radius_widget : 0.0f;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, square || widget ? widgetRound : ImGui::GetStyle().WindowRounding);
+        if (square) ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         if (hud && bare(q)) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, noFrame ? 0.0f : ImGui::GetStyle().WindowBorderSize);
         }
         const bool begun = ImGui::Begin(name.c_str(), menuOpen ? &open : nullptr, flags);
         if (hud && bare(q)) ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar(square ? 2 : 1);
+        if (themedBox) ImGui::PopStyleColor();
         if (begun) {
             drawBody(q, autoSize);
             if (menuOpen && ImGui::BeginPopupContextWindow("##panel_options")) {
@@ -820,20 +907,24 @@ bool roundButton(ImDrawList* dl, const char* id, ImVec2 c, float r, const char* 
 }
 
 // A pill button for the layout bar; true when clicked.
+// The theme's slant (Stadium) and pill corners (Exchange) for the layout bar's buttons.
+float pillSkew() { return HORIZON_STYLE_HAS(hostStyle(), skew) ? hostStyle()->skew : 0.0f; }
 bool pill(ImDrawList* dl, const char* id, ImVec2 p, float h, const std::string& label, bool primary) {
     const HorizonStyle* st = hostStyle();
-    const float w = ImGui::CalcTextSize(label.c_str()).x + 28.0f * uiScale();
+    const float w = ImGui::CalcTextSize(label.c_str()).x + 28.0f * uiScale() + h * pillSkew();
     ImGui::SetCursorScreenPos(p);
     const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
     const bool hov = ImGui::IsItemHovered();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), primary ? tok(hov ? st->accent2 : st->accent) : ImGui::GetColorU32(ImVec4(1, 1, 1, hov ? 0.14f : 0.07f)),
-                      h * 0.5f);
+    const bool themed = HORIZON_STYLE_HAS(st, radius_pill);
+    const HorizonColor& fillC = themed ? st->accent_deep : st->accent;
+    const ImU32 fill = primary ? (hov ? tok(st->accent2) : tok(fillC)) : ImGui::GetColorU32(ImVec4(1, 1, 1, hov ? 0.14f : 0.07f));
+    ck::slantBox(dl, p, ImVec2(p.x + w, p.y + h), pillSkew(), themed ? std::fmin(h * 0.5f, st->radius_pill) : h * 0.5f, fill);
     const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
     dl->AddText(ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), primary ? tok(st->accent_ink) : tok(st->text), label.c_str());
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return clicked;
 }
-float pillWidth(const std::string& label) { return ImGui::CalcTextSize(label.c_str()).x + 28.0f * uiScale(); }
+float pillWidth(const std::string& label) { return ImGui::CalcTextSize(label.c_str()).x + 28.0f * uiScale() + 34.0f * uiScale() * pillSkew(); }
 } // namespace
 
 void panelsResetLayout() {
@@ -978,8 +1069,9 @@ void panelsDrawLayout() {
         const float barH = h + 16.0f * s;
         const ImVec2 p(std::floor((screen.x - w) * 0.5f), 12.0f * s);
         ImDrawList* wl = ImGui::GetWindowDrawList();
-        wl->AddRectFilled(p, ImVec2(p.x + w, p.y + barH), tok(st->bg2, 0.96f), barH * 0.5f);
-        wl->AddRect(p, ImVec2(p.x + w, p.y + barH), tok(st->accent, 0.6f), barH * 0.5f, 0, 1.5f);
+        const float barR = HORIZON_STYLE_HAS(st, radius_pill) ? std::fmin(barH * 0.5f, st->radius_pill) : barH * 0.5f;
+        wl->AddRectFilled(p, ImVec2(p.x + w, p.y + barH), tok(st->bg2, 0.96f), barR);
+        wl->AddRect(p, ImVec2(p.x + w, p.y + barH), tok(st->accent, 0.6f), barR, 0, 1.5f);
         // the bar itself takes clicks (nothing below it moves)
         ImGui::SetCursorScreenPos(p);
         ImGui::SetNextItemAllowOverlap();

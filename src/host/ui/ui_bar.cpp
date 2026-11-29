@@ -31,24 +31,26 @@ bool pillButton(ImDrawList* dl, const char* id, ImVec2 p, float h, ImFont* font,
                 bool primary) {
     const float s = scale();
     const Tokens& t = tokens();
-    const float w = textSize(font, label).x + 28.0f * s;
+    const std::string lab = ck::caps(look(), label.c_str()); // capitals in Stadium
+    const float w = textSize(font, lab).x + 28.0f * s + h * t.skew;
     ImGui::SetCursorScreenPos(p);
     const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
     const bool hov = ImGui::IsItemHovered();
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImU32 fill = W(hov ? 0.14f : 0.07f);
+    ImU32 fill = t.theme == kThemeClassic ? W(hov ? 0.14f : 0.07f) : U(hov ? t.buttonHover : t.button); // Classic: as in 0.3
     ImU32 text = U(t.text);
     if (primary) {
-        fill = U(hov ? t.accent2 : t.accent);
+        fill = U(hov ? mixRgba(t.accentDeep, t.accent2, 0.35f) : t.accentDeep);
         text = U(t.accentInk);
     }
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), fill, h * 0.5f);
-    drawTextCentred(dl, font, ImVec2(p.x + w * 0.5f, p.y + h * 0.5f), text, label);
+    // a pill in Exchange, a slanted box in Stadium
+    ck::slantBox(dl, p, ImVec2(p.x + w, p.y + h), t.skew, std::min(h * 0.5f, t.radiusPill * s), fill);
+    drawTextCentred(dl, font, ImVec2(p.x + w * 0.5f, p.y + h * 0.5f), text, lab);
     return clicked;
 }
 
 float buttonWidth(ImFont* font, const char* label) {
-    return textSize(font, label).x + 28.0f * scale();
+    return textSize(font, ck::caps(look(), label)).x + 28.0f * scale() + 32.0f * scale() * tokens().skew;
 }
 
 } // namespace
@@ -87,7 +89,7 @@ bool drawBar(const Model& model, const Actions& actions, bool mouseAtTop, bool m
     const float gap = 8.0f * s;
     const float iconD = 32.0f * s;
     const float btnH = 32.0f * s;
-    ImFont* bf = F(f.bodyBold);
+    ImFont* bf = F(t.upperLabels ? f.label : f.bodyBold);
     const bool hasOnline = model.online;
     const char* menuLabel = HZ_ICON_MENU_U8 "  Menu";
     const char* logLabel = HZ_ICON_SCROLL_TEXT_U8 "  Log";
@@ -138,9 +140,10 @@ bool drawBar(const Model& model, const Actions& actions, bool mouseAtTop, bool m
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float r = t.radius * s;
     const ImVec2 br(pos.x + w, pos.y + h);
-    dl->AddRectFilled(pos, br, U(t.bg2, 0.96f), r, ImDrawFlags_RoundCornersBottom);
+    dl->AddRectFilled(pos, br, U(t.bar), r, ImDrawFlags_RoundCornersBottom);
     dl->AddRect(pos, br, W(0.07f), r, ImDrawFlags_RoundCornersBottom, 1.0f);
-    dl->AddLine(ImVec2(pos.x + r, br.y - 0.5f), ImVec2(br.x - r, br.y - 0.5f), U(t.accent), 2.0f * s);
+    const float line = std::floor((t.theme == kThemeExchange ? 3.0f : 2.0f) * s + 0.5f);
+    dl->AddRectFilled(ImVec2(pos.x + r, br.y - line), ImVec2(br.x - r, br.y), U(t.accent));
 
     const float midY = pos.y + h * 0.5f;
     float x = pos.x + pad;

@@ -204,7 +204,8 @@ std::string toJson(const MapStats& s) {
     for (size_t i = 0; i < s.runs.size(); i++) {
         const RunRecord& r = s.runs[i];
         o += std::string(i ? "," : "") + "\n    {\"at\": " + std::to_string(r.at) + ", \"time\": " + std::to_string(r.time) +
-             ", \"respawns\": " + std::to_string(r.respawns) + ", \"splits\": " + list(r.splits) + "}";
+             ", \"respawns\": " + std::to_string(r.respawns) + (r.lost >= 0 ? ", \"lost\": " + std::to_string(r.lost) : std::string()) +
+             ", \"splits\": " + list(r.splits) + "}";
     }
     return o + "\n  ]\n}\n";
 }
@@ -229,6 +230,7 @@ bool fromJson(const std::string& text, MapStats* s) {
                 if (const horizon::Json* v = r.get("at")) rec.at = v->asInt(0);
                 if (const horizon::Json* v = r.get("time")) rec.time = static_cast<int>(v->asInt(-1));
                 if (const horizon::Json* v = r.get("respawns")) rec.respawns = static_cast<int>(v->asInt(-1));
+                if (const horizon::Json* v = r.get("lost")) rec.lost = static_cast<int>(v->asInt(-1));
                 rec.splits = ints(r.get("splits"));
                 if (rec.time > 0) out.runs.push_back(rec);
             }
@@ -247,6 +249,26 @@ std::string fileKey(const std::string& key) {
     return o.empty() ? std::string("map") : o;
 }
 
+static std::string safePart(const std::string& in) {
+    std::string o;
+    for (char c : in) {
+        if (o.size() >= 40) break;
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' ' || c == '.';
+        o += ok ? c : '_';
+    }
+    while (!o.empty() && (o.back() == ' ' || o.back() == '.')) o.pop_back();
+    while (!o.empty() && o.front() == ' ') o.erase(o.begin());
+    return o;
+}
+
+std::string replayFileName(const std::string& map, const std::string& driver) {
+    const std::string m = safePart(map), d = safePart(driver);
+    std::string name = m.empty() ? std::string("TMX record") : m;
+    name += " - ";
+    name += d.empty() ? std::string("record") : d;
+    return name + ".Replay.Gbx";
+}
+
 std::string localKey(const std::string& name, int authorTime) {
     uint32_t h = 2166136261u;
     const std::string k = name + "|" + std::to_string(authorTime);
@@ -257,6 +279,147 @@ std::string localKey(const std::string& name, int authorTime) {
     char b[24];
     snprintf(b, sizeof(b), "local-%08x", h);
     return b;
+}
+
+int lostToRespawns(const std::vector<int>& cps, const std::vector<int>& respawns) {
+    int lost = 0, prev = 0;
+    size_t c = 0;
+    for (int t : respawns) {
+        if (t < 0) continue;
+        int lastCp = 0;
+        while (c < cps.size() && cps[c] <= t) lastCp = cps[c++];
+        if (c > 0) lastCp = cps[c - 1];
+        const int from = prev > lastCp ? prev : lastCp;
+        if (t > from) lost += t - from;
+        prev = t;
+    }
+    return lost;
+}
+
+std::string lostText(int lostMs, int respawns) {
+    if (respawns <= 0 || lostMs < 0) return "";
+    char b[64];
+    snprintf(b, sizeof(b), "-%d.%02d s from %d respawn%s", lostMs / 1000, (lostMs % 1000) / 10, respawns, respawns == 1 ? "" : "s");
+    return b;
+}
+
+std::string nextSite(const std::vector<std::string>& sites, const std::string& tried) {
+    for (size_t i = 0; i + 1 < sites.size(); i++)
+        if (sites[i] == tried) return sites[i + 1];
+    return "";
+}
+
+bool parseTopList(const std::string& json, TopList* out) {
+    horizon::Json j;
+    std::string err;
+    if (!horizon::JsonParser::parse(json, j, err)) return false;
+    const horizon::Json* recs = j.get("records");
+    if (!recs || recs->type != horizon::Json::Array) return false;
+    TopList t;
+    if (const horizon::Json* m = j.get("more")) t.more = m->type == horizon::Json::Bool && m->b;
+    if (const horizon::Json* s = j.get("site")) t.site = s->asString();
+    for (const horizon::Json& r : recs->arr) {
+        const horizon::Json* id = r.get("replayId");
+        const horizon::Json* time = r.get("time");
+        if (!id || !time || !id->isNumber() || !time->isNumber() || id->asInt(0) <= 0 || time->asInt(-1) <= 0) continue;
+        TopEntry e;
+        e.replayId = id->asInt(0);
+        e.time = static_cast<int>(time->asInt(-1));
+        if (const horizon::Json* p = r.get("player")) e.player = p->asString();
+        e.rank = static_cast<int>(t.entries.size()) + 1;
+        t.entries.push_back(e);
+        if (t.entries.size() >= 10) break;
+    }
+    t.found = !t.entries.empty();
+    if (out) *out = t;
+    return true;
+}
+
+TopRank rankAmong(const TopList& list, int time) {
+    TopRank r;
+    if (time <= 0) return r;
+    int ahead = 0;
+    for (const TopEntry& e : list.entries)
+        if (e.time <= time) ahead++;
+    r.rank = ahead + 1;
+    r.atLeast = list.more && !list.entries.empty() && ahead == static_cast<int>(list.entries.size()) && time > list.entries.back().time;
+    return r;
+}
+
+std::string rankText(const TopRank& r) {
+    if (r.rank <= 0) return "-";
+    return "#" + std::to_string(r.rank) + (r.atLeast ? "+" : "");
+}
+
+RaceButton raceButton(bool online, bool compPatch, int gameState, bool forever, bool canAddGhost, bool leaving) {
+    RaceButton b;
+    // values of HorizonGameState (horizon_plugin.h), kept here so the logic stays free of the host header
+    const int kMenu = 1, kSolo = 2, kEnd = 3;
+    const bool inRace = gameState == kSolo || gameState == kEnd;
+    if (online) {
+        b.why = "Not while online.";
+        return b;
+    }
+    // Competition Patch: never act in a running race (the host refuses it as well), no ghost into a race
+    if (compPatch && gameState != kMenu) {
+        b.why = "Competition Patch: only from the main menu.";
+        return b;
+    }
+    if (leaving) {
+        b.why = "Leaving the race...";
+        return b;
+    }
+    if (gameState == kMenu) {
+        b.action = RaceAction::HandToMenu;
+        return b;
+    }
+    if (forever) {
+        if (inRace && canAddGhost) b.action = RaceAction::AddGhost;
+        else b.why = inRace ? "Update the host to add ghosts in a race." : "Go to the main menu first.";
+        return b;
+    }
+    if (inRace) b.action = RaceAction::LeaveRace;
+    else b.why = "Go to the main menu first.";
+    return b;
+}
+
+void ghostAdded(RaceGhost* g, const std::string& name, int time, const std::vector<int>& splits, long long replayId, bool live) {
+    g->state = live ? GhostState::Racing : GhostState::Pending;
+    g->name = name;
+    g->time = time;
+    g->splits = splits;
+    g->replayId = replayId;
+}
+
+void ghostRunStarted(RaceGhost* g) {
+    if (g->state == GhostState::Pending) g->state = GhostState::Racing;
+}
+
+bool ghostListSeen(RaceGhost* g, bool listRead, const std::vector<int>& raceTimes, const std::vector<std::vector<int>>& cps) {
+    if (g->state == GhostState::None || !listRead) return false;
+    for (size_t i = 0; i < raceTimes.size(); i++) {
+        if (raceTimes[i] != g->time) continue;
+        // same time: the checkpoints decide (another ghost with the same final time is not mine); none read or another
+        // count (memory and file may count differently): the time alone, a mark kept too long is the lesser harm
+        if (g->splits.empty() || i >= cps.size() || cps[i].size() != g->splits.size() || cps[i] == g->splits) return false;
+    }
+    *g = RaceGhost();
+    return true;
+}
+
+int ghostTopRow(const RaceGhost& g, const TopList& list) {
+    if (g.state == GhostState::None) return -1;
+    for (size_t i = 0; i < list.entries.size(); i++)
+        if (g.replayId != 0 && list.entries[i].replayId == g.replayId) return static_cast<int>(i);
+    if (g.replayId != 0) return -1;
+    for (size_t i = 0; i < list.entries.size(); i++)
+        if (list.entries[i].time == g.time) return static_cast<int>(i);
+    return -1;
+}
+
+std::string ghostLabel(int rank, const std::string& driver) {
+    if (driver.empty()) return rank > 0 ? "TMX #" + std::to_string(rank) : std::string("TMX ghost");
+    return rank > 0 ? "#" + std::to_string(rank) + " " + driver : driver;
 }
 
 } // namespace wrh

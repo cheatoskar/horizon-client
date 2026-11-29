@@ -2,6 +2,8 @@
 // "ui_preview.exe sizes <tag>": the menu in six window sizes (640x480 .. 2560x1440) with the scale a 1440p
 // screen and 90 % text give, fitted like the host does; screens\fit-<tag>-<w>x<h>-<list|page>.png.
 // Built with /DPREVIEW_BEFORE against older ui code, the same scenes show the menu without the fit.
+// "--theme stadium|exchange" and "--game tmnf|tmuf|eswc|sunrise|original" pick the look; "--tag x" names the files
+// screens\ui-<scene>-x.png. "--menu full|window" picks the menu layout (default: the theme's own).
 #include <windows.h>
 
 #include <d3d9.h>
@@ -16,6 +18,8 @@
 #include "backends/imgui_impl_win32.h"
 #include "host/ui/ui.h"
 #include "imgui.h"
+#include "host/ui/ui_common.h" // ckui: the fake module page uses the plugins' rows
+#include "preview_game.h"
 
 #include <cstdio>
 #include <cstring>
@@ -27,6 +31,8 @@ using namespace horizon::ui;
 namespace {
 
 const int kWidth = 1600, kHeight = 900;
+int g_w = kWidth, g_h = kHeight; // --res WxH (the UI scale follows the height: 1080 -> 1.0, 1440 -> 1.33; 900 stays 1.0)
+std::string g_bgArg;             // --bg light|medium|dark
 
 LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
@@ -39,14 +45,43 @@ struct Preview {
     float sliderValue = 0.6f;
     bool checkA = true, checkB = false;
     int combo = 1;
+    int naming = 0;
 };
 Preview P;
+
+unsigned gameBit(const std::string& g) {
+    if (g == "tmuf") return HORIZON_GAME_TMUF;
+    if (g == "eswc") return HORIZON_GAME_ESWC;
+    if (g == "sunrise") return HORIZON_GAME_SUNRISE;
+    if (g == "original") return HORIZON_GAME_ORIGINAL;
+    return HORIZON_GAME_TMNF;
+}
+const char* gameName(const std::string& g) {
+    if (g == "tmuf") return "TrackMania United Forever";
+    if (g == "eswc") return "TrackMania Nations ESWC";
+    if (g == "sunrise") return "TrackMania Sunrise";
+    if (g == "original") return "TrackMania Original";
+    return "TrackMania Nations Forever";
+}
+std::string g_game = "eswc";
+std::string g_menuArg; // --menu full | window
+
+// A host table for the fake module page: only style() (the rows read the theme from it).
+const HorizonStyle* HORIZON_CALL fakeStyle(void) { return uiStyle(); }
+HorizonHostApi* fakeHost() {
+    static HorizonHostApi h = {};
+    h.abi = HORIZON_ABI;
+    h.size = sizeof(h);
+    h.abi_minor = 3; // no ui_metrics: the rows take the content region
+    h.style = fakeStyle;
+    return &h;
+}
 
 void fillModel() {
     P.model = Model();
     Model& m = P.model;
     m.hostVersion = "0.1.0";
-    m.gameName = "TrackMania Nations ESWC";
+    m.gameName = gameName(g_game);
     m.exeVersion = "0.1.7.9 (unofficial 1.80)";
     m.profileName = "tmnf-solo";
     m.menuKey = "Insert";
@@ -131,18 +166,22 @@ void fillModel() {
         }
     };
     P.actions.drawPluginPage = [](const std::string&) {
-        ImGui::TextUnformatted("Save folder");
-        ImGui::SetNextItemWidth(360.0f);
-        ImGui::Combo("##dir", &P.combo, "Documents\\TrackMania\\Replays\0Desktop\0Custom...\0");
-        ImGui::Spacing();
-        ImGui::Checkbox("Save only personal bests", &P.checkA);
-        ImGui::Checkbox("Show a message after saving", &P.checkB);
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Keep at most");
-        ImGui::SetNextItemWidth(360.0f);
-        ImGui::SliderFloat("##keep", &P.sliderValue, 0.0f, 1.0f, "%.2f");
-        ImGui::Spacing();
-        ImGui::Button("Open replay folder");
+        // a module page as the plugins draw theirs (ckui rows)
+        HorizonHostApi* h = fakeHost();
+        ck::sectionHeading(h, "Saving", true);
+        static const char* const folders[3] = {"Documents\\TrackMania\\Replays", "Desktop", "Custom..."};
+        if (ck::comboRowBegin(h, "Save folder", folders[P.combo], nullptr, nullptr, true, 260.0f)) {
+            for (int i = 0; i < 3; i++)
+                if (ImGui::Selectable(folders[i], P.combo == i)) P.combo = i;
+            ck::comboRowEnd(h);
+        }
+        static const char* const names[3] = {"Map and time", "Time first", "Date"};
+        ck::comboRow(h, "File name", &P.naming, names, 3);
+        ck::switchRow(h, "Personal bests only", &P.checkA, "Saves a run only when it beats your best.");
+        ck::switchRow(h, "Message after saving", &P.checkB);
+        ck::sectionHeading(h, "Cleanup");
+        ck::sliderFloatRow(h, "Keep at most", &P.sliderValue, 0.0f, 1.0f, "%.2f");
+        ck::buttonRow(h, "Replays", "Open folder");
     };
     P.actions.beginKeyCapture = [](int h) { P.captureHandle = h; };
     P.actions.pollKeyCapture = [](int, std::string&) { return false; };
@@ -150,7 +189,20 @@ void fillModel() {
     P.actions.openLogFolder = [] {};
     P.actions.openLauncher = [] {};
     P.actions.closeMenu = [] {};
+    P.actions.setBlur = [](bool on) { P.model.blur = on; };
+    P.actions.setMenuMode = [](int mode) { P.model.menuFullscreen = mode == kMenuFullscreen; };
+    P.actions.setTheme = [](int) {};
+    m.theme = theme();
+    m.background = background();
+    P.actions.setBackground = [](int level) {
+        setBackground(level);
+        P.model.background = level;
+    };
+    m.menuModeSetting = g_menuArg == "full" ? kMenuFullscreen : g_menuArg == "window" ? kMenuWindow : kMenuByTheme;
+    m.menuFullscreen = menuFullscreen(m.menuModeSetting, m.theme);
+    m.blur = true;
 }
+
 
 // ---- PNG output --------------------------------------------------------------------------------------
 
@@ -206,6 +258,51 @@ bool savePng(IDirect3DDevice9* dev, const wchar_t* path) {
     return ok;
 }
 
+// ---- mod icons -----------------------------------------------------------------------------------------
+
+// A PNG as a texture (WIC decodes it), for the icons the host loads from the plugin folders; 0 when the file is missing.
+unsigned long long loadIcon(IDirect3DDevice9* dev, const wchar_t* path) {
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
+    IWICImagingFactory* factory = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    IDirect3DTexture9* tex = nullptr;
+    UINT w = 0, h = 0;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &dec)) &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 &&
+        SUCCEEDED(dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) {
+        D3DLOCKED_RECT lr;
+        if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
+            conv->CopyPixels(nullptr, static_cast<UINT>(lr.Pitch), static_cast<UINT>(lr.Pitch) * h, static_cast<BYTE*>(lr.pBits));
+            tex->UnlockRect(0);
+        }
+    }
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (factory) factory->Release();
+    return reinterpret_cast<unsigned long long>(tex);
+}
+std::vector<IDirect3DTexture9*> g_iconTex;
+void loadIcons(IDirect3DDevice9* dev) {
+    const struct {
+        const char* key;
+        const wchar_t* file;
+    } icons[] = {{"eswc-autosave", L"plugins\\eswc-autosave\\icon.png"},
+                 {"tm-vibrant-shaders", L"assets\\mods\\tm-vibrant-shaders.png"},
+                 {"other:TM Vibrant Shaders", L"assets\\mods\\tm-vibrant-shaders.png"},
+                 {"other:CenterSpeed", L"assets\\mods\\centerspeed.png"}};
+    for (const auto& ic : icons) {
+        const unsigned long long t = loadIcon(dev, ic.file);
+        setIcon(ic.key, t);
+        if (t) g_iconTex.push_back(reinterpret_cast<IDirect3DTexture9*>(t));
+    }
+}
+
 // ---- scenes ------------------------------------------------------------------------------------------
 
 struct Scene {
@@ -217,21 +314,23 @@ struct Scene {
     void (*setup)();
 };
 
+// The game's own HUD text (the picture itself is drawn with Direct3D: preview_game.h).
 void gameBackground() {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const ImVec2 d = ImGui::GetIO().DisplaySize;
-    dl->AddRectFilledMultiColor(ImVec2(0, 0), d, IM_COL32(18, 28, 52, 255), IM_COL32(40, 22, 40, 255),
-                                IM_COL32(14, 16, 24, 255), IM_COL32(10, 12, 18, 255));
-    // a "track"
-    dl->AddQuadFilled(ImVec2(d.x * 0.42f, d.y * 0.45f), ImVec2(d.x * 0.58f, d.y * 0.45f), ImVec2(d.x * 0.9f, d.y),
-                      ImVec2(d.x * 0.1f, d.y), IM_COL32(48, 52, 62, 255));
-    dl->AddQuadFilled(ImVec2(d.x * 0.495f, d.y * 0.45f), ImVec2(d.x * 0.505f, d.y * 0.45f), ImVec2(d.x * 0.53f, d.y),
-                      ImVec2(d.x * 0.47f, d.y), IM_COL32(255, 200, 80, 255));
-    for (int i = 0; i < 18; ++i) {
-        const float x = d.x * (0.05f + 0.055f * static_cast<float>(i));
-        dl->AddCircleFilled(ImVec2(x, d.y * 0.38f + (i % 3) * 14.0f), 5.0f, IM_COL32(255, 220, 150, 230));
-    }
     dl->AddText(ImVec2(d.x - 220.0f, d.y - 70.0f), IM_COL32(255, 255, 255, 255), "287 km/h");
+}
+// Each frame: the fake game, then (menu open) its blur, then the ImGui frame.
+void renderFrame(IDirect3DDevice9* dev, bool blur) {
+    dev->SetRenderState(D3DRS_ZENABLE, FALSE);
+    dev->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
+    const ImVec2 d = ImGui::GetIO().DisplaySize;
+    preview::drawFakeGame(dev, d.x, d.y);
+    if (blur) blurUpdate(dev);
+    if (SUCCEEDED(dev->BeginScene())) {
+        ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+        dev->EndScene();
+    }
 }
 
 void setupPlugin() { fillModel(); showPluginPage("eswc-autosave"); }
@@ -247,6 +346,11 @@ void setupEmpty() {
     showPage("mods");
 }
 void setupNone() { fillModel(); }
+void setupWelcome() {
+    fillModel();
+    P.model.welcome = true;
+}
+void setupMods() { fillModel(); showPage("mods"); }
 
 // The menu in the window sizes players use, at the scale the host would pick (1440p screen, text 90 %).
 int runSizes(const char* tag) {
@@ -309,15 +413,11 @@ int runSizes(const char* tag) {
                 io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
                 ImGui::NewFrame();
                 gameBackground();
+                P.model.blurTex = blurTexture();
                 drawMenu(P.model, P.actions, &menuOpen);
                 ImGui::EndFrame();
                 ImGui::Render();
-                dev->SetRenderState(D3DRS_ZENABLE, FALSE);
-                dev->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
-                if (SUCCEEDED(dev->BeginScene())) {
-                    ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
-                    dev->EndScene();
-                }
+                renderFrame(dev, true);
                 if (f == 29) {
                     wchar_t path[260];
                     swprintf(path, 260, L"screens\\fit-%hs-%dx%d-%ls.png", tag, w, h, scene == 0 ? L"list" : L"page");
@@ -327,6 +427,7 @@ int runSizes(const char* tag) {
                 dev->Present(nullptr, nullptr, nullptr, nullptr);
             }
         }
+        blurRelease();
         ImGui_ImplDX9_Shutdown();
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
@@ -341,6 +442,18 @@ int runSizes(const char* tag) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::string themeArg = "stadium", tag;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::strcmp(argv[i], "--theme") == 0) themeArg = argv[++i];
+        else if (std::strcmp(argv[i], "--game") == 0) g_game = argv[++i];
+        else if (std::strcmp(argv[i], "--tag") == 0) tag = argv[++i];
+        else if (std::strcmp(argv[i], "--menu") == 0) g_menuArg = argv[++i];
+        else if (std::strcmp(argv[i], "--bg") == 0) g_bgArg = argv[++i];
+        else if (std::strcmp(argv[i], "--res") == 0) std::sscanf(argv[++i], "%dx%d", &g_w, &g_h);
+    }
+    setBackground(g_bgArg == "light" ? kBackgroundLight : g_bgArg == "dark" ? kBackgroundDark : kBackgroundMedium);
+    setTheme(themeArg == "exchange" ? kThemeExchange : themeArg == "classic" ? kThemeClassic : kThemeStadium, gameBit(g_game));
+    setFontFolder("assets\\fonts");
     if (argc >= 2 && std::strcmp(argv[1], "sizes") == 0) {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         CreateDirectoryW(L"screens", nullptr);
@@ -350,7 +463,7 @@ int main(int argc, char** argv) {
     WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wndProc, 0, 0, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr,
                       L"HorizonUiPreview", nullptr};
     RegisterClassExW(&wc);
-    RECT rc = {0, 0, kWidth, kHeight};
+    RECT rc = {0, 0, g_w, g_h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"ui preview", WS_OVERLAPPEDWINDOW, 0, 0, rc.right - rc.left,
                               rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
@@ -362,8 +475,8 @@ int main(int argc, char** argv) {
     pp.Windowed = TRUE;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
     pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-    pp.BackBufferWidth = kWidth;
-    pp.BackBufferHeight = kHeight;
+    pp.BackBufferWidth = static_cast<UINT>(g_w);
+    pp.BackBufferHeight = static_cast<UINT>(g_h);
     pp.hDeviceWindow = hwnd;
     pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
     IDirect3DDevice9* dev = nullptr;
@@ -379,12 +492,13 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    const float scale = 1.0f;
+    const float scale = g_h > 1080 ? static_cast<float>(g_h) / 1080.0f : 1.0f;
     setIconFontFile("assets/lucide-subset.ttf");
     loadFonts(scale);
     applyStyle(scale);
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX9_Init(dev);
+    loadIcons(dev);
 
     CreateDirectoryW(L"screens", nullptr);
 
@@ -396,6 +510,8 @@ int main(int argc, char** argv) {
         {"about", true, false, {10, 10}, {-1, -1}, setupAbout},
         {"other", true, false, {10, 10}, {-1, -1}, setupOther},
         {"empty", true, false, {10, 10}, {-1, -1}, setupEmpty},
+        {"mods", true, false, {10, 10}, {-1, -1}, setupMods},
+        {"welcome", true, false, {10, 10}, {-1, -1}, setupWelcome},
         {"bar", false, true, {800, 6}, {-1, -1}, setupNone},
         {"bar-tooltip", false, true, {679, 26}, {-1, -1}, setupNone},
     };
@@ -412,6 +528,7 @@ int main(int argc, char** argv) {
         for (int f = 0; f < frames; ++f) {
             ImGui_ImplDX9_NewFrame();
             ImGui_ImplWin32_NewFrame();
+            io.DisplaySize = ImVec2(static_cast<float>(g_w), static_cast<float>(g_h)); // a window bigger than the screen
             io.DeltaTime = 1.0f / 30.0f;
             io.AddMousePosEvent(sc.mouse.x, sc.mouse.y);
             if (sc.click.x >= 0.0f) {
@@ -420,18 +537,15 @@ int main(int argc, char** argv) {
             }
             ImGui::NewFrame();
             gameBackground();
+            P.model.blurTex = blurTexture();
             if (menuOpen) drawMenu(P.model, P.actions, &menuOpen);
             drawBar(P.model, P.actions, sc.bar, menuOpen, &openMenu);
             ImGui::EndFrame();
             ImGui::Render();
-            dev->SetRenderState(D3DRS_ZENABLE, FALSE);
-            dev->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
-            if (SUCCEEDED(dev->BeginScene())) {
-                ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
-                dev->EndScene();
-            }
+            renderFrame(dev, menuOpen);
             if (f == frames - 1) {
-                const std::wstring path = L"screens\\ui-" + std::wstring(sc.name, sc.name + std::strlen(sc.name)) + L".png";
+                const std::string file = std::string(sc.name) + (tag.empty() ? std::string() : "-" + tag);
+                const std::wstring path = L"screens\\ui-" + std::wstring(file.begin(), file.end()) + L".png";
                 if (savePng(dev, path.c_str())) {
                     std::printf("saved %ls\n", path.c_str());
                 } else {
@@ -453,6 +567,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    blurRelease();
+    for (IDirect3DTexture9* t : g_iconTex) t->Release();
     ImGui_ImplDX9_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

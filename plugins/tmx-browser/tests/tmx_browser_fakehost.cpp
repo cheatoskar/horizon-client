@@ -107,6 +107,31 @@ static void runGame(uint32_t game, const char* code, const std::string& root) {
     st = hook("state");
     check(field(st, "results") == 12 && field(st, "more") == 1 && field(st, "loading") == 0, "12 results parsed, more = 1");
 
+    // ---- a map link or id in the name field: that one map; United Forever can switch to TMNF-X
+    {
+        const size_t before = faketmx::state().urls.size();
+        if (game == HORIZON_GAME_TMUF) {
+            st = hook("search https://tmnf.exchange/trackshow/42");
+            const std::string u = faketmx::state().urls.size() > before ? faketmx::state().urls.back() : std::string();
+            check(u.compare(0, 34, "https://tmnf.exchange/api/tracks?f") == 0 && u.find("&id=42") != std::string::npos && st.find("game=tmnf ") == 0,
+                  "TMUF: a TMNF-X link switches the site and asks for that id: " + u);
+            st = hook("site tmuf");
+            check(st.find("game=tmuf ") == 0 && field(st, "results") == 0, "TMUF: back to TMUF-X, old results gone");
+            hook("search 7");
+            check(faketmx::state().urls.back().find("https://tmuf.exchange/api/tracks?") == 0 && faketmx::state().urls.back().find("&id=7") != std::string::npos,
+                  "TMUF: a bare id on the current site");
+        } else {
+            const char* other = game == HORIZON_GAME_SUNRISE ? "https://tmuf.exchange/trackshow/42" : "https://sunrise.tm-exchange.com/trackshow/42";
+            st = hook((std::string("search ") + other).c_str());
+            check(faketmx::state().urls.size() == before && st.find("err=\"That map is on ") != std::string::npos,
+                  std::string(code) + ": a link of another exchange is refused without a request");
+            const std::string site0 = st.substr(0, st.find(' '));
+            st = hook("site tmuf");
+            check(st.compare(0, site0.size() + 1, site0 + " ") == 0, std::string(code) + ": no site switch offered");
+        }
+        hook("search a");
+    }
+
     // ---- thumbnails: lazy, a few per frame, decoded off the game thread, cached on disk
     const int pics = forever ? 12 : 11; // old sites: map 1011 has no screenshot
     for (int i = 0; i < 8; i++) frame("browse");

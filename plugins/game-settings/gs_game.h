@@ -154,6 +154,10 @@ public:
     bool fsModeOk();
     // The game's fullscreen mode now (from its list at FullScreenModeIndex). false: not readable.
     bool fullscreenModeSize(int* w, int* h);
+    // A fullscreen start: the monitor's mode written into the game's FullScreenModeIndex before the game goes
+    // fullscreen itself (it then starts in it, like the menu's switch). Going windowed later puts the game's own back.
+    // false: no checked mode list yet, or the mode is not in it (logged once).
+    bool preselectFullscreenMode(int w, int h, int hz);
 
     const GameTable* table() const { return table_; }
 

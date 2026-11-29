@@ -21,6 +21,7 @@
 
 #include "imgui.h"
 #include "horizon_imgui.h"
+#include "common/exit_safe_thread.h"
 #include "common/util.h"
 #include "host/bridge_logic.h"
 #include "host/plugins.h"
@@ -41,7 +42,7 @@ struct Job {
 std::mutex g_lock;
 std::condition_variable g_cv;
 std::deque<Job> g_queue, g_done;
-std::thread g_control, g_worker;
+ExitSafeThread g_control, g_worker; // TmForever ends with ExitProcess, bridgeStop never runs there
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_enabled{true};
 std::atomic<int> g_state{HORIZON_BRIDGE_SEARCHING};

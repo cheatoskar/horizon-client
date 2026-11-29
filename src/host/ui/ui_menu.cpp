@@ -1,4 +1,5 @@
-// The big centred menu: header, sidebar (mods, Horizon pages, other mods) and the selected page.
+// The menu: Stadium fullscreen (or a window) with round tabs at the top, Exchange a centred window (or fullscreen) with
+// the sidebar (mods, Horizon pages, other mods) and the selected page; the glass behind it; the first-start screen.
 #include "ui.h"
 #include "ui_common.h"
 
@@ -32,6 +33,8 @@ struct MenuState {
     bool narrow = false;      // the last frame used the narrow layout
     bool rowClicked = false;  // a sidebar row was clicked in this frame
     float menuAlpha = 1.0f;   // menu background opacity (General) relative to the default 94 %: sidebar and dim layer
+    std::string lastMod;      // Stadium: the mod page the Mods tab opens on
+    std::vector<std::pair<std::string, std::string>> ownTab; // HORIZON_PANEL_OWN_TABS: plugin id -> the panel shown ("" Settings)
 };
 MenuState g;
 MenuMetrics g_metrics;
@@ -75,49 +78,13 @@ bool pointerOverAnyWindow() {
                                   ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 }
 
-// Pill-shaped segmented control. Returns the (new) selection.
+// The theme's segmented control (ckui: slanted boxes in Stadium, a sunken strip in Exchange). Returns the (new) selection.
 int segmented(const char* id, const char* const* labels, int n, int sel, float h, ImFont* font) {
-    const float s = scale();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float pad = 4.0f * s;
-    std::vector<float> w(static_cast<size_t>(n));
-    float total = pad * 2.0f;
-    for (int i = 0; i < n; ++i) {
-        w[static_cast<size_t>(i)] = textSize(font, labels[i]).x + 32.0f * s;
-        total += w[static_cast<size_t>(i)];
-    }
-    dl->AddRectFilled(p, ImVec2(p.x + total, p.y + h), W(0.05f), h * 0.5f);
-    dl->AddRect(p, ImVec2(p.x + total, p.y + h), W(0.07f), h * 0.5f, 0, 1.0f);
-    float x = p.x + pad;
-    int result = sel;
-    ImGui::PushID(id);
-    for (int i = 0; i < n; ++i) {
-        const ImVec2 q(x, p.y + pad);
-        const ImVec2 sz(w[static_cast<size_t>(i)], h - 2.0f * pad);
-        ImGui::SetCursorScreenPos(q);
-        ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##seg", sz)) result = i;
-        ImGui::PopID();
-        const bool hov = ImGui::IsItemHovered();
-        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        const Tokens& t = tokens();
-        if (i == sel) {
-            dl->AddRectFilled(q, ImVec2(q.x + sz.x, q.y + sz.y), U(t.accent), sz.y * 0.5f);
-        } else if (hov) {
-            dl->AddRectFilled(q, ImVec2(q.x + sz.x, q.y + sz.y), W(0.07f), sz.y * 0.5f);
-        }
-        drawTextCentred(dl, font, ImVec2(q.x + sz.x * 0.5f, q.y + sz.y * 0.5f),
-                        i == sel ? U(t.accentInk) : U(hov ? t.text : t.text2), labels[i]);
-        x += sz.x;
-    }
-    ImGui::PopID();
-    ImGui::SetCursorScreenPos(p);
-    ImGui::Dummy(ImVec2(total, h));
-    return result;
+    (void)font; // the theme's label font
+    return ck::segmented(look(), id, labels, n, sel, h);
 }
 
-// Round close button with a cross; true when clicked.
+// Close button with a cross (round in Exchange, square in Stadium); true when clicked.
 bool closeButton(ImVec2 p, float d) {
     const float s = scale();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -126,7 +93,8 @@ bool closeButton(ImVec2 p, float d) {
     const bool hov = ImGui::IsItemHovered();
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     const ImVec2 c(p.x + d * 0.5f, p.y + d * 0.5f);
-    dl->AddCircleFilled(c, d * 0.5f, hov ? W(0.14f) : W(0.07f), 32);
+    if (cardTheme()) dl->AddCircleFilled(c, d * 0.5f, hov ? W(0.14f) : W(0.07f), 32);
+    else ck::slantBox(dl, p, ImVec2(p.x + d, p.y + d), 0.0f, 0.0f, hov ? W(0.16f) : W(0.08f));
     const float a = d * 0.2f;
     const ImU32 col = U(hov ? tokens().text : tokens().text2);
     dl->AddLine(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), col, 1.6f * s);
@@ -152,6 +120,247 @@ bool inlineSwitch(const char* id, ImVec2 pos, ImVec2 size, bool on, bool usable,
     return clicked && usable;
 }
 
+// ---- Stadium: shared pieces --------------------------------------------------------------------------
+
+bool stadium() { return !cardTheme(); }
+
+// Text cut to maxW at a font size (letter spacing sp), "..." at the end; UTF-8 safe.
+std::string fitText(ImFont* f, float size, const std::string& text, float maxW, float sp = 0.0f) {
+    f = F(f);
+    if (ck::spacedWidth(f, size, text.c_str(), sp) <= maxW) return text;
+    std::string cut = text;
+    while (!cut.empty()) {
+        cut.pop_back();
+        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0u) == 0x80u) cut.pop_back();
+        if (ck::spacedWidth(f, size, (cut + "...").c_str(), sp) <= maxW) return cut + "...";
+    }
+    return "...";
+}
+// A label in the theme's label font (Stadium: capitals, letter-spaced) at p, size px. Returns its width.
+float labelText(ImDrawList* dl, ImVec2 p, float size, ImU32 col, const std::string& text, float maxW = 1e9f) {
+    const ck::Look L = look();
+    ImFont* f = F(fonts().label);
+    const float sp = ck::labelSpacing(L, size);
+    const std::string up = fitText(f, size, ck::caps(L, text.c_str()), maxW, sp);
+    ck::spacedText(dl, f, size, p, col, up.c_str(), sp);
+    return ck::spacedWidth(f, size, up.c_str(), sp);
+}
+float labelWidth(float size, const std::string& text) {
+    const ck::Look L = look();
+    return ck::spacedWidth(F(fonts().label), size, ck::caps(L, text.c_str()).c_str(), ck::labelSpacing(L, size));
+}
+// Big title text in the display font (Stadium: italic capitals) at p, size px, cut to maxW. Returns its width.
+float displayText(ImDrawList* dl, ImVec2 p, float size, ImU32 col, const std::string& text, float maxW = 1e9f) {
+    ImFont* f = F(fonts().display);
+    const std::string shown = fitText(f, size, tokens().upperLabels ? ck::caps(look(), text.c_str()) : text, maxW);
+    dl->AddText(f, size, p, col, shown.c_str());
+    return f->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str()).x;
+}
+
+// The accent slab with "HORIZON" (Stadium: slanted, dark ink on the accent; Exchange: rounded). size: the text's px.
+// Returns its height; *wOut its width.
+float drawSlab(ImDrawList* dl, ImVec2 p, float size, float* wOut = nullptr) {
+    const float s = scale();
+    const Tokens& t = tokens();
+    ImFont* f = F(fonts().display);
+    const char* text = "HORIZON";
+    const float tw = f->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    const float h = std::floor(size * 1.18f);
+    const float k = h * t.skew;
+    const float w = tw + 36.0f * s + k;
+    ck::slantBox(dl, p, ImVec2(p.x + w, p.y + h), t.skew, t.radiusSm * s, U(t.accent));
+    dl->AddText(f, size, ImVec2(std::floor(p.x + (w - tw) * 0.5f), std::floor(p.y + (h - size) * 0.5f)), U(t.accentInk), text);
+    if (wOut) *wOut = w;
+    return h;
+}
+
+// A round button: a white ring (filled when active), lighter under the pointer. Returns true when clicked.
+bool ringButton(const char* id, ImVec2 c, float r, bool active, bool* hovOut = nullptr) {
+    const float s = scale();
+    ImGui::SetCursorScreenPos(ImVec2(c.x - r, c.y - r));
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(r * 2.0f, r * 2.0f));
+    const bool hov = ImGui::IsItemHovered();
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (active) dl->AddCircleFilled(c, r, W(1.0f), 48);
+    else if (hov) dl->AddCircleFilled(c, r, W(0.12f), 48);
+    dl->AddCircle(c, r - 1.0f * s, W(active || hov ? 1.0f : 0.9f), 48, 2.0f * s);
+    if (hovOut) *hovOut = hov;
+    return clicked;
+}
+
+// One icon (UTF-8, one codepoint) centred on c by the box it really draws (the glyph's X0..X1, Y0..Y1 at this size, its
+// GlyphOffset included), not by its advance and the line height: those put Lucide icons off centre by a pixel or two.
+void drawGlyphCentred(ImDrawList* dl, ImFont* font, float size, ImVec2 c, ImU32 col, const char* utf8) {
+    font = F(font);
+    unsigned int cp = 0;
+    ImTextCharFromUtf8(&cp, utf8, nullptr);
+    const ImFontGlyph* gl = cp ? font->FindGlyphNoFallback(static_cast<ImWchar>(cp)) : nullptr;
+    if (!gl) {
+        const ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0.0f, utf8);
+        dl->AddText(font, size, ImVec2(std::floor(c.x - sz.x * 0.5f), std::floor(c.y - sz.y * 0.5f)), col, utf8);
+        return;
+    }
+    const float k = size / font->FontSize;
+    const float gx = (gl->X0 + gl->X1) * 0.5f * k, gy = (gl->Y0 + gl->Y1) * 0.5f * k;
+    dl->AddText(font, size, ImVec2(std::floor(c.x - gx + 0.5f), std::floor(c.y - gy + 0.5f)), col, utf8);
+}
+
+// A slanted chip (Stadium) with a capital label; filled: the colour as ground with dark ink, else a tint of it.
+// Returns its width.
+float slantChipWidth(float h, float size, const std::string& text, bool dot) {
+    const float s = scale();
+    return labelWidth(size, text) + 20.0f * s + (dot ? 12.0f * s : 0.0f) + h * tokens().skew;
+}
+float slantChip(ImDrawList* dl, ImVec2 p, float h, float size, const std::string& text, const Rgba& c, bool filled, bool dot) {
+    const float s = scale();
+    const Tokens& t = tokens();
+    const float w = slantChipWidth(h, size, text, dot);
+    const float k = h * t.skew;
+    ck::slantBox(dl, p, ImVec2(p.x + w, p.y + h), t.skew, 0.0f, filled ? U(c) : U(c, 0.16f));
+    float x = p.x + 10.0f * s + k * 0.5f;
+    const ImU32 tc = filled ? U(t.accentInk) : U(lighten(c, 0.25f));
+    if (dot) {
+        const float d = 3.0f * s;
+        dl->AddRectFilled(ImVec2(x, p.y + h * 0.5f - d), ImVec2(x + d * 2.0f, p.y + h * 0.5f + d), filled ? tc : U(c));
+        x += 12.0f * s;
+    }
+    labelText(dl, ImVec2(x, std::floor(p.y + (h - size) * 0.5f)), size, tc, text);
+    return w;
+}
+
+// Stadium's list row: a translucent bar 52 px high, an accent bar on the selected one, the mod's icon as a square tile
+// (iconFor(iconKey); without one its initials on a dark tile), the name (with its status under it when that is more than
+// on/off), a square switch at the right. Returns true when the row (not the switch) was clicked.
+bool stadiumRow(const char* id, const std::string& name, const std::string& sub, const Rgba& subColour, bool selected, bool dimName,
+                bool hasSwitch, bool on, bool usable, bool* switchClicked, bool* switchHovered, const std::string& iconKey) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, 52.0f * s);
+    ImGui::PushID(id);
+    ImGui::SetNextItemAllowOverlap();
+    const bool clicked = ImGui::InvisibleButton("##row", size);
+    const bool hov = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), selected ? W(0.14f) : hov ? W(0.09f) : W(0.045f));
+    const float cy = pos.y + size.y * 0.5f;
+    if (selected) {
+        // a slanted bar 6 px wide, 30 px high (narrower than its slant, so drawn by hand)
+        const float bh = 15.0f * s, bw = 6.0f * s, k = bh * 2.0f * t.skew;
+        const ImVec2 q[4] = {ImVec2(pos.x + 14.0f * s + k, cy - bh), ImVec2(pos.x + 14.0f * s + k + bw, cy - bh), ImVec2(pos.x + 14.0f * s + bw, cy + bh),
+                             ImVec2(pos.x + 14.0f * s, cy + bh)};
+        dl->AddConvexPolyFilled(q, 4, U(t.accent));
+    }
+    {
+        const float ts = std::floor(30.0f * s);
+        const ImVec2 ta(std::floor(pos.x + 36.0f * s), std::floor(cy - ts * 0.5f)), tb(ta.x + ts, ta.y + ts);
+        if (const unsigned long long tex = iconFor(iconKey)) {
+            dl->AddImage(static_cast<ImTextureID>(tex), ta, tb);
+        } else {
+            dl->AddRectFilled(ta, tb, U(Rgba{0.0f, 0.0f, 0.0f, 0.40f}));
+            const float isz = std::floor(14.0f * s);
+            const std::string ini = initials(name);
+            const float iw = labelWidth(isz, ini);
+            labelText(dl, ImVec2(std::floor(ta.x + (ts - iw) * 0.5f), std::floor(ta.y + (ts - isz) * 0.5f)), isz, U(dimName ? t.muted : t.text2), ini);
+        }
+        dl->AddRect(ta, tb, W(selected ? 0.60f : 0.22f), 0.0f, 0, 1.0f);
+    }
+    const float textX = pos.x + 78.0f * s;
+    const ImVec2 swSize(44.0f * s, 22.0f * s);
+    const ImVec2 swPos(pos.x + size.x - 14.0f * s - swSize.x, cy - swSize.y * 0.5f);
+    const float textW = (hasSwitch ? swPos.x - 12.0f * s : pos.x + size.x - 12.0f * s) - textX;
+    ImFont* nameFont = F(selected ? f.bodyBold : f.body);
+    const float bodyH = nameFont->FontSize, smallH = F(f.small)->FontSize;
+    const float top = sub.empty() ? cy - bodyH * 0.5f : cy - (bodyH + smallH + 1.0f * s) * 0.5f;
+    drawText(dl, nameFont, ImVec2(textX, top), U(dimName ? t.muted : t.text), ellipsize(nameFont, name, textW));
+    if (!sub.empty()) drawText(dl, f.small, ImVec2(textX, top + bodyH + 1.0f * s), U(subColour), ellipsize(f.small, sub, textW));
+    bool swHov = false;
+    bool swClicked = false;
+    if (hasSwitch) swClicked = inlineSwitch("##sw", swPos, swSize, on, usable, &swHov);
+    if (switchClicked) *switchClicked = swClicked;
+    if (switchHovered) *switchHovered = swHov;
+    if (hov && !swHov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + size.y));
+    ImGui::Dummy(ImVec2(1.0f, 3.0f * s));
+    ImGui::PopID();
+    if (clicked && !swHov) g.rowClicked = true;
+    return clicked && !swHov;
+}
+
+// ---- settings rows of the host's pages (ckui rows: Stadium bars, Exchange lines) ----------------------
+
+float g_colW = 600.0f; // the column the rows of the current page fill
+
+void hSection(const char* text, bool first = false) {
+    const float s = scale();
+    ImGui::Dummy(ImVec2(0.0f, (first ? 2.0f : 14.0f) * s));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ck::Look L = look();
+    const float size = F(fonts().label)->FontSize;
+    const float h = ck::drawSectionHeader(L, ImGui::GetWindowDrawList(), p, g_colW, text, size);
+    ImGui::Dummy(ImVec2(g_colW, h + 6.0f * s));
+}
+void hRowBegin(const char* label, const std::string& sub = std::string(), bool enabled = true, const char* help = nullptr) {
+    const float s = scale();
+    ck::rowBeginL(look(), g_colW, ImGui::GetFrameHeight() + (sub.empty() ? 12.0f : 18.0f) * s, label, help, sub.empty() ? nullptr : sub.c_str(),
+                  enabled);
+}
+void hRowEnd() { ck::rowEndL(look()); }
+ImVec2 switchSize() {
+    const float s = scale();
+    return cardTheme() ? ImVec2(44.0f * s, 24.0f * s) : ImVec2(44.0f * s, 22.0f * s);
+}
+bool hSwitch(const char* id, bool on, bool usable) {
+    const ImVec2 sz = switchSize();
+    ck::rowControl(sz.x, sz.y);
+    return ck::toggle(look(), id, sz, on, usable);
+}
+float cyclerW() { return std::min(250.0f * scale(), ck::rowControlRoom()); }
+int hCycler(const char* id, const char* const* labels, int n, int sel, bool enabled = true) {
+    if (tokens().theme == kThemeClassic) {
+        // Classic: the segmented strip of 0.3
+        const ck::Look L = look();
+        const float h = ImGui::GetFrameHeight();
+        ck::rowControl(ck::segmentedWidth(L, labels, n, h, 12.0f), h);
+        ImGui::BeginDisabled(!enabled);
+        const int r = ck::segmented(L, id, labels, n, sel, h, nullptr, 12.0f);
+        ImGui::EndDisabled();
+        return enabled ? r : sel;
+    }
+    const float w = cyclerW();
+    ck::rowControl(w, ImGui::GetFrameHeight());
+    return ck::cycler(look(), id, labels, n, sel, w, 0.0f, enabled);
+}
+bool hSlider(const char* id, int* v, int mn, int mx, const char* fmt, int step = 1, bool* active = nullptr, float extraRight = 0.0f) {
+    const float w = std::min(300.0f * scale(), ck::rowControlRoom() - extraRight);
+    ck::rowControl(w + extraRight, ImGui::GetFrameHeight());
+    if (tokens().theme == kThemeClassic) {
+        // Classic: ImGui's slider of 0.3, the value in the frame
+        ImGui::SetNextItemWidth(w);
+        const bool c = ImGui::SliderInt(id, v, mn, mx, fmt);
+        if (active) *active = ImGui::IsItemActive();
+        return c;
+    }
+    return ck::sliderInt(look(), id, v, mn, mx, fmt, w, step, true, active);
+}
+// Read-only value at the right of a row.
+void hValue(const std::string& value, const Rgba* colour = nullptr) {
+    const float maxW = ck::rowControlRoom();
+    const std::string shown = ellipsize(ImGui::GetFont(), value.empty() ? std::string("-") : value, maxW);
+    const float w = ImGui::CalcTextSize(shown.c_str()).x;
+    ck::rowControl(w, ImGui::GetFontSize());
+    ImGui::PushStyleColor(ImGuiCol_Text, toVec(colour ? *colour : tokens().text2));
+    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PopStyleColor();
+}
+void hValueRow(const char* label, const std::string& value) {
+    hRowBegin(label);
+    hValue(value);
+    hRowEnd();
+}
+
 // ---- header ----------------------------------------------------------------------------------------
 
 void drawHeader(const Model& model, bool* open) {
@@ -164,6 +373,16 @@ void drawHeader(const Model& model, bool* open) {
     const float titleH = F(f.title)->FontSize;
     const float smallH = F(f.small)->FontSize;
     const float height = titleH + smallH + 6.0f * s;
+
+    // Exchange: the header row on a #222 bar over the whole window top, a 3 px accent line under it (the website's)
+    if (t.header.a > 0.0f) {
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const float ww = ImGui::GetWindowSize().x;
+        const float bottom = std::floor(p.y + height + 8.0f * s);
+        const float line = std::floor(3.0f * s + 0.5f);
+        dl->AddRectFilled(wp, ImVec2(wp.x + ww, bottom), U(t.header), t.radiusLg * s, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(ImVec2(wp.x, bottom), ImVec2(wp.x + ww, bottom + line), U(t.accent));
+    }
 
     float aspect = 1.0f;
     float logoEnd = p.x;
@@ -217,8 +436,13 @@ void drawHeader(const Model& model, bool* open) {
         const ImVec2 cp(x, midY - chipH * 0.5f);
         if (dots) {
             const ImVec2 c(cp.x + chipH * 0.5f, cp.y + chipH * 0.5f);
-            dl->AddCircleFilled(c, chipH * 0.5f, W(0.06f), 24);
-            dl->AddCircleFilled(c, 4.0f * s, U(chips[i].colour), 16);
+            if (cardTheme()) {
+                dl->AddCircleFilled(c, chipH * 0.5f, W(0.06f), 24);
+                dl->AddCircleFilled(c, 4.0f * s, U(chips[i].colour), 16);
+            } else {
+                dl->AddRectFilled(cp, ImVec2(cp.x + chipH, cp.y + chipH), W(0.06f));
+                dl->AddRectFilled(ImVec2(c.x - 3.5f * s, c.y - 3.5f * s), ImVec2(c.x + 3.5f * s, c.y + 3.5f * s), U(chips[i].colour));
+            }
         } else {
             drawChip(dl, cp, chipH, f.small, chips[i].text, chips[i].colour, chips[i].dot);
         }
@@ -240,14 +464,23 @@ void drawHeader(const Model& model, bool* open) {
 
 // ---- sidebar ---------------------------------------------------------------------------------------
 
+// A sidebar section ("MODS", "HORIZON") in the theme: Stadium capitals with a white underline, Exchange the label font.
 void sectionLabel(const char* text) {
     const float s = scale();
-    const Fonts& f = fonts();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float h = F(f.small)->FontSize + 10.0f * s;
-    drawText(dl, f.small, ImVec2(p.x + 10.0f * s, p.y + 6.0f * s), U(tokens().muted), text);
-    ImGui::Dummy(ImVec2(1.0f, h));
+    if (tokens().theme == kThemeClassic) {
+        // Classic: the small muted label of 0.3
+        drawText(ImGui::GetWindowDrawList(), fonts().small, ImVec2(p.x + 10.0f * s, p.y + 6.0f * s), U(tokens().muted), text);
+        ImGui::Dummy(ImVec2(1.0f, F(fonts().small)->FontSize + 10.0f * s));
+        return;
+    }
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ck::Look L = look();
+    const float size = F(fonts().label)->FontSize * (cardTheme() ? 0.9f : 0.92f);
+    const Rgba& c = cardTheme() ? tokens().muted : tokens().text;
+    const HorizonColor hc{c.r, c.g, c.b, c.a};
+    const float h = ck::drawSectionHeader(L, ImGui::GetWindowDrawList(), ImVec2(p.x + 4.0f * s, p.y + 10.0f * s), w - 8.0f * s, text, size, &hc);
+    ImGui::Dummy(ImVec2(1.0f, h + 16.0f * s));
 }
 
 // Row background (selected / hover). Returns true when clicked.
@@ -262,10 +495,13 @@ bool rowButton(const char* id, ImVec2 size, bool selected, bool* hoveredOut) {
     const Tokens& t = tokens();
     const ImVec2 br(p.x + size.x, p.y + size.y);
     if (selected) {
-        dl->AddRectFilled(p, br, U(t.accent, 0.16f), t.radiusSm * s);
-        dl->AddRectFilled(ImVec2(p.x, p.y + size.y * 0.25f), ImVec2(p.x + 3.0f * s, p.y + size.y * 0.75f), U(t.accent), 2.0f * s);
+        dl->AddRectFilled(p, br, U(t.rowSelected), t.radiusSm * s);
+        dl->AddRectFilled(ImVec2(p.x, p.y + size.y * 0.25f), ImVec2(p.x + 3.0f * s, p.y + size.y * 0.75f), U(t.accent),
+                          cardTheme() ? 2.0f * s : 0.0f);
     } else if (hov) {
-        dl->AddRectFilled(p, br, W(0.06f), t.radiusSm * s);
+        dl->AddRectFilled(p, br, U(t.rowHover), t.radiusSm * s);
+    } else if (t.row.a > 0.0f) {
+        dl->AddRectFilled(p, br, U(t.row), t.radiusSm * s);
     }
     if (hoveredOut) *hoveredOut = hov;
     return clicked;
@@ -291,6 +527,18 @@ void horizonRow(const char* label, const char* page, const char* icon) {
 }
 
 void pluginRow(const PluginView& p, const Actions& actions) {
+    if (stadium()) {
+        const std::string key = "plugin:" + p.id;
+        const bool plain = p.status == PluginStatus::On || p.status == PluginStatus::Off;
+        bool sw = false, swHov = false;
+        if (stadiumRow(key.c_str(), p.name, plain ? std::string() : std::string(statusLabel(p.status, true)), statusColour(p.status), g.sel == key,
+                       !p.enabled, true, p.enabled, canToggle(p.status), &sw, &swHov, p.id))
+            g.sel = key;
+        if (sw && actions.setPluginEnabled) actions.setPluginEnabled(p.id, !p.enabled);
+        if (swHov && canToggle(p.status) && p.restartToSwitch)
+            ImGui::SetTooltip("%s", p.restartText.empty() ? "Applies after a restart." : p.restartText.c_str());
+        return;
+    }
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
@@ -333,6 +581,16 @@ void pluginRow(const PluginView& p, const Actions& actions) {
 
 // A module group (Legacy Essentials): like a module row, one switch for all of its features.
 void groupRow(const GroupView& gv, const Actions& actions) {
+    if (stadium()) {
+        const std::string key = "group:" + gv.id;
+        int on = 0;
+        for (const GroupFeatureView& fv : gv.features) on += fv.enabled ? 1 : 0;
+        const std::string sub = gv.enabled ? std::to_string(on) + " of " + std::to_string(gv.features.size()) + " on" : std::string();
+        bool sw = false;
+        if (stadiumRow(key.c_str(), gv.name, sub, tokens().muted, g.sel == key, !gv.enabled, true, gv.enabled, true, &sw, nullptr, key)) g.sel = key;
+        if (sw && actions.setGroupEnabled) actions.setGroupEnabled(gv.id, !gv.enabled);
+        return;
+    }
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
@@ -368,6 +626,11 @@ void groupRow(const GroupView& gv, const Actions& actions) {
 }
 
 void otherRow(const OtherModView& o) {
+    if (stadium()) {
+        const std::string key = "other:" + o.file;
+        if (stadiumRow(key.c_str(), o.name, o.kind, tokens().muted, g.sel == key, false, false, false, false, nullptr, nullptr, "other:" + o.name)) g.sel = key;
+        return;
+    }
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
@@ -401,9 +664,9 @@ void drawSidebar(const Model& model, const Actions& actions, float width, float 
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec(t.bg2, t.bg2.a * g.menuAlpha));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec(t.sidebar, t.sidebar.a * g.menuAlpha));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.radius * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 6.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, t.sidebar.a > 0.0f ? ImVec2(8.0f * s, 6.0f * s) : ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
     const bool shown = ImGui::BeginChild("##sidebar", ImVec2(width, height), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar(3);
@@ -470,9 +733,10 @@ void infoRow(const char* label, const std::string& value) {
 bool beginCard(const char* id, float padX, float padY, bool autoHeight, float minHeight = 0.0f) {
     const float s = scale();
     const Tokens& t = tokens();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec(t.surface, 0.55f));
+    // Stadium: no card, the rows are bars of their own (ckui rows)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, stadium() ? ImVec4(0.0f, 0.0f, 0.0f, 0.0f) : toVec(t.card));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.radius * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX * s, padY * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, stadium() ? ImVec2(0.0f, padY * 0.25f * s) : ImVec2(padX * s, padY * s));
     const float h = !autoHeight && ImGui::GetContentRegionAvail().y < minHeight ? minHeight : 0.0f;
     const bool shown = ImGui::BeginChild(id, ImVec2(0.0f, h),
                                          ImGuiChildFlags_AlwaysUseWindowPadding |
@@ -485,18 +749,74 @@ void endCard() {
     ImGui::PopStyleColor();
 }
 
+// What the last page header drew: the centre line of its title (the widget switches sit on it) and whether the meta
+// line was shown (Stadium puts it under the description when the switches take its place).
+struct HeaderInfo {
+    float cy = 0.0f;
+    bool metaShown = true;
+};
+HeaderInfo g_hdr;
+
+// Stadium's page header: the title big in italic capitals, a slanted status chip, the meta line at the right end. The
+// header is the same for every page (the TMX Browser's dark blue band is gone, 2026-11-27: one look for all modules).
+// rightReserve: room kept free at the right end (the widget switches of a plugin page).
+void stadiumPageHeader(const std::string& id, const std::string& name, const char* chipText, const Rgba* chipColour, const std::string& meta,
+                       float rightReserve) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float fullW = ImGui::GetContentRegionAvail().x;
+    (void)id;
+    const bool band = false;
+    const float size = std::floor(40.0f * s);
+    const float inX = band ? 22.0f * s : 0.0f, inY = band ? 16.0f * s : 0.0f;
+    const float lineH = std::floor(size * 1.08f);
+    const float blockH = lineH + inY * 2.0f;
+    if (band) {
+        const float k = blockH * t.skew;
+        const ImVec2 q[4] = {p0, ImVec2(p0.x + fullW, p0.y), ImVec2(p0.x + fullW - k, p0.y + blockH), ImVec2(p0.x, p0.y + blockH)};
+        dl->AddConvexPolyFilled(q, 4, U(t.headerBand));
+        dl->AddRectFilled(p0, ImVec2(p0.x + 3.0f * s, p0.y + blockH), U(t.accent));
+    }
+    const ImVec2 p(p0.x + inX, p0.y + inY);
+    const float right = p0.x + fullW - rightReserve - (band ? inX + blockH * t.skew : 0.0f);
+    const float chipH = 22.0f * s, chipSize = 13.0f * s;
+    const float chipW = chipText ? slantChipWidth(chipH, chipSize, chipText, false) + 16.0f * s : 0.0f;
+    const float metaW = meta.empty() || rightReserve > 0.0f ? 0.0f : std::min(textSize(f.small, meta).x, fullW * 0.3f) + 20.0f * s;
+    const float titleW = displayText(dl, ImVec2(p.x, p.y + (lineH - size) * 0.5f), size, U(t.text), name, std::max(40.0f * s, right - p.x - chipW - metaW));
+    if (chipText) {
+        const bool on = chipColour && chipColour->r == t.ok.r && chipColour->g == t.ok.g && chipColour->b == t.ok.b;
+        slantChip(dl, ImVec2(p.x + titleW + 16.0f * s, std::floor(p.y + (lineH - chipH) * 0.5f)), chipH, chipSize, chipText,
+                  on ? t.accent : (chipColour ? *chipColour : t.muted), on, false);
+    }
+    g_hdr.cy = p.y + lineH * 0.5f;
+    g_hdr.metaShown = metaW > 0.0f;
+    if (g_hdr.metaShown) {
+        const std::string m = ellipsize(f.small, meta, metaW - 20.0f * s);
+        drawText(dl, f.small, ImVec2(right - textSize(f.small, m).x, g_hdr.cy - F(f.small)->FontSize * 0.5f), U(band ? t.text2 : t.muted), m);
+    }
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::Dummy(ImVec2(fullW, blockH + (band ? 12.0f : 2.0f) * s));
+}
+
 // Big page header: icon, title, chip, meta line. Returns nothing; advances the cursor.
 // rightReserve: room kept free at the right end (the widget switches of a plugin page).
 void pageHeader(const std::string& id, const std::string& name, bool greyIcon, const char* chipText, const Rgba* chipColour,
                 const std::string& meta, float rightReserve = 0.0f) {
+    if (stadium()) {
+        stadiumPageHeader(id, name, chipText, chipColour, meta, rightReserve);
+        return;
+    }
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float fullWidth = ImGui::GetContentRegionAvail().x;
-    const float width = std::max(0.0f, fullWidth - rightReserve);
     const float iconR = 26.0f * s;
+    const float width = std::max(0.0f, fullWidth - rightReserve);
     const ImVec2 c(p.x + iconR, p.y + iconR);
     if (greyIcon) {
         if (!drawPictureIcon(dl, c, iconR, "other:" + name)) {
@@ -520,6 +840,8 @@ void pageHeader(const std::string& id, const std::string& name, bool greyIcon, c
             drawChip(dl, ImVec2(chipX, top + (titleH - chipH) * 0.5f + 2.0f * s), chipH, f.small, chipText, *chipColour, false);
     }
     drawText(dl, f.small, ImVec2(tx + 1.0f * s, top + titleH + 2.0f * s), U(t.muted), ellipsize(f.small, meta, textW));
+    g_hdr.cy = c.y;
+    g_hdr.metaShown = true;
     ImGui::SetCursorScreenPos(p);
     ImGui::Dummy(ImVec2(fullWidth, iconR * 2.0f + 14.0f * s));
 }
@@ -535,7 +857,7 @@ std::vector<const PanelView*> headerWidgets(const PluginView& plugin) {
 float headerWidgetsWidth(const std::vector<const PanelView*>& ws) {
     const float s = scale();
     float w = 0.0f;
-    for (const PanelView* pv : ws) w += textSize(fonts().small, pv->title).x + 8.0f * s + 36.0f * s + 18.0f * s;
+    for (const PanelView* pv : ws) w += textSize(fonts().small, pv->title).x + 8.0f * s + (stadium() ? 44.0f : 36.0f) * s + 18.0f * s;
     return w;
 }
 void drawHeaderWidgets(const PluginView& plugin, const std::vector<const PanelView*>& ws, ImVec2 headerPos, float headerW,
@@ -546,14 +868,14 @@ void drawHeaderWidgets(const PluginView& plugin, const std::vector<const PanelVi
     const Tokens& t = tokens();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 back = ImGui::GetCursorScreenPos();
-    const float cy = headerPos.y + 26.0f * s; // the icon's centre line
+    const float cy = g_hdr.cy; // the title's centre line (Exchange: the icon's)
     float x = headerPos.x + headerW - headerWidgetsWidth(ws) + 18.0f * s;
     ImGui::PushID("##hdrwidgets");
     for (const PanelView* pv : ws) {
         const float lw = textSize(f.small, pv->title).x;
         drawText(dl, f.small, ImVec2(x, cy - F(f.small)->FontSize * 0.5f), U(pv->usable ? t.text2 : t.muted), pv->title);
         x += lw + 8.0f * s;
-        const ImVec2 swSize(36.0f * s, 20.0f * s);
+        const ImVec2 swSize = stadium() ? ImVec2(44.0f * s, 22.0f * s) : ImVec2(36.0f * s, 20.0f * s);
         bool hov = false;
         ImGui::PushID(pv->key.c_str());
         if (inlineSwitch("##wsw", ImVec2(x, cy - swSize.y * 0.5f), swSize, pv->onScreen, pv->usable, &hov) && actions.setWidgetShown)
@@ -581,7 +903,7 @@ void drawPluginPage(const PluginView& plugin, const Actions& actions) {
     const ImVec2 headerPos = ImGui::GetCursorScreenPos();
     const float headerW = ImGui::GetContentRegionAvail().x;
     while (!widgets.empty() && headerWidgetsWidth(widgets) > headerW - 220.0f * s) widgets.pop_back();
-    pageHeader(plugin.id, plugin.name, false, statusLabel(plugin.status, false), &sc, meta, headerWidgetsWidth(widgets));
+    pageHeader(plugin.id, plugin.name, false, statusLabel(plugin.status, false), &sc, meta, widgets.empty() ? 0.0f : headerWidgetsWidth(widgets));
     drawHeaderWidgets(plugin, widgets, headerPos, headerW, actions);
     if (!plugin.description.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, toVec(t.text2));
@@ -591,6 +913,8 @@ void drawPluginPage(const PluginView& plugin, const Actions& actions) {
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
     }
+    if (!g_hdr.metaShown && !meta.empty()) dim(meta, true); // Stadium: the widget switches took its place in the header
+    if (stadium()) ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
     (void)f;
     if (beginCard("##plugin_page", 20.0f, 16.0f, false, 240.0f * s)) drawPluginBody(plugin, actions);
     endCard();
@@ -648,20 +972,21 @@ void drawGroupPage(const Model& model, const GroupView& gv, const Actions& actio
         const ImVec2 room = ImGui::GetContentRegionAvail();
         g_metrics.pageW = room.x;
         g_metrics.pageH = room.y;
-        if (ImGui::BeginTabBar("##members")) {
+        const ck::Look L = look();
+        if (ck::beginTabs(L, "##members")) {
             for (const PluginView* pv : pages) {
                 std::string label = pv->name;
                 for (const GroupFeatureView& fv : gv.features)
                     if (fv.pluginId == pv->id) label = fv.label;
                 const bool pick = g.tabPending && g.tabPlugin == pv->id;
-                if (ImGui::BeginTabItem((label + "###m_" + pv->id).c_str(), nullptr, pick ? ImGuiTabItemFlags_SetSelected : 0)) {
+                if (ck::tabItem(L, (label + "###m_" + pv->id).c_str(), nullptr, pick ? ImGuiTabItemFlags_SetSelected : 0)) {
                     if (pick && g.tabKey.empty()) g.tabPending = false;
                     ImGui::Spacing();
                     drawPluginBody(*pv, actions);
                     ImGui::EndTabItem();
                 }
             }
-            ImGui::EndTabBar();
+            ck::endTabs();
         }
     }
     endCard();
@@ -680,18 +1005,46 @@ void drawPluginBody(const PluginView& plugin, const Actions& actions) {
             const PageRoom r(a.x, a.y);
             actions.drawPluginPage(plugin.id);
         };
+        const ck::Look L = look();
+        bool ownTabs = false;
+        for (const PanelView& pv : plugin.panels) ownTabs = ownTabs || pv.ownTabs;
         if (plugin.panels.empty()) {
             if (actions.drawPluginPage) page();
-        } else if (ImGui::BeginTabBar("##panels")) {
+        } else if (ownTabs && stadium()) {
+            // the plugin draws its own navigation: no tab strip, the panel picked last (select_panel, open_page)
+            std::string* cur = nullptr;
+            for (auto& e : g.ownTab)
+                if (e.first == plugin.id) cur = &e.second;
+            if (!cur) {
+                g.ownTab.emplace_back(plugin.id, std::string());
+                cur = &g.ownTab.back().second;
+            }
+            if (g.tabPending && g.tabPlugin == plugin.id) {
+                *cur = g.tabKey;
+                g.tabPending = false;
+            }
+            const PanelView* shown = nullptr;
+            for (const PanelView& pv : plugin.panels)
+                if (pv.key == *cur) shown = &pv;
+            if (!shown) cur->clear();
+            if (!shown && plugin.hasMenu) {
+                if (actions.drawPluginPage) page();
+            } else if (actions.drawPanelTab) {
+                const std::string key = shown ? shown->key : plugin.panels[0].key;
+                const ImVec2 a = ImGui::GetContentRegionAvail();
+                const PageRoom r(a.x, a.y);
+                actions.drawPanelTab(plugin.id, key);
+            }
+        } else if (ck::beginTabs(L, "##panels")) {
             const bool pick = g.tabPending && g.tabPlugin == plugin.id;
             // Settings (the plugin's DrawMenu) first, then one tab per panel (ABI minor 2)
-            if (plugin.hasMenu && ImGui::BeginTabItem("Settings", nullptr, pick && g.tabKey.empty() ? ImGuiTabItemFlags_SetSelected : 0)) {
+            if (plugin.hasMenu && ck::tabItem(L, "Settings###settings", nullptr, pick && g.tabKey.empty() ? ImGuiTabItemFlags_SetSelected : 0)) {
                 if (actions.drawPluginPage) page();
                 ImGui::EndTabItem();
             }
             for (const PanelView& pv : plugin.panels) {
                 const std::string label = pv.label + (pv.detached ? " (window)" : "") + "###tab_" + pv.key;
-                if (ImGui::BeginTabItem(label.c_str(), nullptr, pick && g.tabKey == pv.key ? ImGuiTabItemFlags_SetSelected : 0)) {
+                if (ck::tabItem(L, label.c_str(), nullptr, pick && g.tabKey == pv.key ? ImGuiTabItemFlags_SetSelected : 0)) {
                     ImGui::Spacing();
                     if (actions.drawPanelTab) {
                         const ImVec2 a = ImGui::GetContentRegionAvail();
@@ -701,7 +1054,7 @@ void drawPluginBody(const PluginView& plugin, const Actions& actions) {
                     ImGui::EndTabItem();
                 }
             }
-            ImGui::EndTabBar();
+            ck::endTabs();
             if (pick) g.tabPending = false;
         }
         ImGui::PopID();
@@ -756,217 +1109,140 @@ void drawGeneral(const Model& model, const Actions& actions) {
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f * s, 10.0f * s));
-    if (beginCard("##general", 24.0f, 20.0f, false)) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f * s, 8.0f * s));
+    if (beginCard("##general", 24.0f, 12.0f, false)) {
+        g_colW = std::min(ImGui::GetContentRegionAvail().x, 860.0f * s);
+        // Stadium fullscreen: the column in the middle of the page
+        const float indent = stadium() ? std::floor((ImGui::GetContentRegionAvail().x - g_colW) * 0.5f) : 0.0f;
+        if (indent > 0.0f) ImGui::Indent(indent);
 
-        // top bar switch
+        // ---- display
+        hSection("Display", true);
         {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            drawText(dl, f.bodyBold, p, U(t.text), "Top bar");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted),
-                     "Top screen edge");
-            const ImVec2 swSize(44.0f * s, 24.0f * s);
-            const ImVec2 swPos(p.x + w - swSize.x, p.y + 8.0f * s);
-            if (inlineSwitch("##bar", swPos, swSize, model.barEnabled, true, nullptr) && actions.setBarEnabled) {
-                actions.setBarEnabled(!model.barEnabled);
-            }
-            ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(w, 44.0f * s));
+            const char* themes[3] = {"Stadium", "Exchange", "Classic"}; // in kTheme* order
+            const int cur = themeFromSetting(model.theme);
+            hRowBegin("Theme", "Menus and widgets");
+            const int picked = hCycler("##theme", themes, 3, cur);
+            hRowEnd();
+            if (picked != cur && actions.setTheme) actions.setTheme(picked);
         }
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-
-        // Shared setup: one setup for every game of this Windows user (docs/shared-setup.md)
-        if (model.setupAvailable) {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            drawText(dl, f.bodyBold, p, U(t.text), "Shared setup");
-            std::string sub = model.setupShared ? "All games" : "This game only";
-            if (model.setupRestart) sub += "  \xC2\xB7  Restart to apply";
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(model.setupRestart ? t.warn : t.muted), sub);
-            const ImVec2 swSize(44.0f * s, 24.0f * s);
-            const ImVec2 swPos(p.x + w - swSize.x, p.y + 8.0f * s);
-            if (inlineSwitch("##sharedsetup", swPos, swSize, model.setupShared, actions.setSharedSetup != nullptr, nullptr) && actions.setSharedSetup)
-                actions.setSharedSetup(!model.setupShared);
-            ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(w, 44.0f * s));
-            if (ImGui::Button("Copy from this game") && actions.copySetupFromGame) actions.copySetupFromGame();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("This game's setup becomes the shared one.");
-            ImGui::SameLine();
-            if (ImGui::Button("Reset##sharedsetup")) ImGui::OpenPopup("##resetsetup");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shared setup back to defaults.");
-            if (ImGui::BeginPopup("##resetsetup")) {
-                ImGui::TextUnformatted("Reset shared setup?");
-                if (ImGui::Button("Reset##confirm") && actions.resetSharedSetup) {
-                    actions.resetSharedSetup();
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel##resetsetup")) ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Export") && actions.exportSetup) actions.exportSetup();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Saves the setup as a file.");
-            ImGui::SameLine();
-            if (ImGui::Button("Import")) ImGui::OpenPopup("##importsetup");
-            if (ImGui::BeginPopup("##importsetup")) {
-                if (model.setupFiles.empty()) ImGui::TextDisabled("No files");
-                for (size_t i = 0; i < model.setupFiles.size() && i < 12; i++) {
-                    if (ImGui::Selectable(model.setupFiles[i].c_str()) && actions.importSetup) actions.importSetup(model.setupFiles[i]);
-                }
-                ImGui::Separator();
-                if (ImGui::Selectable("Open folder") && actions.openSetupFolder) actions.openSetupFolder();
-                ImGui::EndPopup();
-            }
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        }
-
-        // Display: menu size and text size
         {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            drawText(dl, f.bodyBold, p, U(t.text), "Menu size");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted), "Share of screen");
-            ImGui::Dummy(ImVec2(1.0f, 44.0f * s));
+            const char* modes[2] = {"Fullscreen", "Window"};
+            const int cur = model.menuFullscreen ? 0 : 1;
+            hRowBegin("Menu", model.menuFullscreen ? "Covers the game" : "A panel in the middle");
+            const int picked = hCycler("##menumode", modes, 2, cur, actions.setMenuMode != nullptr);
+            hRowEnd();
+            if (picked != cur && actions.setMenuMode) actions.setMenuMode(picked == 0 ? kMenuFullscreen : kMenuWindow);
+        }
+        {
+            hRowBegin("Blur", "The game behind menus");
+            if (hSwitch("##blur", model.blur, actions.setBlur != nullptr) && actions.setBlur) actions.setBlur(!model.blur);
+            hRowEnd();
+        }
+        {
+            const char* levels[3] = {"Light", "Medium", "Dark"}; // in kBackground* order
+            const int cur = backgroundFromSetting(model.background);
+            hRowBegin("Background", "Tint over the game");
+            const int picked = hCycler("##background", levels, 3, cur, actions.setBackground != nullptr);
+            hRowEnd();
+            if (picked != cur && actions.setBackground) actions.setBackground(picked);
+        }
+        if (actions.showWelcome) {
+            hRowBegin("Welcome", "Theme and menu choice");
+            const char* label = "Show##welcome";
+            ImGui::SameLine(std::fmax(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttonW(label)));
+            if (button(label)) actions.showWelcome();
+            hRowEnd();
+        }
+        {
             const std::string autoLabel = "Auto (" + std::to_string(model.menuSizeAuto) + "%)";
             const char* labels[5] = {autoLabel.c_str(), "60%", "70%", "80%", "90%"};
             const int values[5] = {0, 60, 70, 80, 90};
             int sel = 0;
             for (int i = 0; i < 5; ++i)
                 if (values[i] == model.menuSizeSetting) sel = i;
-            ImGui::PushFont(F(f.body));
-            const int picked = segmented("menusize", labels, 5, sel, 34.0f * s, F(f.body));
-            ImGui::PopFont();
+            hRowBegin("Menu size", model.menuFullscreen ? "Window only" : "Share of screen", !model.menuFullscreen);
+            const int picked = hCycler("##menusize", labels, 5, sel, !model.menuFullscreen);
+            hRowEnd();
             if (picked != sel && actions.setMenuSize) actions.setMenuSize(values[picked]);
         }
         {
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            drawText(dl, f.bodyBold, p, U(t.text), "Text and icons");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted),
-                     "Ctrl + wheel");
-            ImGui::Dummy(ImVec2(1.0f, 44.0f * s));
             // applied when the slider is let go: the fonts are rebuilt at the new size
             int pct = g.scaleDrag > 0 ? g.scaleDrag : model.contentPct;
-            ImGui::SetNextItemWidth(320.0f * s);
-            ImGui::SliderInt("##contentscale", &pct, 80, 125, "%d%%");
-            if (ImGui::IsItemActive()) g.scaleDrag = pct;
-            if (ImGui::IsItemDeactivated()) {
-                if (g.scaleDrag > 0 && actions.setContentScale) actions.setContentScale((g.scaleDrag + 2) / 5 * 5);
+            const bool isAuto = model.contentSetting == 0;
+            hRowBegin("Text and icons", isAuto ? "Auto  \xC2\xB7  Ctrl + wheel" : "Ctrl + wheel");
+            const char* autoText = "Auto##contentscale";
+            const float bw = buttonW(autoText);
+            bool active = false;
+            hSlider("##contentscale", &pct, 80, 125, "%d%%", 5, &active, bw + 12.0f * s);
+            if (active) {
+                g.scaleDrag = pct;
+            } else if (g.scaleDrag > 0) {
+                if (actions.setContentScale) actions.setContentScale((g.scaleDrag + 2) / 5 * 5);
                 g.scaleDrag = 0;
             }
-            ImGui::SameLine();
-            const bool isAuto = model.contentSetting == 0;
+            ImGui::SameLine(0.0f, 12.0f * s);
             ImGui::BeginDisabled(isAuto);
-            if (ImGui::Button(("Auto (" + std::to_string(model.contentAuto) + "%)").c_str()) && actions.setContentScale) actions.setContentScale(0);
+            if (button(autoText) && actions.setContentScale) actions.setContentScale(0);
             ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Auto: %d%%", model.contentAuto);
+            hRowEnd();
         }
         {
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            drawText(dl, f.bodyBold, p, U(t.text), "Module icons");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted), "In-game only");
-            ImGui::Dummy(ImVec2(1.0f, 44.0f * s));
             const char* styles[2] = {"Distinct", "Saturn"};
-            ImGui::PushFont(F(f.body));
-            const int picked = segmented("iconstyle", styles, 2, model.iconStyle, 34.0f * s, F(f.body));
-            ImGui::PopFont();
+            hRowBegin("Module icons", "In-game only");
+            const int picked = hCycler("##iconstyle", styles, 2, model.iconStyle);
+            hRowEnd();
             if (picked != model.iconStyle && actions.setIconStyle) actions.setIconStyle(picked);
         }
         {
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            drawText(dl, f.bodyBold, p, U(t.text), "Menu background");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted), "Opacity");
-            ImGui::Dummy(ImVec2(1.0f, 44.0f * s));
+            // the opaque card of Exchange and Classic; Stadium's menu is glass (Background sets its tint)
             int op = std::max(50, std::min(100, model.menuOpacity));
-            ImGui::SetNextItemWidth(std::min(320.0f * s, ImGui::GetContentRegionAvail().x));
-            if (ImGui::SliderInt("##menuopacity", &op, 50, 100, "%d%%") && actions.setMenuOpacity) actions.setMenuOpacity(op);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lower shows more of the game.");
+            hRowBegin("Menu background", cardTheme() ? "Lower shows more of the game" : "Not in Stadium", cardTheme());
+            ImGui::BeginDisabled(!cardTheme());
+            if (hSlider("##menuopacity", &op, 50, 100, "%d%%") && actions.setMenuOpacity) actions.setMenuOpacity(op);
+            ImGui::EndDisabled();
+            hRowEnd();
         }
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-
-        // layout mode
         {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            drawText(dl, f.bodyBold, p, U(t.text), "Widget layout");
+            hRowBegin("Top bar", "Top screen edge");
+            if (hSwitch("##bar", model.barEnabled, true) && actions.setBarEnabled) actions.setBarEnabled(!model.barEnabled);
+            hRowEnd();
+        }
+
+        // ---- widgets
+        hSection("Widgets");
+        {
             std::string sub = model.layoutKey.empty() ? std::string("No key") : "Key: " + model.layoutKey;
             if (model.forever) sub += "  \xC2\xB7  game menus only";
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted), sub);
+            hRowBegin("Widget layout", sub);
             const char* label = "Edit layout";
-            const float bw = textSize(f.body, label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-            ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw, p.y + 4.0f * s));
+            ck::rowControl(buttonW(label), ImGui::GetFrameHeight());
             ImGui::BeginDisabled(!model.layoutAllowed);
-            if (ImGui::Button(label) && actions.toggleLayout) actions.toggleLayout();
+            if (button(label) && actions.toggleLayout) actions.toggleLayout();
             ImGui::EndDisabled();
             if (!model.layoutAllowed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", model.layoutWhy.c_str());
-            ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(w, 44.0f * s));
+            hRowEnd();
+        }
+        {
             int op = model.widgetOpacity;
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Widget background");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(240.0f * s);
-            if (ImGui::SliderInt("##widgetbg", &op, 20, 100, "%d%%") && actions.setWidgetOpacity) actions.setWidgetOpacity(op);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lower shows more of the game.");
-        }
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-
-        // online login fix (ESWC, Sunrise, Original)
-        bool loginFixGrouped = false; // shown in its group (Legacy Essentials) instead
-        for (const GroupView& gv : model.groups)
-            for (const GroupFeatureView& fv : gv.features) loginFixGrouped = loginFixGrouped || fv.hostFeature == "login-fix";
-        if (model.onlineFix >= 0 && !loginFixGrouped) {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            drawText(dl, f.bodyBold, p, U(t.text), "Login-Fix (Fehler 12157)");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted),
-                     "Windows 10/11, next start");
-            const ImVec2 swSize(44.0f * s, 24.0f * s);
-            const ImVec2 swPos(p.x + w - swSize.x, p.y + 8.0f * s);
-            if (inlineSwitch("##onlinefix", swPos, swSize, model.onlineFix == 1, true, nullptr) && actions.setOnlineFix) {
-                actions.setOnlineFix(model.onlineFix != 1);
-            }
-            ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(w, 44.0f * s));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+            hRowBegin("Widget background", "Lower shows more of the game");
+            if (hSlider("##widgetbg", &op, 20, 100, "%d%%") && actions.setWidgetOpacity) actions.setWidgetOpacity(op);
+            hRowEnd();
         }
 
-        // notifications and the TM Horizon connection (ABI minor 3)
-        auto switchRow = [&](const char* id, const char* title, const std::string& sub, bool on, const std::function<void(bool)>& set) {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            drawText(dl, f.bodyBold, p, U(t.text), title);
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted), sub);
-            const ImVec2 swSize(44.0f * s, 24.0f * s);
-            const ImVec2 swPos(p.x + w - swSize.x, p.y + 8.0f * s);
-            if (inlineSwitch(id, swPos, swSize, on, set != nullptr, nullptr) && set) set(!on);
-            ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(w, 44.0f * s));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        };
-        switchRow("##dnd", "Do not disturb", "List only", model.dnd, actions.setDnd);
-        switchRow("##holdtoasts", "Quiet while driving", "After the run", model.holdToasts, actions.setHoldToasts);
-        switchRow("##bridge", "TM Horizon connection",
-                  model.bridgeEnabled ? (model.bridgeText.empty() ? std::string("On") : model.bridgeText)
-                                      : std::string("Off"),
-                  model.bridgeEnabled, actions.setBridgeEnabled);
-        if (model.bridgePaired && actions.forgetBridge) {
-            if (ImGui::Button("Forget pairing")) actions.forgetBridge();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("TM Horizon asks for Allow again.");
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+        // ---- notifications and TM Horizon (ABI minor 3)
+        hSection("Notifications");
+        {
+            hRowBegin("Do not disturb", "List only");
+            if (hSwitch("##dnd", model.dnd, actions.setDnd != nullptr) && actions.setDnd) actions.setDnd(!model.dnd);
+            hRowEnd();
+            hRowBegin("Quiet while driving", "After the run");
+            if (hSwitch("##holdtoasts", model.holdToasts, actions.setHoldToasts != nullptr) && actions.setHoldToasts) actions.setHoldToasts(!model.holdToasts);
+            hRowEnd();
         }
         if (!model.recentToasts.empty()) {
+            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
             dim("Recent notifications", true);
             for (const Model::Recent& r : model.recentToasts) {
                 const Rgba& c = r.kind == 1 ? t.ok : r.kind == 2 ? t.warn : r.kind == 3 ? t.bad : t.accent;
@@ -984,64 +1260,111 @@ void drawGeneral(const Model& model, const Actions& actions) {
                     ImGui::TextDisabled("(%s)", r.owner.c_str());
                 }
             }
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+        }
+        hSection("TM Horizon");
+        {
+            hRowBegin("Connection", model.bridgeEnabled ? (model.bridgeText.empty() ? std::string("On") : model.bridgeText) : std::string("Off"));
+            if (hSwitch("##bridge", model.bridgeEnabled, actions.setBridgeEnabled != nullptr) && actions.setBridgeEnabled)
+                actions.setBridgeEnabled(!model.bridgeEnabled);
+            hRowEnd();
+            if (model.bridgePaired && actions.forgetBridge) {
+                hRowBegin("Pairing", "TM Horizon asks for Allow again");
+                ck::rowControl(buttonW("Forget"), ImGui::GetFrameHeight());
+                if (button("Forget")) actions.forgetBridge();
+                hRowEnd();
+            }
         }
 
-        // menu key
-        {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            drawText(dl, f.bodyBold, p, U(t.text), "Menu key");
-            drawText(dl, f.small, ImVec2(p.x, p.y + F(f.bodyBold)->FontSize + 2.0f * s), U(t.muted),
-                     "Open / close");
-            ImGui::Dummy(ImVec2(1.0f, 44.0f * s));
-            const bool capturing = model.menuHotkey > 0 && g.captureHandle == model.menuHotkey;
-            ImGui::AlignTextToFramePadding();
-            ImGui::PushFont(F(f.bodyBold));
-            ImGui::PushStyleColor(ImGuiCol_Text, toVec(t.accent2));
-            ImGui::TextUnformatted(model.menuKey.empty() ? "None" : model.menuKey.c_str());
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
-            ImGui::SameLine(0.0f, 20.0f * s);
-            if (capturing) {
-                ImGui::PushStyleColor(ImGuiCol_Button, toVec(t.accent));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toVec(t.accent2));
-                ImGui::PushStyleColor(ImGuiCol_Text, toVec(t.accentInk));
+        // ---- shared setup: one setup for every game of this Windows user (docs/shared-setup.md)
+        if (model.setupAvailable) {
+            hSection("Shared setup");
+            std::string sub = model.setupShared ? "All games" : "This game only";
+            if (model.setupRestart) sub += "  \xC2\xB7  Restart to apply";
+            hRowBegin("Shared setup", sub);
+            if (hSwitch("##sharedsetup", model.setupShared, actions.setSharedSetup != nullptr) && actions.setSharedSetup)
+                actions.setSharedSetup(!model.setupShared);
+            hRowEnd();
+            hRowBegin("Setup");
+            const float gap = 8.0f * s;
+            const char* labels[4] = {"Copy from this game", "Reset##sharedsetup", "Export", "Import"};
+            float total = gap * 3.0f;
+            for (const char* l : labels) total += buttonW(l);
+            ck::rowControl(total, ImGui::GetFrameHeight());
+            if (button(labels[0]) && actions.copySetupFromGame) actions.copySetupFromGame();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("This game's setup becomes the shared one.");
+            ImGui::SameLine(0.0f, gap);
+            if (button(labels[1])) ImGui::OpenPopup("##resetsetup");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shared setup back to defaults.");
+            ImGui::SameLine(0.0f, gap);
+            if (button(labels[2]) && actions.exportSetup) actions.exportSetup();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Saves the setup as a file.");
+            ImGui::SameLine(0.0f, gap);
+            if (button(labels[3])) ImGui::OpenPopup("##importsetup");
+            if (ImGui::BeginPopup("##resetsetup")) {
+                ImGui::TextUnformatted("Reset shared setup?");
+                if (button("Reset##confirm", ImVec2(0.0f, 0.0f), true) && actions.resetSharedSetup) {
+                    actions.resetSharedSetup();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (button("Cancel##resetsetup")) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
             }
-            if (ImGui::Button(capturing ? "Press a key (Esc cancels)" : "Change") && !capturing && model.menuHotkey > 0) {
-                startCapture(model.menuHotkey, actions);
+            if (ImGui::BeginPopup("##importsetup")) {
+                if (model.setupFiles.empty()) ImGui::TextDisabled("No files");
+                for (size_t i = 0; i < model.setupFiles.size() && i < 12; i++) {
+                    if (ImGui::Selectable(model.setupFiles[i].c_str()) && actions.importSetup) actions.importSetup(model.setupFiles[i]);
+                }
+                ImGui::Separator();
+                if (ImGui::Selectable("Open folder") && actions.openSetupFolder) actions.openSetupFolder();
+                ImGui::EndPopup();
             }
-            if (capturing) ImGui::PopStyleColor(3);
-            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            hRowEnd();
+        }
 
+        // ---- online login fix (ESWC, Sunrise, Original), unless its group shows it
+        bool loginFixGrouped = false;
+        for (const GroupView& gv : model.groups)
+            for (const GroupFeatureView& fv : gv.features) loginFixGrouped = loginFixGrouped || fv.hostFeature == "login-fix";
+        if (model.onlineFix >= 0 && !loginFixGrouped) {
+            hSection("Online");
+            hRowBegin("Login-Fix (Fehler 12157)", "Windows 10/11, next start");
+            if (hSwitch("##onlinefix", model.onlineFix == 1, true) && actions.setOnlineFix) actions.setOnlineFix(model.onlineFix != 1);
+            hRowEnd();
+        }
+
+        // ---- menu key
+        hSection("Menu key");
+        {
+            const bool capturing = model.menuHotkey > 0 && g.captureHandle == model.menuHotkey;
+            hRowBegin("Menu key", "Open / close");
+            const char* change = capturing ? "Press a key (Esc cancels)##menukey" : "Change##menukey";
+            const std::string key = model.menuKey.empty() ? std::string("None") : model.menuKey;
+            const float kw = textSize(f.bodyBold, key).x;
+            const float bw = buttonW(change);
+            ck::rowControl(kw + 16.0f * s + bw, ImGui::GetFrameHeight());
+            const ImVec2 kp = ImGui::GetCursorScreenPos();
+            drawText(ImGui::GetWindowDrawList(), f.bodyBold, ImVec2(kp.x, kp.y + (ImGui::GetFrameHeight() - F(f.bodyBold)->FontSize) * 0.5f), U(t.accent2), key);
+            ImGui::SetCursorScreenPos(ImVec2(kp.x + kw + 16.0f * s, kp.y));
+            if (button(change, ImVec2(0.0f, 0.0f), capturing) && !capturing && model.menuHotkey > 0) startCapture(model.menuHotkey, actions);
+            hRowEnd();
             if (!model.menuKeySuggestions.empty()) {
                 ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
                 dim("Quick picks", true);
-                const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+                const float right = ImGui::GetCursorScreenPos().x + g_colW;
                 bool first = true;
                 for (const std::string& sug : model.menuKeySuggestions) {
-                    const float bw = textSize(f.body, sug).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-                    if (!first) {
-                        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + bw <= right) ImGui::SameLine();
-                    }
+                    const float bw2 = std::max(buttonW(sug.c_str()), 52.0f * s);
+                    if (!first && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + bw2 <= right) ImGui::SameLine();
                     first = false;
                     const bool current = sug == model.menuKey;
-                    if (current) {
-                        ImGui::PushStyleColor(ImGuiCol_Button, toVec(t.accent, 0.22f));
-                        ImGui::PushStyleColor(ImGuiCol_Text, toVec(t.accent2));
-                    }
                     ImGui::PushID(sug.c_str());
-                    const bool picked = ImGui::Button(sug.c_str(), ImVec2(std::max(bw, 52.0f * s), 0.0f));
+                    const bool picked = button(sug.c_str(), ImVec2(bw2, 0.0f), current);
                     ImGui::PopID();
-                    if (picked && model.menuHotkey > 0 && actions.rebindHotkey) {
-                        if (!actions.rebindHotkey(model.menuHotkey, sug)) {
-                            g.note = "Key not available";
-                            g.noteUntil = ImGui::GetTime() + 3.0;
-                        }
+                    if (picked && model.menuHotkey > 0 && actions.rebindHotkey && !actions.rebindHotkey(model.menuHotkey, sug)) {
+                        g.note = "Key not available";
+                        g.noteUntil = ImGui::GetTime() + 3.0;
                     }
-                    if (current) ImGui::PopStyleColor(2);
-                    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 }
             }
             if (!g.note.empty() && ImGui::GetTime() < g.noteUntil) {
@@ -1050,12 +1373,14 @@ void drawGeneral(const Model& model, const Actions& actions) {
                 ImGui::PopStyleColor();
             }
         }
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        infoRow("Safe mode", model.safeMode ? "On (no mods)" : "Off");
-        infoRow("Profile", model.profileName.empty() ? "none" : model.profileName);
-        infoRow("Game state", model.gameState);
+
+        // ---- this start
+        hSection("This start");
+        hValueRow("Safe mode", model.safeMode ? "On (no mods)" : "Off");
+        hValueRow("Profile", model.profileName.empty() ? "none" : model.profileName);
+        hValueRow("Game state", model.gameState);
+        ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+        if (indent > 0.0f) ImGui::Unindent(indent);
     }
     endCard();
     ImGui::PopStyleVar();
@@ -1106,7 +1431,7 @@ void drawHotkeys(const Model& model, const Actions& actions) {
             }
             const std::string label = capturing ? "Press a key (Esc cancels)" : (h.key.empty() ? "None" : h.key);
             if (!capturing && h.key.empty()) ImGui::PushStyleColor(ImGuiCol_Text, toVec(t.muted));
-            if (ImGui::Button((label + "##key").c_str(), ImVec2(-FLT_MIN, 0.0f)) && !capturing) startCapture(h.handle, actions);
+            if (button((label + "##key").c_str(), ImVec2(-FLT_MIN, 0.0f)) && !capturing) startCapture(h.handle, actions);
             if (!capturing && h.key.empty()) ImGui::PopStyleColor();
             if (capturing) ImGui::PopStyleColor(3);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -1139,14 +1464,14 @@ void drawLog(const Model& model, const Actions& actions) {
     g.logFilter = segmented("logfilter", filters, 2, g.logFilter, 34.0f * s, F(f.body));
     ImGui::PopFont();
     ImGui::SameLine();
-    const float btnW = textSize(f.body, "Open folder").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float btnW = buttonW("Open folder");
     const float btnX = ImGui::GetCursorPosX();
     ImGui::SetCursorPosX(btnX + std::max(0.0f, ImGui::GetContentRegionAvail().x - btnW));
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (34.0f * s - ImGui::GetFrameHeight()) * 0.5f);
-    if (ImGui::Button("Open folder") && actions.openLogFolder) actions.openLogFolder();
+    if (button("Open folder") && actions.openLogFolder) actions.openLogFolder();
     ImGui::Dummy(ImVec2(0.0f, 2.0f * s));
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec(Rgba{0.035f, 0.043f, 0.059f, 0.9f}));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec(t.well));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.radius * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * s, 12.0f * s));
     const bool shown = ImGui::BeginChild("##log", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
@@ -1283,6 +1608,477 @@ void drawPage(const Model& model, const Actions& actions, float height) {
     ImGui::EndChild();
 }
 
+// ---- the glass behind the menu -----------------------------------------------------------------------
+
+// The glass, under every window: the blurred game (when there is one) and the theme's tint, its alpha the player's
+// Background (General). Fullscreen: over the whole screen. Window (ca..cb, corners cr): the game stays sharp around the
+// card under a light dim; Stadium's card is glass too (the blurred game inside it, the same tint), Exchange and Classic
+// draw their own card. Without the blur the tint is darker, so the menu stays readable.
+void drawGlass(const Model& model, float eased, bool full, ImVec2 ca, ImVec2 cb, float cr) {
+    const Tokens& t = tokens();
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    const ImVec2 d = ImGui::GetIO().DisplaySize;
+    const bool blur = model.blur && model.blurTex != 0;
+    const float level = t.menuTint.a;
+    const float glassA = blur ? level : level + (1.0f - level) * 0.6f;
+    auto tint = [&](float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(t.menuTint.r, t.menuTint.g, t.menuTint.b, std::min(0.97f, a) * eased)); };
+    const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(255.0f * eased));
+    if (full) {
+        if (blur) bg->AddImage(static_cast<ImTextureID>(model.blurTex), ImVec2(0.0f, 0.0f), d, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), white);
+        bg->AddRectFilled(ImVec2(0.0f, 0.0f), d, tint(glassA));
+        return;
+    }
+    bg->AddRectFilled(ImVec2(0.0f, 0.0f), d, tint(level * 0.45f));
+    if (!stadium() || d.x <= 0.0f || d.y <= 0.0f) return;
+    if (blur)
+        bg->AddImageRounded(static_cast<ImTextureID>(model.blurTex), ca, cb, ImVec2(ca.x / d.x, ca.y / d.y), ImVec2(cb.x / d.x, cb.y / d.y), white, cr);
+    bg->AddRectFilled(ca, cb, tint(glassA), cr);
+}
+
+// ---- Stadium: header with round tabs, lists, footer -------------------------------------------------
+
+enum StadiumTab { kTabMods = 0, kTabGeneral, kTabHotkeys, kTabLog, kTabAbout, kTabOther };
+
+int stadiumTabOf(const std::string& sel) {
+    if (startsWith(sel, "plugin:") || startsWith(sel, "group:") || sel == "mods") return kTabMods;
+    if (startsWith(sel, "other:")) return kTabOther;
+    if (sel == "hotkeys") return kTabHotkeys;
+    if (sel == "log") return kTabLog;
+    if (sel == "about") return kTabAbout;
+    return kTabGeneral;
+}
+
+void stadiumSelectTab(int tab, const Model& model) {
+    g.narrowPage = false;
+    switch (tab) {
+    case kTabMods: g.sel = g.lastMod.empty() ? std::string("mods") : g.lastMod; break;
+    case kTabOther: g.sel = model.otherMods.empty() ? std::string("general") : "other:" + model.otherMods[0].file; break;
+    case kTabHotkeys: g.sel = "hotkeys"; break;
+    case kTabLog: g.sel = "log"; break;
+    case kTabAbout: g.sel = "about"; break;
+    default: g.sel = "general"; break;
+    }
+}
+
+// "Insert" -> "Ins" in the key boxes of the footer.
+std::string shortKey(const std::string& key) {
+    if (key == "Insert") return "Ins";
+    if (key == "Delete") return "Del";
+    if (key == "Escape") return "Esc";
+    return key.size() > 10 ? key.substr(0, 10) : key;
+}
+
+// The header: the HORIZON slab with the game under it, the round tabs in the middle, the close ring and the status
+// chips at the right. Returns its height.
+float drawStadiumHeader(const Model& model, bool* open, float width) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const int tab = stadiumTabOf(g.sel);
+
+    // left: slab and game
+    float slabW = 0.0f;
+    const float slabH = drawSlab(dl, p, std::floor(40.0f * s), &slabW);
+    std::string game = model.gameName;
+    if (!model.exeVersion.empty()) game += (game.empty() ? "" : "  \xC2\xB7  ") + model.exeVersion;
+    const float gameSize = std::floor(13.0f * s);
+    const float leftW = std::min(std::max(slabW, labelWidth(gameSize, game)), width * 0.28f);
+    labelText(dl, ImVec2(p.x + 1.0f * s, p.y + slabH + 7.0f * s), gameSize, U(t.muted), game, leftW);
+
+    // right: close ring, chips under it
+    const float closeR = 22.0f * s;
+    const ImVec2 cc(p.x + width - closeR, p.y + closeR);
+    bool closeHov = false;
+    if (ringButton("##close", cc, closeR, false, &closeHov)) *open = false;
+    const float a = closeR * 0.36f;
+    dl->AddLine(ImVec2(cc.x - a, cc.y - a), ImVec2(cc.x + a, cc.y + a), W(1.0f), 2.4f * s);
+    dl->AddLine(ImVec2(cc.x - a, cc.y + a), ImVec2(cc.x + a, cc.y - a), W(1.0f), 2.4f * s);
+    struct Chip {
+        std::string text;
+        Rgba colour;
+        std::string tip;
+    };
+    std::vector<Chip> chips;
+    if (model.safeMode) chips.push_back({"Safe mode", t.warn, "No mods this start."});
+    if (model.runGate) chips.push_back({"Run check", t.warn, "Solo-only modules paused."});
+    {
+        const int b = model.bridgeState;
+        const char* text = b == 3 ? "Launcher connected" : b == 2 ? "Launcher: allow?" : b == 0 ? "Launcher off" : "Launcher not connected";
+        chips.push_back({text, b == 3 ? t.accent : b == 2 ? t.warn : t.muted, model.bridgeText.empty() ? std::string("TM Horizon") : "TM Horizon: " + model.bridgeText});
+    }
+    chips.push_back({model.online ? "Online" : "Offline", model.online ? t.ok : t.muted, "Solo-only modules pause online."});
+    const float chipH = 20.0f * s, chipSize = std::floor(12.0f * s);
+    float x = p.x + width;
+    float rightW = closeR * 2.0f;
+    const float chipY = p.y + closeR * 2.0f + 10.0f * s;
+    for (size_t i = chips.size(); i-- > 0;) {
+        const float cw = slantChipWidth(chipH, chipSize, chips[i].text, true);
+        if (p.x + width - (x - cw) > width * 0.28f) break; // no room: the rest is left out
+        x -= cw;
+        slantChip(dl, ImVec2(x, chipY), chipH, chipSize, chips[i].text, chips[i].colour, false, true);
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(x, chipY), ImVec2(x + cw, chipY + chipH))) ImGui::SetTooltip("%s", chips[i].tip.c_str());
+        x -= 6.0f * s;
+        rightW = std::max(rightW, p.x + width - x);
+    }
+
+    // middle: the round tabs
+    struct Tab {
+        int id;
+        const char* label;
+        const char* icon;
+    };
+    std::vector<Tab> tabs = {{kTabMods, "Mods", HZ_ICON_PUZZLE_U8},
+                             {kTabGeneral, "General", HZ_ICON_SETTINGS_U8},
+                             {kTabHotkeys, "Hotkeys", HZ_ICON_KEYBOARD_U8},
+                             {kTabLog, "Log", HZ_ICON_SCROLL_TEXT_U8},
+                             {kTabAbout, "About", HZ_ICON_INFO_U8}};
+    if (!model.otherMods.empty()) tabs.push_back({kTabOther, "Other mods", HZ_ICON_LAYERS_U8});
+    const float side = std::max(leftW, rightW) + 16.0f * s;
+    const float room = std::max(10.0f, width - side * 2.0f);
+    const float n = static_cast<float>(tabs.size());
+    const float tabW = std::min(112.0f * s, room / n);
+    const float ringR = std::min(28.0f * s, tabW * 0.34f);
+    const float labelSize = std::floor(14.0f * s);
+    const float colTop = p.y - 12.0f * s;
+    const float ringY = p.y + 2.0f * s + ringR;
+    const float labelY = ringY + ringR + 9.0f * s;
+    const float colBottom = labelY + labelSize + 12.0f * s;
+    float tx = std::floor(p.x + (width - tabW * n) * 0.5f);
+    ImFont* iconFont = F(f.title);
+    for (const Tab& tb : tabs) {
+        const bool active = tb.id == tab;
+        ImGui::PushID(tb.id);
+        ImGui::SetCursorScreenPos(ImVec2(tx, colTop));
+        if (ImGui::InvisibleButton("##tab", ImVec2(tabW, colBottom - colTop))) stadiumSelectTab(tb.id, model);
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::PopID();
+        if (active) dl->AddRectFilled(ImVec2(tx, colTop), ImVec2(tx + tabW, colBottom), W(0.12f));
+        else if (hov) dl->AddRectFilled(ImVec2(tx, colTop), ImVec2(tx + tabW, colBottom), W(0.06f));
+        const ImVec2 c(tx + tabW * 0.5f, ringY);
+        if (active) dl->AddCircleFilled(c, ringR, W(1.0f), 48);
+        dl->AddCircle(c, ringR - 1.0f * s, W(active || hov ? 1.0f : 0.9f), 48, 2.0f * s);
+        drawGlyphCentred(dl, iconFont, std::floor(ringR * 0.95f), c, active ? U(t.bg, 1.0f) : W(1.0f), tb.icon);
+        const float lw = std::min(labelWidth(labelSize, tb.label), tabW - 4.0f * s);
+        labelText(dl, ImVec2(std::floor(c.x - lw * 0.5f), labelY), labelSize, U(active ? t.text : t.text2), tb.label, tabW - 4.0f * s);
+        tx += tabW;
+    }
+    const float height = std::max(colBottom, p.y + slabH + 7.0f * s + gameSize) - p.y + 10.0f * s;
+    ImGui::SetCursorScreenPos(p);
+    ImGui::Dummy(ImVec2(width, height));
+    return height;
+}
+
+// The mod list of the Mods tab (or the other mods of that tab), w x h.
+void drawStadiumList(const Model& model, const Actions& actions, int tab, float w, float h) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    const bool shown = ImGui::BeginChild("##stlist", ImVec2(w, h), 0, ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+    if (shown) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float cw = ImGui::GetContentRegionAvail().x;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float size = F(f.label)->FontSize;
+        const ck::Look L = look();
+        const float hh = ck::drawSectionHeader(L, dl, p, cw, tab == kTabOther ? "Other mods" : "Mods", size);
+        if (tab == kTabMods) {
+            int on = 0;
+            for (const PluginView& pv : model.plugins) on += pv.enabled ? 1 : 0;
+            const std::string count = std::to_string(on) + " on";
+            drawText(dl, f.small, ImVec2(p.x + cw - textSize(f.small, count).x, p.y + size - F(f.small)->FontSize), U(t.muted), count);
+        }
+        ImGui::Dummy(ImVec2(cw, hh + 12.0f * s));
+        if (tab == kTabOther) {
+            for (const OtherModView& o : model.otherMods) otherRow(o);
+        } else {
+            if (model.plugins.empty()) {
+                const std::string msg = model.safeMode ? "Safe mode: no mods." : "No mods.";
+                dim(msg, false);
+            }
+            for (const GroupView& gv : model.groups) groupRow(gv, actions);
+            for (const PluginView& pv : model.plugins)
+                if (!groupOfPlugin(model, pv.id)) pluginRow(pv, actions);
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
+// The footer: the keys in boxes, the version at the right.
+void drawStadiumFooter(const Model& model, float height) {
+    const float s = scale();
+    const Tokens& t = tokens();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float boxH = 20.0f * s, keySize = std::floor(11.0f * s), textSz = std::floor(12.0f * s);
+    const float cy = p.y + height * 0.5f;
+    const std::string right = "Horizon Client " + model.hostVersion;
+    const float rightW = labelWidth(textSz, right);
+    labelText(dl, ImVec2(p.x + width - rightW, cy - textSz * 0.5f), textSz, U(t.muted), right);
+    struct Hint {
+        std::string key, text;
+    };
+    const std::vector<Hint> hints = {{shortKey(model.menuKey.empty() ? std::string("Ins") : model.menuKey), "Close"},
+                                     {"Esc", g.narrow && g.narrowPage ? "Back" : "Close"},
+                                     {"Ctrl", "+ Wheel  \xC2\xB7  text size " + std::to_string(model.contentPct) + "%"}};
+    float x = p.x;
+    for (const Hint& hnt : hints) {
+        const float kw = std::max(26.0f * s, labelWidth(keySize, hnt.key) + 10.0f * s);
+        const float tw = labelWidth(textSz, hnt.text);
+        if (x + kw + 8.0f * s + tw > p.x + width - rightW - 20.0f * s) break;
+        dl->AddRect(ImVec2(x, cy - boxH * 0.5f), ImVec2(x + kw, cy + boxH * 0.5f), W(0.8f), 0.0f, 0, 1.5f * s);
+        labelText(dl, ImVec2(std::floor(x + (kw - labelWidth(keySize, hnt.key)) * 0.5f), cy - keySize * 0.5f), keySize, U(t.text), hnt.key);
+        x += kw + 8.0f * s;
+        labelText(dl, ImVec2(x, cy - textSz * 0.5f), textSz, U(t.text2), hnt.text);
+        x += tw + 22.0f * s;
+    }
+    ImGui::Dummy(ImVec2(width, height));
+}
+
+// Stadium's menu inside the window: header, line, the tab's body (centred, at most 1400 px), footer.
+void drawStadiumMenu(const Model& model, const Actions& actions, bool* open, float yOffset) {
+    const float s = scale();
+    const float width = ImGui::GetContentRegionAvail().x;
+    if (startsWith(g.sel, "plugin:") || startsWith(g.sel, "group:")) g.lastMod = g.sel;
+    drawStadiumHeader(model, open, width);
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + width, p.y + std::floor(2.0f * s)), W(0.5f));
+        ImGui::Dummy(ImVec2(width, 2.0f * s));
+    }
+    g_metrics.headerBottom = ImGui::GetCursorScreenPos().y - yOffset;
+    g_metrics.headerFrame = ImGui::GetFrameCount();
+    ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+    const float footerH = 46.0f * s;
+    const float bodyH = std::max(1.0f, ImGui::GetContentRegionAvail().y - footerH - ImGui::GetStyle().ItemSpacing.y);
+    const float bodyW = std::min(width, 1400.0f * s);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((width - bodyW) * 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    const bool shown = ImGui::BeginChild("##stbody", ImVec2(bodyW, bodyH), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar();
+    if (shown) {
+        const int tab = stadiumTabOf(g.sel);
+        const float h = ImGui::GetContentRegionAvail().y;
+        if (tab == kTabMods || tab == kTabOther) {
+            const float listW = 300.0f * s, gap = 36.0f * s;
+            const bool narrow = bodyW < listW + gap + kMinPageWidth * s;
+            if (narrow != g.narrow) g.narrowPage = false;
+            g.narrow = narrow;
+            const bool emptyMods = tab == kTabMods && (g.sel == "mods" || (model.plugins.empty() && model.groups.empty()));
+            if (!narrow) {
+                drawStadiumList(model, actions, tab, listW, h);
+                ImGui::SameLine(0.0f, gap);
+                if (!emptyMods) drawPage(model, actions, h);
+            } else if (!g.narrowPage || emptyMods) {
+                g.rowClicked = false;
+                drawStadiumList(model, actions, tab, bodyW, h);
+                if (g.rowClicked) g.narrowPage = true;
+            } else {
+                const float backH = 30.0f * s;
+                if (button(HZ_ICON_CHEVRON_LEFT_U8 " Back", ImVec2(0.0f, backH))) g.narrowPage = false;
+                ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+                drawPage(model, actions, std::max(1.0f, h - backH - ImGui::GetStyle().ItemSpacing.y - 4.0f * s));
+            }
+        } else {
+            g.narrow = false;
+            drawPage(model, actions, h);
+        }
+    }
+    ImGui::EndChild();
+    drawStadiumFooter(model, footerH);
+}
+
+// ---- first start -------------------------------------------------------------------------------------
+
+// A small drawn preview inside a welcome card (r: its rect). kind 0 Stadium, 1 Exchange, 2 fullscreen, 3 window, 4 Classic.
+void drawWelcomePreview(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
+    const float s = scale();
+    auto R = [&](float x0, float y0, float x1, float y1, ImU32 c, float r = 0.0f) {
+        dl->AddRectFilled(ImVec2(a.x + x0 * s, a.y + y0 * s), ImVec2(x1 < 0 ? b.x + x1 * s : a.x + x1 * s, y1 < 0 ? b.y + y1 * s : a.y + y1 * s), c, r * s);
+    };
+    if (kind == 0) {
+        const Tokens st = previewTokens(kThemeStadium);
+        dl->AddRectFilled(a, b, U(hex(0x081013)));
+        ck::slantBox(dl, ImVec2(a.x + 12 * s, a.y + 12 * s), ImVec2(a.x + 82 * s, a.y + 28 * s), kStadiumSkew, 0.0f, U(st.accent));
+        R(12, 42, -12, 44, W(0.8f));
+        R(12, 54, -12, 68, W(0.08f));
+        R(12, 72, -12, 86, W(0.18f));
+        R(12, 90, -12, 104, W(0.08f));
+        dl->AddRectFilled(ImVec2(b.x - 38 * s, a.y + 93 * s), ImVec2(b.x - 16 * s, a.y + 101 * s), U(st.accent));
+    } else if (kind == 1) {
+        const Tokens ex = previewTokens(kThemeExchange);
+        dl->AddRectFilled(a, b, U(hex(0x303030)), 6.0f * s, ImDrawFlags_RoundCornersAll);
+        R(0, 0, -0.0001f, 22, U(hex(0x222222)));
+        dl->AddRectFilled(ImVec2(a.x, a.y + 22 * s), ImVec2(b.x, a.y + 24 * s), U(ex.accent));
+        R(12, 36, 72, 118, U(hex(0x3e3e3e)), 5);
+        R(80, 36, -12, 118, U(hex(0x3e3e3e)), 5);
+        R(90, 46, -22, 54, U(hex(0x494949)), 3);
+        dl->AddRectFilled(ImVec2(b.x - 44 * s, a.y + 66 * s), ImVec2(b.x - 24 * s, a.y + 76 * s), U(ex.accent), 5.0f * s);
+    } else if (kind == 4) {
+        // Classic: the blue-black card, orange accent, rounded
+        const Tokens cl = previewTokens(kThemeClassic);
+        dl->AddRectFilled(a, b, U(hex(0x0a0c11)), 10.0f * s);
+        R(12, 12, 30, 22, W(0.85f), 2);
+        dl->AddRectFilled(ImVec2(a.x + 34 * s, a.y + 12 * s), ImVec2(a.x + 80 * s, a.y + 22 * s), U(cl.accent), 2.0f * s);
+        R(12, 34, 72, -12, U(hex(0x10131a)), 8);
+        R(17, 41, 67, 55, U(cl.accent, 0.16f), 5);
+        dl->AddRectFilled(ImVec2(a.x + 17 * s, a.y + 44 * s), ImVec2(a.x + 19 * s, a.y + 52 * s), U(cl.accent), 1.0f * s);
+        R(80, 34, -12, -12, U(hex(0x1b1e24)), 8);
+        R(90, 46, -50, 52, W(0.16f), 3);
+        R(90, 60, -60, 66, W(0.10f), 3);
+        const ImVec2 pa(b.x - 44 * s, a.y + 44 * s), pb(b.x - 22 * s, a.y + 56 * s);
+        dl->AddRectFilled(pa, pb, U(cl.accent), 6.0f * s);
+        dl->AddCircleFilled(ImVec2(pb.x - 6.0f * s, pa.y + 6.0f * s), 4.0f * s, W(1.0f), 16);
+    } else if (kind == 2) {
+        dl->AddRectFilled(a, b, U(hex(0x3a5260)));
+        dl->AddRectFilled(a, b, U(Rgba{6.0f / 255.0f, 12.0f / 255.0f, 16.0f / 255.0f, 0.7f}));
+        R(10, 10, -10, 13, W(0.7f));
+        R(10, 22, 70, -10, W(0.12f));
+        R(78, 22, -10, -10, W(0.08f));
+    } else {
+        dl->AddRectFilled(a, b, U(hex(0x3a5260)));
+        const ImVec2 wa(a.x + 34 * s, a.y + 18 * s), wb(b.x - 34 * s, b.y - 18 * s);
+        dl->AddRectFilled(wa, wb, U(Rgba{8.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.85f}), tokens().radiusSm * s);
+        dl->AddRect(wa, wb, W(0.2f), tokens().radiusSm * s);
+        dl->AddRectFilled(ImVec2(a.x + 42 * s, a.y + 26 * s), ImVec2(a.x + 82 * s, b.y - 26 * s), W(0.12f));
+        dl->AddRectFilled(ImVec2(a.x + 88 * s, a.y + 26 * s), ImVec2(b.x - 42 * s, b.y - 26 * s), W(0.08f));
+    }
+}
+
+// One card of the first-start screen. Returns true when clicked.
+bool welcomeCard(const char* id, ImVec2 p, float w, bool selected, int kind, const char* title, const char* desc, float* hOut) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float pad = 12.0f * s, pvH = 130.0f * s;
+    const float titleSize = std::floor(24.0f * s);
+    const std::vector<std::string> lines = wrapLines(f.small, desc, w - pad * 2.0f, 2);
+    const float lh = F(f.small)->FontSize + 3.0f * s;
+    const float h = pad + pvH + 10.0f * s + titleSize * 1.1f + 6.0f * s + static_cast<float>(lines.size()) * lh + pad;
+    ImGui::SetCursorScreenPos(p);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool hov = ImGui::IsItemHovered();
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const float r = t.radius * s;
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), selected ? W(0.10f) : hov ? W(0.07f) : U(Rgba{8.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.6f}), r);
+    if (selected) dl->AddRect(ImVec2(p.x + 1.0f * s, p.y + 1.0f * s), ImVec2(p.x + w - 1.0f * s, p.y + h - 1.0f * s), U(t.accent), r, 0, 2.0f * s);
+    const ImVec2 a(p.x + pad, p.y + pad), b(p.x + w - pad, p.y + pad + pvH);
+    dl->PushClipRect(a, b, true);
+    drawWelcomePreview(dl, a, b, kind);
+    dl->PopClipRect();
+    float y = b.y + 10.0f * s;
+    displayText(dl, ImVec2(a.x, y), titleSize, U(t.text), title, w - pad * 2.0f);
+    y += titleSize * 1.1f + 6.0f * s;
+    for (const std::string& l : lines) {
+        drawText(dl, f.small, ImVec2(a.x, y), U(t.text2), l);
+        y += lh;
+    }
+    if (hOut) *hOut = h;
+    return clicked;
+}
+
+// The first-start screen: theme and menu as cards (both switch at once), then Start.
+void drawWelcome(const Model& model, const Actions& actions, bool* open, float eased) {
+    (void)open;
+    const float s = scale();
+    const Fonts& f = fonts();
+    const Tokens& t = tokens();
+    const ImVec2 d = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(d);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::Begin("##horizon_welcome", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleVar(3);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float padX = std::min(80.0f * s, d.x * 0.06f), padY = std::min(56.0f * s, d.y * 0.06f);
+    const float shift = (1.0f - eased) * 12.0f * s;
+    float y = padY + shift;
+    y += drawSlab(dl, ImVec2(padX, y), std::floor(36.0f * s)) + 12.0f * s;
+    const float titleSize = std::floor(46.0f * s);
+    displayText(dl, ImVec2(padX, y), titleSize, U(t.text), "Welcome");
+    y += titleSize * 1.05f + 4.0f * s;
+    drawText(dl, f.body, ImVec2(padX, y), U(t.text2), "Two choices, then you are in. Both can be changed later in General \xC2\xB7 Display.");
+    y += F(f.body)->FontSize + 30.0f * s;
+
+    const float cardW = 250.0f * s, cardGap = 14.0f * s, secGap = 64.0f * s;
+    const float secW = cardW * 2.0f + cardGap;           // the menu's two cards
+    const float themeW = cardW * 3.0f + cardGap * 2.0f;  // the three themes
+    const bool sideBySide = d.x - padX * 2.0f >= themeW + secW + secGap;
+    const ck::Look L = look();
+    const float headSize = F(f.label)->FontSize * 0.95f;
+    float x = padX;
+    float secBottom = y;
+    // theme
+    {
+        const float hh = ck::drawSectionHeader(L, dl, ImVec2(x, y), themeW, "Theme", headSize);
+        float h0 = 0.0f, h1 = 0.0f, h2 = 0.0f;
+        const float cy = y + hh + 14.0f * s;
+        const int cur = themeFromSetting(model.theme);
+        if (welcomeCard("##wstadium", ImVec2(x, cy), cardW, cur == kThemeStadium, 0, "Stadium", "Square, slanted, like Trackmania today.", &h0) &&
+            actions.setTheme)
+            actions.setTheme(kThemeStadium);
+        if (welcomeCard("##wexchange", ImVec2(x + cardW + cardGap, cy), cardW, cur == kThemeExchange, 1, "Exchange",
+                        "Rounded, calm, colour of your game.", &h1) &&
+            actions.setTheme)
+            actions.setTheme(kThemeExchange);
+        if (welcomeCard("##wclassic", ImVec2(x + (cardW + cardGap) * 2.0f, cy), cardW, cur == kThemeClassic, 4, "Classic",
+                        "The first look: dark, orange, rounded.", &h2) &&
+            actions.setTheme)
+            actions.setTheme(kThemeClassic);
+        secBottom = cy + std::max(h0, std::max(h1, h2));
+    }
+    if (sideBySide) {
+        x += themeW + secGap;
+    } else {
+        y = secBottom + 26.0f * s;
+    }
+    // menu
+    {
+        const float hh = ck::drawSectionHeader(L, dl, ImVec2(x, y), secW, "Menu", headSize);
+        float h0 = 0.0f, h1 = 0.0f;
+        const float cy = y + hh + 14.0f * s;
+        if (welcomeCard("##wfull", ImVec2(x, cy), cardW, model.menuFullscreen, 2, "Fullscreen", "Covers the game, like its own menus.", &h0) &&
+            actions.setMenuMode)
+            actions.setMenuMode(kMenuFullscreen);
+        if (welcomeCard("##wwindow", ImVec2(x + cardW + cardGap, cy), cardW, !model.menuFullscreen, 3, "Window",
+                        "A panel in the middle, the race stays visible.", &h1) &&
+            actions.setMenuMode)
+            actions.setMenuMode(kMenuWindow);
+        secBottom = std::max(secBottom, cy + std::max(h0, h1));
+    }
+    // Start
+    const float startSize = std::floor(26.0f * s);
+    ImFont* df = F(f.display);
+    const char* startText = tokens().upperLabels ? "START" : "Start";
+    const float stw = df->CalcTextSizeA(startSize, FLT_MAX, 0.0f, startText).x;
+    const float bh = std::floor(startSize * 1.15f + 20.0f * s);
+    const float bw = stw + 88.0f * s + bh * t.skew;
+    const float by = std::max(secBottom + 30.0f * s, d.y - padY - bh) + shift;
+    const ImVec2 bp(d.x - padX - bw, by);
+    ImGui::SetCursorScreenPos(bp);
+    const bool start = ImGui::InvisibleButton("##start", ImVec2(bw, bh));
+    const bool hov = ImGui::IsItemHovered();
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ck::slantBox(dl, bp, ImVec2(bp.x + bw, bp.y + bh), t.skew, t.radiusSm * s, U(hov ? mixRgba(t.accentDeep, t.accent2, 0.3f) : t.accentDeep));
+    dl->AddText(df, startSize, ImVec2(std::floor(bp.x + (bw - stw) * 0.5f), std::floor(bp.y + (bh - startSize) * 0.5f)), U(t.accentInk), startText);
+    const std::string hint = (model.menuKey.empty() ? std::string("Insert") : model.menuKey) + " opens the menu any time.";
+    drawText(dl, f.small, ImVec2(padX, bp.y + (bh - F(f.small)->FontSize) * 0.5f), U(t.muted), hint);
+    ImGui::End();
+    if (start && actions.finishWelcome) actions.finishWelcome();
+}
+
 } // namespace
 
 void showPluginPage(const std::string& id) {
@@ -1327,86 +2123,101 @@ void drawMenu(const Model& model, const Actions& actions, bool* open) {
     const float eased = 1.0f - (1.0f - appear) * (1.0f - appear);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, eased);
 
-    // dim layer: only the game behind. It goes into the background draw list, which is under every window
-    // (a window for it ended up above the panel and darkened the menu itself). The style alpha does not
-    // reach a draw list, so the fade-in is applied by hand.
-    // A lower menu opacity (General) also lightens the sidebar and the dim layer, else the game would still be hidden.
+    // The glass: the blurred game and the tint, in the background draw list (under every window; a window for it ended
+    // up above the panel and darkened the menu itself). The style alpha does not reach a draw list: faded by hand.
+    // A lower menu opacity (General) lightens the tint and the menu's own ground, else the game would stay hidden.
     const int menuOpacity = std::max(50, std::min(100, model.menuOpacity));
     g.menuAlpha = std::min(1.0f, static_cast<float>(menuOpacity) / 94.0f);
     const ImVec2 disp = io.DisplaySize;
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, U(Rgba{0.0f, 0.0f, 0.0f, 1.0f}, 0.55f * g.menuAlpha * eased));
-
-    // panel
-    // the player's menu size: a share of the screen (General -> Display)
-    const float share = menuShare(model.menuSizePct, disp.x, disp.y);
-    const float pw = std::floor(disp.x * share);
-    const float ph = std::floor(disp.y * share);
-    g_metrics.menuW = pw;
-    g_metrics.menuH = ph;
-    const ImVec2 pos(std::floor((disp.x - pw) * 0.5f), std::floor((disp.y - ph) * 0.5f + (1.0f - eased) * 12.0f * s));
-    ImGui::SetNextWindowPos(pos);
-    ImGui::SetNextWindowSize(ImVec2(pw, ph));
-    ImVec4 panelBg = toVec(t.bg);
-    panelBg.w = static_cast<float>(menuOpacity) / 100.0f; // default 94 %: very slightly translucent; text and controls stay opaque
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, panelBg);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.08f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, t.radiusLg * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * s, 22.0f * s));
-    const ImGuiWindowFlags panelFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
-                                        ImGuiWindowFlags_NoScrollWithMouse |
-                                        ImGuiWindowFlags_NoBringToFrontOnFocus; // popped-out panel windows stay above it
-    ImGui::Begin("##horizon_panel", nullptr, panelFlags);
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
-
-    // where the header row ends once the fade-in is done (computed: while the alpha is 0 ImGui skips items)
-    g_metrics.headerBottom = ImGui::GetCursorScreenPos().y - (1.0f - eased) * 12.0f * s + F(fonts().title)->FontSize +
-                             F(fonts().small)->FontSize + 6.0f * s;
-    g_metrics.headerFrame = frame;
-    drawHeader(model, open);
-    ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
-
-    const float footerH = 36.0f * s;
-    const float contentH = ImGui::GetContentRegionAvail().y - footerH;
-    const float contentW = ImGui::GetContentRegionAvail().x;
-    const float gap = 24.0f * s;
-    const float sideW = 260.0f * s;
-    // Narrow (small window): list or page, one at a time; a click on a row opens its page, Back returns.
-    const bool narrow = contentW < sideW + gap + kMinPageWidth * s;
-    if (narrow != g.narrow) g.narrowPage = false; // start on the list after a layout change
-    g.narrow = narrow;
-    if (!narrow) {
-        drawSidebar(model, actions, sideW, contentH);
-        ImGui::SameLine(0.0f, gap);
-        drawPage(model, actions, contentH);
-    } else if (!g.narrowPage) {
-        g.rowClicked = false;
-        drawSidebar(model, actions, contentW, contentH);
-        if (g.rowClicked) g.narrowPage = true;
-    } else {
-        const float backH = 30.0f * s;
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 4.0f * s));
-        if (ImGui::Button(HZ_ICON_CHEVRON_LEFT_U8 " Back", ImVec2(0.0f, backH)) ) g.narrowPage = false;
-        ImGui::PopStyleVar();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
-        drawPage(model, actions, std::max(1.0f, contentH - backH - ImGui::GetStyle().ItemSpacing.y - 4.0f * s));
+    const bool full = model.menuFullscreen || model.welcome;
+    const float yOffset = (1.0f - eased) * 12.0f * s;
+    // the panel: the whole screen, or the player's share of it (General -> Display) as a centred window
+    float pw = disp.x, ph = disp.y;
+    ImVec2 pos(0.0f, yOffset);
+    if (!full) {
+        const float share = menuShare(model.menuSizePct, disp.x, disp.y);
+        pw = std::floor(disp.x * share);
+        ph = std::floor(disp.y * share);
+        pos = ImVec2(std::floor((disp.x - pw) * 0.5f), std::floor((disp.y - ph) * 0.5f + yOffset));
     }
-    drawFooter(model, footerH);
+    drawGlass(model, eased, full, pos, ImVec2(pos.x + pw, pos.y + ph), t.radiusLg * s);
 
-    const ImVec2 wpos = ImGui::GetWindowPos();
-    const ImVec2 wsize = ImGui::GetWindowSize();
-    ImGui::End();
+    ImVec2 wpos(0.0f, 0.0f), wsize(0.0f, 0.0f);
+    if (model.welcome) {
+        drawWelcome(model, actions, open, eased);
+        wsize = disp;
+    } else {
+        g_metrics.menuW = pw;
+        g_metrics.menuH = ph;
+        ImGui::SetNextWindowPos(pos);
+        ImGui::SetNextWindowSize(ImVec2(pw, ph));
+        ImVec4 panelBg = toVec(t.bg);
+        panelBg.w = static_cast<float>(menuOpacity) / 100.0f; // default 94 %: very slightly translucent; text and controls stay opaque
+        if (stadium()) panelBg.w = 0.0f;                     // Stadium: the glass is the ground (fullscreen and window)
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, panelBg);
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, stadium() ? 0.18f : 0.08f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, full ? 0.0f : t.radiusLg * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, full ? 0.0f : 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, full ? ImVec2(40.0f * s, (stadium() ? 26.0f : 22.0f) * s) : ImVec2(28.0f * s, 22.0f * s));
+        const ImGuiWindowFlags panelFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
+                                            ImGuiWindowFlags_NoScrollWithMouse |
+                                            ImGuiWindowFlags_NoBringToFrontOnFocus; // popped-out panel windows stay above it
+        ImGui::Begin("##horizon_panel", nullptr, panelFlags);
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+
+        if (stadium()) {
+            drawStadiumMenu(model, actions, open, yOffset);
+        } else {
+            // where the header row ends once the fade-in is done (computed: while the alpha is 0 ImGui skips items)
+            g_metrics.headerBottom = ImGui::GetCursorScreenPos().y - yOffset + F(fonts().title)->FontSize + F(fonts().small)->FontSize + 6.0f * s;
+            g_metrics.headerFrame = frame;
+            drawHeader(model, open);
+            ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
+
+            const float footerH = 36.0f * s;
+            const float contentH = ImGui::GetContentRegionAvail().y - footerH;
+            const float contentW = ImGui::GetContentRegionAvail().x;
+            const float gap = 24.0f * s;
+            const float sideW = 260.0f * s;
+            // Narrow (small window): list or page, one at a time; a click on a row opens its page, Back returns.
+            const bool narrow = contentW < sideW + gap + kMinPageWidth * s;
+            if (narrow != g.narrow) g.narrowPage = false; // start on the list after a layout change
+            g.narrow = narrow;
+            if (!narrow) {
+                drawSidebar(model, actions, sideW, contentH);
+                ImGui::SameLine(0.0f, gap);
+                drawPage(model, actions, contentH);
+            } else if (!g.narrowPage) {
+                g.rowClicked = false;
+                drawSidebar(model, actions, contentW, contentH);
+                if (g.rowClicked) g.narrowPage = true;
+            } else {
+                const float backH = 30.0f * s;
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 4.0f * s));
+                if (button(HZ_ICON_CHEVRON_LEFT_U8 " Back", ImVec2(0.0f, backH))) g.narrowPage = false;
+                ImGui::PopStyleVar();
+                ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+                drawPage(model, actions, std::max(1.0f, contentH - backH - ImGui::GetStyle().ItemSpacing.y - 4.0f * s));
+            }
+            drawFooter(model, footerH);
+        }
+        wpos = ImGui::GetWindowPos();
+        wsize = ImGui::GetWindowSize();
+        ImGui::End();
+    }
     ImGui::PopStyleVar(); // alpha
 
-    // close: Esc (not while a key is being captured) or a click on the dim layer
+    // Esc (not while a key is being captured): back from a page of the narrow layout, else close
     const bool captureBusy = captureAtStart || g.captureHandle > 0 || g.captureEnded;
-    if (!captureBusy && !popupOpen && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) *open = false;
-    // Only a click on the dim layer itself closes: a widget, a popped-out panel, a free plugin window or a
-    // plugin's overlay window above it keeps the menu open (they are windows; the dim layer is not).
-    if (!popupOpen && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+    if (!captureBusy && !popupOpen && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (!model.welcome && g.narrow && g.narrowPage) g.narrowPage = false;
+        else *open = false;
+    }
+    // In the window layout a click on the glass beside it closes. A widget, a popped-out panel, a free plugin window or a
+    // plugin's overlay window above it keeps the menu open (they are windows; the glass is not).
+    if (!full && !popupOpen && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !ImGui::IsMouseHoveringRect(wpos, ImVec2(wpos.x + wsize.x, wpos.y + wsize.y), false) && !pointerOverAnyWindow()) {
         *open = false;
     }
@@ -1507,16 +2318,17 @@ void drawWindowBody(const PluginView& p, const Actions& actions) {
         const PageRoom r(a.x, a.y);
         actions.drawPluginPage(p.id);
     };
+    const ck::Look L = look();
     if (p.panels.empty()) {
         if (actions.drawPluginPage) page();
-    } else if (ImGui::BeginTabBar("##panels")) {
-        if (p.hasMenu && ImGui::BeginTabItem("Settings")) {
+    } else if (ck::beginTabs(L, "##panels")) {
+        if (p.hasMenu && ck::tabItem(L, "Settings###settings")) {
             if (actions.drawPluginPage) page();
             ImGui::EndTabItem();
         }
         for (const PanelView& pv : p.panels) {
             const std::string label = pv.label + "###wtab_" + pv.key;
-            if (ImGui::BeginTabItem(label.c_str())) {
+            if (ck::tabItem(L, label.c_str())) {
                 ImGui::Spacing();
                 if (actions.drawPanelTab) {
                     const ImVec2 a = ImGui::GetContentRegionAvail();
@@ -1526,7 +2338,7 @@ void drawWindowBody(const PluginView& p, const Actions& actions) {
                 ImGui::EndTabItem();
             }
         }
-        ImGui::EndTabBar();
+        ck::endTabs();
     }
 }
 } // namespace

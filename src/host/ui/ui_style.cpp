@@ -1,4 +1,4 @@
-// Tokens, fonts and the ImGui style of the Horizon menu.
+// Tokens, fonts and the ImGui style of the Horizon menu, per theme (ui_theme.h).
 #include "ui.h"
 
 #include "ui_icons.h"
@@ -7,6 +7,8 @@
 
 #include <windows.h>
 
+#include <initializer_list>
+#include <map>
 #include <new>
 #include <string>
 #include <utility>
@@ -49,8 +51,15 @@ namespace {
 
 Fonts g_fonts;
 float g_scale = 1.0f;
+int g_theme = kThemeStadium;
+unsigned g_game = 0;
+int g_background = kBackgroundMedium; // General -> Display -> Background: the alpha of menuTint
+Tokens g_tokens = themeTokens(kThemeStadium, 0);
+HorizonStyle g_hstyle = {};
 std::string g_iconFile;  // fallback for the standalone UI preview (no host.dll, so no resource)
 std::string g_iconBytes; // owns the file's bytes: the atlas does not copy them
+std::string g_fontFolder; // the previews: assets\fonts\ (no host.dll resources)
+std::map<std::string, std::string> g_fontBytes; // owns bundled font files read from g_fontFolder
 
 // Latin text plus the general punctuation block (dashes, quotes, ellipsis).
 const ImWchar kRanges[] = {0x0020, 0x00FF, 0x2013, 0x203A, 0};
@@ -65,45 +74,75 @@ bool fileExists(const std::string& path) {
     return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+bool readWholeFile(const std::string& path, std::string& out) {
+    out.clear();
+    HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const DWORD n = GetFileSize(h, nullptr);
+    if (n != INVALID_FILE_SIZE && n > 0 && n < (8u << 20)) {
+        out.resize(n);
+        DWORD got = 0;
+        if (!ReadFile(h, &out[0], n, &got, nullptr) || got != n) out.clear();
+    }
+    CloseHandle(h);
+    return !out.empty();
+}
+
+// An RCDATA resource of host.dll (the module this code is in); false when there is none (the previews).
+bool resourceData(int id, const void** data, int* size) {
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&resourceData), &self);
+    HRSRC r = self ? FindResourceW(self, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)) : nullptr; // RT_RCDATA
+    HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+    const void* p = g ? LockResource(g) : nullptr;
+    if (!p || SizeofResource(self, r) == 0) return false;
+    *data = p;
+    *size = static_cast<int>(SizeofResource(self, r));
+    return true;
+}
+
 void mergeIcons(float px);
 
-// Adds a TTF at the given pixel size; nullptr when the file is missing.
-ImFont* addFile(const char* file, float px) {
-    const std::string path = fontsDir() + file;
-    if (!fileExists(path)) return nullptr;
+ImFontConfig textConfig() {
     ImFontConfig cfg;
     cfg.OversampleH = 2;
     cfg.OversampleV = 2;
+    return cfg;
+}
+
+// A Windows font at the given pixel size; nullptr when the file is missing.
+ImFont* addSystem(const char* file, float px) {
+    const std::string path = fontsDir() + file;
+    if (!fileExists(path)) return nullptr;
+    ImFontConfig cfg = textConfig();
     ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kRanges);
+    if (f) mergeIcons(px);
+    return f;
+}
+
+// A font bundled into host.dll (RCDATA id), or the same file from the font folder (previews); nullptr when neither.
+ImFont* addBundled(int id, const char* file, float px) {
+    const void* data = nullptr;
+    int size = 0;
+    if (!resourceData(id, &data, &size)) {
+        if (g_fontFolder.empty()) return nullptr;
+        std::string& bytes = g_fontBytes[file];
+        if (bytes.empty() && !readWholeFile(g_fontFolder + file, bytes)) return nullptr;
+        data = bytes.data();
+        size = static_cast<int>(bytes.size());
+    }
+    ImFontConfig cfg = textConfig();
+    cfg.FontDataOwnedByAtlas = false; // the resource (or g_fontBytes) outlives the atlas
+    ImFont* f = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kRanges);
     if (f) mergeIcons(px);
     return f;
 }
 
 // The Lucide subset (RCDATA 120 in host.dll, else the file set by setIconFontFile); empty when neither exists.
 bool iconFontData(const void** data, int* size) {
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&iconFontData), &self);
-    HRSRC r = self ? FindResourceW(self, MAKEINTRESOURCEW(120), MAKEINTRESOURCEW(10)) : nullptr; // RT_RCDATA
-    HGLOBAL g = r ? LoadResource(self, r) : nullptr;
-    const void* p = g ? LockResource(g) : nullptr;
-    if (p && SizeofResource(self, r) > 0) {
-        *data = p;
-        *size = static_cast<int>(SizeofResource(self, r));
-        return true;
-    }
-    if (g_iconBytes.empty() && !g_iconFile.empty()) {
-        HANDLE h = CreateFileA(g_iconFile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            const DWORD n = GetFileSize(h, nullptr);
-            if (n != INVALID_FILE_SIZE && n > 0 && n < (4u << 20)) {
-                g_iconBytes.resize(n);
-                DWORD got = 0;
-                if (!ReadFile(h, &g_iconBytes[0], n, &got, nullptr) || got != n) g_iconBytes.clear();
-            }
-            CloseHandle(h);
-        }
-    }
+    if (resourceData(120, data, size)) return true;
+    if (g_iconBytes.empty() && !g_iconFile.empty()) readWholeFile(g_iconFile, g_iconBytes);
     if (g_iconBytes.empty()) return false;
     *data = g_iconBytes.data();
     *size = static_cast<int>(g_iconBytes.size());
@@ -127,15 +166,61 @@ void mergeIcons(float px) {
                                                reinterpret_cast<const ImWchar*>(kIconRanges));
 }
 
+// The theme fonts bundled into host.dll (host.rc, assets\fonts, SIL OFL 1.1).
+const int kResBarlowCondensedXbi = 121; // BarlowCondensed-ExtraBoldItalic.ttf
+const int kResBarlowCondensedBold = 122; // BarlowCondensed-Bold.ttf
+const int kResBarlowRegular = 123;       // Barlow-Regular.ttf
+const int kResBarlowMedium = 124;        // Barlow-Medium.ttf
+const int kResBarlowSemiBold = 125;      // Barlow-SemiBold.ttf
+
+// One font slot: the first source that exists. Every slot adds exactly one font (the last resort is ImGui's own), so
+// both themes have the same number of fonts in the same order and reloadFonts keeps the ImFont objects.
+ImFont* addFirst(std::initializer_list<ImFont* (*)(float)> tries, float px) {
+    for (auto t : tries)
+        if (ImFont* f = t(px)) return f;
+    ImFontConfig cfg;
+    cfg.SizePixels = px;
+    ImFont* f = ImGui::GetIO().Fonts->AddFontDefault(&cfg);
+    mergeIcons(px);
+    return f;
+}
+
 ImVec4 col(const Rgba& c, float alpha = -1.0f) {
     return ImVec4(c.r, c.g, c.b, alpha >= 0.0f ? alpha : c.a);
 }
+HorizonColor hc(const Rgba& c) { return HorizonColor{c.r, c.g, c.b, c.a}; }
 
 } // namespace
 
 const Tokens& tokens() {
-    static const Tokens t;
-    return t;
+    return g_tokens;
+}
+
+int theme() {
+    return g_theme;
+}
+
+bool setTheme(int t, unsigned game) {
+    t = themeFromSetting(t);
+    if (t == g_theme && game == g_game) return false;
+    const Tokens before = g_tokens;
+    g_theme = t;
+    g_game = game;
+    g_tokens = themeTokens(t, game);
+    g_tokens.menuTint.a = backgroundAlpha(g_background);
+    // the game only matters to Exchange: a new game under Stadium changes nothing
+    return before.theme != g_tokens.theme || before.accent.r != g_tokens.accent.r || before.accent.g != g_tokens.accent.g ||
+           before.accent.b != g_tokens.accent.b;
+}
+
+Tokens previewTokens(int t) { return themeTokens(t, g_game); }
+
+int background() { return g_background; }
+
+void setBackground(int level) {
+    g_background = backgroundFromSetting(level);
+    g_tokens.menuTint.a = backgroundAlpha(g_background);
+    if (g_hstyle.size != 0) g_hstyle.menu_tint.a = g_tokens.menuTint.a; // HorizonStyle.menu_tint follows at once
 }
 
 const Fonts& fonts() {
@@ -150,29 +235,69 @@ void setIconFontFile(const std::string& path) {
     g_iconFile = path;
 }
 
-void loadFonts(float scale) {
+void setFontFolder(const std::string& path) {
+    g_fontFolder = path;
+    if (!g_fontFolder.empty() && g_fontFolder.back() != '\\' && g_fontFolder.back() != '/') g_fontFolder += '\\';
+}
+
+namespace {
+
+void addFonts(float scale) {
     g_scale = scale < 0.5f ? 0.5f : scale;
-    ImGuiIO& io = ImGui::GetIO();
     const float s = g_scale;
-
-    ImFont* body = addFile("segoeui.ttf", 16.0f * s);
-    if (!body) {
-        ImFontConfig cfg;
-        cfg.SizePixels = 16.0f * s;
-        body = io.Fonts->AddFontDefault(&cfg);
-        mergeIcons(cfg.SizePixels);
+    // the slots, always in this order: body, bodyBold, title, small, mono, label, display
+    if (g_theme == kThemeClassic) {
+        // the fonts of 0.3: Segoe UI, the titles in Bahnschrift (the closest Windows font to Barlow Condensed)
+        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s);
+        g_fonts.bodyBold = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
+                                    16.0f * s);
+        g_fonts.title = addFirst({[](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                 28.0f * s);
+        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s);
+        g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
+        g_fonts.label = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s); // buttons and tabs: the body font
+        g_fonts.display = addFirst({[](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                   30.0f * s);
+    } else if (g_theme == kThemeExchange) {
+        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s);
+        g_fonts.bodyBold = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
+                                    16.0f * s);
+        g_fonts.title = addFirst({[](float px) { return addSystem("segoeuib.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                 26.0f * s);
+        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s);
+        g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
+        g_fonts.label = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
+                                 15.0f * s);
+        g_fonts.display = addFirst({[](float px) { return addSystem("segoeuib.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                   30.0f * s);
+    } else {
+        g_fonts.body = addFirst({[](float px) { return addBundled(kResBarlowRegular, "Barlow-Regular.ttf", px); },
+                                 [](float px) { return addSystem("segoeui.ttf", px); }},
+                                16.0f * s);
+        g_fonts.bodyBold = addFirst({[](float px) { return addBundled(kResBarlowSemiBold, "Barlow-SemiBold.ttf", px); },
+                                     [](float px) { return addSystem("seguisb.ttf", px); }},
+                                    16.0f * s);
+        g_fonts.title = addFirst({[](float px) { return addBundled(kResBarlowCondensedXbi, "BarlowCondensed-ExtraBoldItalic.ttf", px); },
+                                  [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                 30.0f * s);
+        g_fonts.small = addFirst({[](float px) { return addBundled(kResBarlowMedium, "Barlow-Medium.ttf", px); },
+                                  [](float px) { return addSystem("segoeui.ttf", px); }},
+                                 13.5f * s);
+        g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
+        g_fonts.label = addFirst({[](float px) { return addBundled(kResBarlowCondensedBold, "BarlowCondensed-Bold.ttf", px); },
+                                  [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                 17.0f * s);
+        g_fonts.display = addFirst({[](float px) { return addBundled(kResBarlowCondensedXbi, "BarlowCondensed-ExtraBoldItalic.ttf", px); },
+                                    [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
+                                   44.0f * s);
     }
-    ImFont* bold = addFile("seguisb.ttf", 16.0f * s);
-    ImFont* title = addFile("bahnschrift.ttf", 28.0f * s);
-    ImFont* small = addFile("segoeui.ttf", 13.0f * s);
-    ImFont* mono = addFile("consola.ttf", 14.0f * s);
+    ImGui::GetIO().FontDefault = g_fonts.body;
+}
 
-    g_fonts.body = body;
-    g_fonts.bodyBold = bold ? bold : body;
-    g_fonts.title = title ? title : (bold ? bold : body);
-    g_fonts.small = small ? small : body;
-    g_fonts.mono = mono ? mono : body;
-    io.FontDefault = body;
+} // namespace
+
+void loadFonts(float scale) {
+    addFonts(scale);
 }
 
 void reloadFonts(float scale) {
@@ -183,17 +308,18 @@ void reloadFonts(float scale) {
     atlas->ClearInputData();
     atlas->ClearTexData();
     atlas->Fonts.clear(); // the objects stay alive in keep
-    loadFonts(scale);     // new fonts, g_fonts points at them
+    addFonts(scale);      // new fonts (this theme's), g_fonts points at them
     for (int i = 0; i < atlas->Fonts.Size; ++i) {
         ImFont* fresh = atlas->Fonts[i];
-        if (i >= keep.Size) break; // more fonts than before (a font file appeared): the extra ones are new objects
+        if (i >= keep.Size) break; // more fonts than before: the extra ones are new objects
         ImFont* old = keep[i];
         old->~ImFont();
         new (old) ImFont(); // an empty font, filled by Build below
         for (ImFontConfig& c : atlas->ConfigData)
             if (c.DstFont == fresh) c.DstFont = old;
         atlas->Fonts[i] = old;
-        ImFont** slots[] = {&g_fonts.body, &g_fonts.bodyBold, &g_fonts.title, &g_fonts.small, &g_fonts.mono, &io.FontDefault};
+        ImFont** slots[] = {&g_fonts.body, &g_fonts.bodyBold, &g_fonts.title, &g_fonts.small, &g_fonts.mono, &g_fonts.label, &g_fonts.display,
+                            &io.FontDefault};
         for (ImFont** s : slots)
             if (*s == fresh) *s = old;
         IM_DELETE(fresh);
@@ -206,6 +332,8 @@ void applyStyle(float s) {
     g_scale = s < 0.5f ? 0.5f : s;
     s = g_scale;
     const Tokens& t = tokens();
+    const bool exchange = t.theme == kThemeExchange;
+    const bool classic = t.theme == kThemeClassic; // the ImGui style of 0.3, as it was
     ImGuiStyle& st = ImGui::GetStyle();
     st = ImGuiStyle();
 
@@ -218,19 +346,20 @@ void applyStyle(float s) {
     st.TouchExtraPadding = ImVec2(0.0f, 0.0f);
     st.IndentSpacing = 24.0f * s;
     st.ScrollbarSize = 12.0f * s;
-    st.GrabMinSize = 14.0f * s;
+    st.GrabMinSize = (classic ? 14.0f : exchange ? 10.0f : 6.0f) * s; // a slim grab: the value text in the middle stays readable
 
     st.WindowBorderSize = 1.0f;
     st.ChildBorderSize = 0.0f;
     st.PopupBorderSize = 1.0f;
-    st.FrameBorderSize = 0.0f;
+    st.FrameBorderSize = exchange ? 1.0f : 0.0f; // Exchange: fields and buttons with a #585858 edge
     st.TabBorderSize = 0.0f;
+    st.TabBarBorderSize = 0.0f; // the themed tab bars draw their own line or strip (ckui beginTabs)
 
     st.WindowRounding = t.radiusLg * s;
     st.ChildRounding = t.radius * s;
     st.FrameRounding = t.radiusSm * s;
     st.PopupRounding = t.radiusSm * s;
-    st.ScrollbarRounding = 12.0f * s;
+    st.ScrollbarRounding = exchange || classic ? 12.0f * s : 0.0f;
     st.GrabRounding = t.radiusSm * s;
     st.TabRounding = t.radiusSm * s;
 
@@ -244,41 +373,38 @@ void applyStyle(float s) {
     c[ImGuiCol_WindowBg] = col(t.bg);
     c[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_PopupBg] = col(t.bg2, 0.98f);
-    c[ImGuiCol_Border] = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+    c[ImGuiCol_Border] = exchange ? col(t.fieldBorder) : col(t.line);
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(1.0f, 1.0f, 1.0f, 0.07f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(1.0f, 1.0f, 1.0f, 0.11f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(1.0f, 1.0f, 1.0f, 0.15f);
-    c[ImGuiCol_TitleBg] = col(t.bg2);
-    c[ImGuiCol_TitleBgActive] = col(t.bg2);
-    c[ImGuiCol_TitleBgCollapsed] = col(t.bg2, 0.8f);
+    c[ImGuiCol_FrameBg] = col(t.field);
+    c[ImGuiCol_FrameBgHovered] = exchange ? col(t.surface2) : ImVec4(1.0f, 1.0f, 1.0f, 0.11f); // Classic: these two as well
+    c[ImGuiCol_FrameBgActive] = exchange ? col(t.surface3) : ImVec4(1.0f, 1.0f, 1.0f, 0.15f);
+    c[ImGuiCol_TitleBg] = col(exchange ? t.header : t.bg2);
+    c[ImGuiCol_TitleBgActive] = col(exchange ? t.header : t.bg2);
+    c[ImGuiCol_TitleBgCollapsed] = col(exchange ? t.header : t.bg2, 0.8f);
     c[ImGuiCol_MenuBarBg] = col(t.bg2);
     c[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_ScrollbarGrab] = ImVec4(1.0f, 1.0f, 1.0f, 0.14f);
     c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1.0f, 1.0f, 1.0f, 0.24f);
     c[ImGuiCol_ScrollbarGrabActive] = col(t.accent2, 0.85f);
-    c[ImGuiCol_CheckMark] = col(t.accent2);
+    c[ImGuiCol_CheckMark] = col(classic ? t.accent2 : t.accent);
     c[ImGuiCol_SliderGrab] = col(t.accent);
     c[ImGuiCol_SliderGrabActive] = col(t.accent2);
-    // Buttons one step lighter than the card surface, so they show on cards (accent buttons push their own colours)
-    const Rgba button{0.165f, 0.184f, 0.220f, 1.0f};        // #2a2f38
-    const Rgba buttonHover{0.216f, 0.235f, 0.278f, 1.0f};   // #373c47
-    const Rgba buttonActive{0.259f, 0.282f, 0.329f, 1.0f};  // #424854
-    c[ImGuiCol_Button] = col(button);
-    c[ImGuiCol_ButtonHovered] = col(buttonHover);
-    c[ImGuiCol_ButtonActive] = col(buttonActive);
-    c[ImGuiCol_Header] = col(t.accent, 0.16f);
-    c[ImGuiCol_HeaderHovered] = col(t.accent, 0.28f);
+    c[ImGuiCol_Button] = col(t.button);
+    c[ImGuiCol_ButtonHovered] = col(t.buttonHover);
+    c[ImGuiCol_ButtonActive] = col(t.buttonActive);
+    c[ImGuiCol_Header] = col(t.accentGround);
+    c[ImGuiCol_HeaderHovered] = exchange ? col(t.surface3) : classic ? col(t.accent, 0.28f) : col(t.rowHover);
     c[ImGuiCol_HeaderActive] = col(t.accent, 0.40f);
-    c[ImGuiCol_Separator] = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+    c[ImGuiCol_Separator] = col(t.line);
     c[ImGuiCol_SeparatorHovered] = col(t.accent2, 0.6f);
     c[ImGuiCol_SeparatorActive] = col(t.accent2);
     c[ImGuiCol_ResizeGrip] = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
     c[ImGuiCol_ResizeGripHovered] = col(t.accent2, 0.6f);
     c[ImGuiCol_ResizeGripActive] = col(t.accent2);
-    c[ImGuiCol_TabHovered] = col(t.accent, 0.4f);
-    c[ImGuiCol_Tab] = col(button);
-    c[ImGuiCol_TabSelected] = col(t.accent, 0.3f);
+    // plain ImGui tab bars (plugins that do not use ckui's): close to the themed ones
+    c[ImGuiCol_TabHovered] = exchange ? col(t.surface3) : classic ? col(t.accent, 0.4f) : col(t.button);
+    c[ImGuiCol_Tab] = exchange ? col(t.surface2) : classic ? col(t.button) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_TabSelected] = exchange ? col(t.surface3) : classic ? col(t.accent, 0.3f) : col(t.accentDeep, 0.85f);
     c[ImGuiCol_TabSelectedOverline] = col(t.accent);
     c[ImGuiCol_TabDimmed] = col(t.bg2);
     c[ImGuiCol_TabDimmedSelected] = col(t.surface);
@@ -287,8 +413,8 @@ void applyStyle(float s) {
     c[ImGuiCol_PlotLinesHovered] = col(t.accent3);
     c[ImGuiCol_PlotHistogram] = col(t.accent);
     c[ImGuiCol_PlotHistogramHovered] = col(t.accent3);
-    c[ImGuiCol_TableHeaderBg] = col(t.bg2);
-    c[ImGuiCol_TableBorderStrong] = ImVec4(1.0f, 1.0f, 1.0f, 0.08f);
+    c[ImGuiCol_TableHeaderBg] = col(classic ? t.bg2 : t.surface2);
+    c[ImGuiCol_TableBorderStrong] = col(t.line);
     c[ImGuiCol_TableBorderLight] = ImVec4(1.0f, 1.0f, 1.0f, 0.05f);
     c[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1.0f, 1.0f, 1.0f, 0.025f);
@@ -299,6 +425,69 @@ void applyStyle(float s) {
     c[ImGuiCol_NavWindowingHighlight] = ImVec4(1.0f, 1.0f, 1.0f, 0.5f);
     c[ImGuiCol_NavWindowingDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.5f);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.55f);
+    fillHorizonStyle(g_hstyle);
+}
+
+void fillHorizonStyle(HorizonStyle& o) {
+    const Tokens& t = tokens();
+    const float s = scale();
+    o = HorizonStyle{};
+    o.size = sizeof(HorizonStyle);
+    o.accent = hc(t.accent);
+    o.accent2 = hc(t.accent2);
+    o.accent3 = hc(t.accent3);
+    o.accent_ink = hc(t.accentInk);
+    o.ok = hc(t.ok);
+    o.warn = hc(t.warn);
+    o.bad = hc(t.bad);
+    o.bg = hc(t.bg);
+    o.bg2 = hc(t.bg2);
+    o.surface = hc(t.surface);
+    o.card = hc(t.card); // ABI 1.10
+    o.text = hc(t.text);
+    o.text2 = hc(t.text2);
+    o.muted = hc(t.muted);
+    o.radius_sm = t.radiusSm * s;
+    o.radius = t.radius * s;
+    o.radius_lg = t.radiusLg * s;
+    o.scale = s;
+    o.font_body = g_fonts.body;
+    o.font_title = g_fonts.title;
+    o.font_mono = g_fonts.mono;
+    o.theme = t.theme == kThemeExchange ? HORIZON_THEME_EXCHANGE : t.theme == kThemeClassic ? HORIZON_THEME_CLASSIC : HORIZON_THEME_STADIUM;
+    o.style_flags = t.upperLabels ? HORIZON_STYLE_UPPER_LABELS : 0u;
+    o.accent_deep = hc(t.accentDeep);
+    o.accent_ground = hc(t.accentGround);
+    o.surface2 = hc(t.surface2);
+    o.surface3 = hc(t.surface3);
+    o.field = hc(t.field);
+    o.field_border = hc(t.fieldBorder);
+    o.line = hc(t.line);
+    o.row = hc(t.row);
+    o.row_selected = hc(t.rowSelected);
+    o.button = hc(t.button);
+    o.button_hover = hc(t.buttonHover);
+    o.header_band = hc(t.headerBand);
+    o.widget_bg = hc(t.widgetBg);
+    o.widget_ghost = hc(t.widgetGhost);
+    o.widget_you = hc(t.widgetYou);
+    o.ahead = hc(t.ahead);
+    o.behind = hc(t.behind);
+    o.radius_pill = t.radiusPill * s;
+    o.radius_widget = t.radiusWidget * s;
+    o.skew = t.skew;
+    o.font_label = g_fonts.label;
+    o.font_bold = g_fonts.bodyBold;
+    o.font_small = g_fonts.small;
+    o.menu_tint = hc(t.menuTint);
+    o.font_display = g_fonts.display;
+    // menu_flags and menu_blur are the host's, set every frame (overlay.cpp)
+}
+
+const HorizonStyle* uiStyle() {
+    // the scale or fonts may have changed since applyStyle (a plugin preview loads fonts later)
+    if (g_hstyle.size == 0 || g_hstyle.font_body != g_fonts.body || g_hstyle.scale != g_scale) fillHorizonStyle(g_hstyle);
+    return &g_hstyle;
 }
 
 } // namespace ui

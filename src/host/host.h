@@ -11,8 +11,8 @@
 
 namespace horizon {
 
-constexpr const char* kHostVersion = "0.3.3";
-constexpr unsigned kHostVersionNum = (0u << 16) | (3u << 8) | 3u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
+constexpr const char* kHostVersion = "0.4.0";
+constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 0u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
 
 enum class LoaderKind : uint32_t { Legacy = 1, TMLoader = 2, Test = 3 };
 
@@ -43,6 +43,9 @@ struct GameIdentity {
     uintptr_t base = 0;
     std::wstring exePath, exeFolder;
     std::string why;              // why unsupported
+    uint32_t variant = 0;         // HORIZON_VARIANT_* (Forever: Nations or United)
+    std::wstring installFolder;   // Forever: the game's install folder (Packs\), trailing backslash; "" unknown
+    std::string variantWhy;       // how variant was found (log)
 };
 GameIdentity identifyGame(bool testMode);
 
@@ -70,7 +73,7 @@ struct HostState {
     std::vector<OtherMod> otherMods;
     HorizonGameInfo info = {};
     // backing storage of info's strings
-    std::string infoGameFolder, infoUserFolder, infoLanguage;
+    std::string infoGameFolder, infoUserFolder, infoLanguage, infoInstallFolder;
 };
 HostState& state();
 void setHostModule(HMODULE m);
@@ -89,6 +92,8 @@ public:
     virtual void* engine(uint32_t /*which*/) { return nullptr; }
     virtual HorizonResult playMapFile(const char* /*path*/, uint32_t /*flags*/) { return HORIZON_ERR_NOT_SUPPORTED; }
     virtual HorizonResult returnToMenu() { return HORIZON_ERR_NOT_SUPPORTED; }
+    // ABI 1.6 play_map_file with HORIZON_PLAY_ADD_GHOST: HORIZON_OK (drives now), HORIZON_OK_GHOST_AT_RESTART or an error
+    virtual HorizonResult addRaceGhost(const char* /*path*/) { return HORIZON_ERR_NOT_SUPPORTED; }
     // save_replay: the run's replay without dialogs. stem "" = the game's default name. pathOut: the file
     // written (UTF-8), why: a short reason when not OK. Game thread.
     virtual HorizonResult saveReplay(const std::wstring& /*stem*/, std::string* /*pathOut*/, std::string* why) {
@@ -148,6 +153,8 @@ void hostSetSettingInt(const std::string& key, int value);
 void hostConfigSave(bool force);
 // No settings\host.json existed at this start (a new install): first-start defaults apply.
 bool hostConfigNewInstall();
+// Some host.json key (this game's or the shared one) starts with prefix ("ui.": the player set display options).
+bool hostSettingsHavePrefix(const std::string& prefix);
 // The shared setup (docs/shared-setup.md): one setup for every game install of this Windows user.
 struct Plugin;
 // settings\<id>.json, or the shared folder's <id>.json while the shared setup is on (modules made for every game).
@@ -209,6 +216,8 @@ bool menuOpen();
 void setMenuOpen(bool open, const char* why);
 // ABI minor 3 open_page: menu on the plugin's page (and panel tab), or closed again when it already shows it.
 HorizonResult menuOpenPluginPage(const std::string& pluginId, const std::string& panelKey);
+// select_panel (ABI 1.9): the panel ("" Settings) the plugin's page shows, menu left as it is.
+HorizonResult menuSelectPanel(const std::string& pluginId, const std::string& panelKey);
 void* imguiContext();
 void imguiAllocators(void** allocFn, void** freeFn, void** user);
 const HorizonStyle* hostStyle();

@@ -9,8 +9,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
-#include <thread>
-
+#include "common/exit_safe_thread.h"
 #include "host/host.h"
 #include "host/plugins.h"
 #include "host/stats_log.h"
@@ -46,7 +45,7 @@ std::mutex g_lock;
 std::condition_variable g_wake;
 std::deque<std::pair<std::string, std::string>> g_queue; // file name, text
 bool g_stop = false;
-std::thread g_worker;
+ExitSafeThread g_worker; // TmForever ends with ExitProcess, statsStop never runs there
 int g_failures = 0;
 
 void workerLoop() {
