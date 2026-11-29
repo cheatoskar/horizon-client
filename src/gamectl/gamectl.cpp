@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "core/gbx.h"
+#include "gamectl/gamectl_ghost.h"
 #include "gamectl/gamectl_pick.h"
+#include "gamectl/gamectl_replay.h"
 #include "reflect/reflect.h"
 
 namespace gamectl {
@@ -83,20 +85,34 @@ const Spec kSpecs[] = {
 // button (DialogQuitRace_OnQuit: hide the dialog layer, dialog result 0x10 / 0xe) makes the app leave to the menu
 // (ESWC 0x6edd9f -> 0x6f0770). returnToMenu() does the same: result = Esc, and once the dialog layer is up, the
 // Quit button's own handler.
+//
+// TMNF/TMUF (static, 2026-11-26; TMNF map symbols, TMUF by byte pattern): the same Esc > Quit path. Esc in a race
+// (TMNF 0x47dfec, TMUF 0x47dddc) calls CTrackManiaRace::OnQuitRace(0xf) (TMNF 0x47c8c0, TMUF 0x47c6c0). It sets
+// CGameRace::Status (race+0x50, setter TMNF 0x5dd960, TMUF 0x5dda30) to 0xf when no status is pending and the
+// ChallengeType (app+0x418) is 1, 3, 7, 8, 9, 0xa, 0xc, 0xd or 0xe; any other type gets status 2 (ButtonQuitOnClick,
+// the puzzle editor, see returnToMenu). CTrackMania::ChallengeMainLoop (TMNF 0x49249b, TMUF 0x49223b) answers status
+// 0xf of a type other than 7/8 with CTrackManiaMenus::DialogQuitRace (TMNF 0x4c9930, TMUF 0x4c9570); its Quit button
+// (DialogQuitRace_OnQuit, TMNF 0x4c6920, TMUF 0x4c62a0: HideDialogs, then dialog result 0x22 at menus+0x700) makes
+// the loop leave to the menu (TMNF 0x492596 -> 0x4968c1). The dialog menu is menus+0x78c, shown while its +0xb0 != 0
+// (CGameCtnApp::HideDialogs, TMNF 0x5e6d50, TMUF 0x5e6e60). This is what the player's own Esc > Quit does.
 struct QuitSpec {
     Game game;
     uint32_t escResult;       // race result of Esc
     uintptr_t dialogQuit;     // CTrackManiaMenus::DialogQuitRace_OnQuit (thiscall, menus)
     size_t menusDialogResult; // the menus' dialog result, written by OnQuit
-    size_t menusDialogLayer;  // the menus' dialog layer; layer+0x74 != 0 while it is shown (ESWC 0x716dd0)
+    size_t menusDialogLayer;  // the menus' dialog layer; layer+layerShown != 0 while it is shown (ESWC 0x716dd0)
+    size_t raceResult;        // the race's result (ESWC race+0x14; Forever CGameRace::Status, race+0x50)
+    size_t layerShown;
+    bool forever;             // TMNF/TMUF: only ChallengeType 1 and 3, never over a pending status
 };
 const QuitSpec kQuitSpecs[] = {
-    {Game::Eswc, 0xb, 0x0074d4a0, 0x2e0, 0x37c},     // reflection: DialogQuitRace_OnQuit 0x74d4a0
-    {Game::Sunrise, 0xa, 0x008437f0, 0x254, 0x2f0},  // reflection: DialogQuitRace_OnQuit 0x8437f0
-    {Game::Original, 0xa, 0x00841b80, 0x254, 0x2f0}, // same bytes as Sunrise's (pattern), no reflection dump
+    {Game::Eswc, 0xb, 0x0074d4a0, 0x2e0, 0x37c, 0x14, 0x74, false},     // reflection: DialogQuitRace_OnQuit 0x74d4a0
+    {Game::Sunrise, 0xa, 0x008437f0, 0x254, 0x2f0, 0x14, 0x74, false},  // reflection: DialogQuitRace_OnQuit 0x8437f0
+    {Game::Original, 0xa, 0x00841b80, 0x254, 0x2f0, 0x14, 0x74, false}, // same bytes as Sunrise's (pattern), no reflection dump
+    {Game::Tmnf, 0xf, 0x004c6920, 0x700, 0x78c, 0x50, 0xb0, true},      // map: DialogQuitRace_OnQuit 0x4c6920
+    {Game::Tmuf, 0xf, 0x004c62a0, 0x700, 0x78c, 0x50, 0xb0, true},      // TMNF's bytes (pattern)
 };
-constexpr size_t kRaceResult = 0x14;
-constexpr size_t kLayerShown = 0x74;
+constexpr size_t kLayerShown = 0x74; // ESWC/Sunrise/Original dialog layer (replay path)
 
 // CConstructionChallengeInfo+0x14: the info's CSystemFidFile (Build 0x702a60 / 0x85ede0 / 0x85d1a0 look infos up by
 // it, RefreshFromDisk drops infos whose file is gone, the play fiber loads it). Same in ESWC, Sunrise, Original.
@@ -137,6 +153,15 @@ void logf(const char* fmt, ...) {
 template <typename T> bool readAt(const void* base, size_t off, T* out) {
     __try {
         *out = *reinterpret_cast<const T*>(static_cast<const char*>(base) + off);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool writeAt(void* base, size_t off, int v) {
+    __try {
+        *reinterpret_cast<int*>(static_cast<char*>(base) + off) = v;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -225,16 +250,16 @@ bool makeDirs(const wchar_t* dir) {
 }
 
 // The info list as raw pointers (SEH-guarded: the game owns the buffer). -1 on an exception.
-int infoCount() {
+int infoCount(uintptr_t list) {
     __try {
-        return static_cast<int>(reinterpret_cast<Buffer*>(A(g_spec->infos))->count);
+        return static_cast<int>(reinterpret_cast<Buffer*>(list)->count);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
-int copyInfos(void** out, uint32_t cap) {
+int copyInfos(uintptr_t list, void** out, uint32_t cap) {
     __try {
-        Buffer* infos = reinterpret_cast<Buffer*>(A(g_spec->infos));
+        Buffer* infos = reinterpret_cast<Buffer*>(list);
         const uint32_t n = infos->count < cap ? infos->count : cap;
         for (uint32_t i = 0; i < n; i++) out[i] = infos->items[i];
         return static_cast<int>(n);
@@ -242,11 +267,11 @@ int copyInfos(void** out, uint32_t cap) {
         return -1;
     }
 }
-bool snapshotInfos(std::vector<void*>& v) {
-    const int n = infoCount();
+bool snapshotInfos(std::vector<void*>& v, uintptr_t list) {
+    const int n = infoCount(list);
     if (n < 0 || n > 1000000) return false;
     v.assign(static_cast<size_t>(n) + 64, nullptr);
-    const int got = copyInfos(v.data(), static_cast<uint32_t>(v.size()));
+    const int got = copyInfos(list, v.data(), static_cast<uint32_t>(v.size()));
     if (got < 0) return false;
     v.resize(static_cast<size_t>(got));
     return true;
@@ -430,16 +455,6 @@ bool setMenuToPlay(void* app, void* menus, void* info) {
     }
 }
 
-bool pressQuit(void* race) {
-    __try {
-        reinterpret_cast<void(__thiscall*)(void*)>(A(g_spec->quitButton))(race);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        logf("gamectl: exception 0x%08X in ButtonQuitOnClick", GetExceptionCode());
-        return false;
-    }
-}
-
 const QuitSpec* quitSpec() {
     for (const QuitSpec& q : kQuitSpecs)
         if (g_spec && q.game == g_spec->game) return &q;
@@ -467,7 +482,7 @@ bool quitCodeOk(const QuitSpec& q, const char** why) {
     int32_t rel = 0;
     memcpy(&rel, b + 3, 4);
     const uintptr_t setter = A(g_spec->quitButton) + 7 + rel;
-    static const uint8_t kSetter[] = {0x8b, 0x44, 0x24, 0x04, 0x39, 0x41, 0x14};
+    const uint8_t kSetter[] = {0x8b, 0x44, 0x24, 0x04, 0x39, 0x41, static_cast<uint8_t>(q.raceResult)};
     uint8_t s[sizeof(kSetter)] = {};
     if (!bytesAt(setter, s, sizeof(s)) || memcmp(s, kSetter, sizeof(s)) != 0) {
         *why = "the race result setter";
@@ -487,9 +502,9 @@ bool quitCodeOk(const QuitSpec& q, const char** why) {
     return true;
 }
 
-bool writeRaceResult(void* race, uint32_t v) {
+bool writeRaceResult(const QuitSpec& q, void* race, uint32_t v) {
     __try {
-        *reinterpret_cast<uint32_t*>(static_cast<char*>(race) + kRaceResult) = v;
+        *reinterpret_cast<uint32_t*>(static_cast<char*>(race) + q.raceResult) = v;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -506,7 +521,7 @@ bool pressDialogQuit(const QuitSpec& q, void* menus) {
     }
 }
 
-// A returnToMenu() on ESWC/Sunrise/Original in progress (tick() finishes it).
+// A returnToMenu() in progress (tick() finishes it).
 struct Leaving {
     bool active = false;
     void* race = nullptr;
@@ -514,6 +529,28 @@ struct Leaving {
     int frames = 0, presses = 0, lastPress = -100;
 } g_leave;
 constexpr DWORD kLeaveTimeoutMs = 6000;
+
+// The value the quit dialog's Quit button writes (the imm32 of DialogQuitRace_OnQuit's mov), 0 unknown.
+uint32_t quitDialogValue() {
+    const QuitSpec* q = quitSpec();
+    const char* why = "";
+    uint8_t b[20] = {};
+    if (!q || !quitCodeOk(*q, &why) || !bytesAt(A(q->dialogQuit), b, sizeof(b))) return 0;
+    uint32_t v = 0;
+    memcpy(&v, b + 14, 4);
+    return v;
+}
+
+// Since when the main menu is up (tick() follows the state once a frame). 2026-11-27 fix: the start time was stored
+// as GetTickCount() | 1, one ms in the future on even ticks, so the age wrapped to 4294967295 ms and the wait was skipped.
+bool g_inMenu = false;
+DWORD g_menuSince = 0;
+constexpr DWORD kMenuSettleMs = 500;
+DWORD menuSettledMs() {
+    if (!g_inMenu) return 0;
+    const DWORD now = GetTickCount();
+    return now >= g_menuSince ? now - g_menuSince : 0;
+}
 
 // Unknown exe (another version of a known game): log what the reflection finds, so one run is enough
 // to fill in a Spec. Changes nothing in the game.
@@ -558,7 +595,542 @@ void discover() {
     }
 }
 
+
+// ---- race against a replay (ESWC, Sunrise, Original); the addresses and the stepping logic are in gamectl_replay.h
+//
+// playReplayFile copies the replay into GameData\Tracks\Replays\Downloaded\_Horizon\ (unique name), runs the game's own
+// replay rescan (what the Replays menu does when it is entered), finds the info whose file is the copy by its file name,
+// marks only that info as selected (+0x2c, the flag MenuReplay_OnOk copies) and calls MenuReplay_OnOk. The menu result 4
+// goes to the app loop, which merges the replay and shows DialogViewReplay. tick() then waits for the dialog and calls
+// DialogViewReplay_OnPlay, which the Play button does.
+constexpr size_t kInfoSelected = 0x2c; // CConstructionReplayRecordInfo: the Replays menu's selection flag
+constexpr size_t kInfoFolder = 0x18;   // OnOk skips infos with this field set
+constexpr size_t kLayerPages = 0x5c;   // dialog layer: page count, items at +0x60
+const char kViewerPageName[] = "FrameDialogViewReplay2";
+
+ReplayRun g_replay;
+void* g_viewerPage = nullptr;
+bool g_viewerPageLooked = false;
+wchar_t g_replayCopy[MAX_PATH] = {};
+
+const ReplaySpec* replaySpec() { return g_spec ? findReplaySpec(g_spec->game) : nullptr; }
+
+bool replayCodeOk(const ReplaySpec& r, const char** why) {
+    uint8_t b[kSigMax] = {};
+    if (!bytesAt(A(r.onPlay), b, 11) || !sigMatches(sigOnPlay(r), b, 11)) {
+        *why = "DialogViewReplay_OnPlay";
+        return false;
+    }
+    const Sig ok = sigOnOk(r, g_delta);
+    if (!bytesAt(A(r.onOk), b, ok.len) || !sigMatches(ok, b, ok.len)) {
+        *why = "MenuReplay_OnOk";
+        return false;
+    }
+    const Sig rs = sigRescan(r, g_delta);
+    if (!bytesAt(A(r.rescan), b, rs.len) || !sigMatches(rs, b, rs.len)) {
+        *why = "the replay rescan";
+        return false;
+    }
+    return true;
+}
+
+bool replayDir(wchar_t* out, size_t cap) {
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return false;
+    wchar_t* slash = wcsrchr(base, L'\\');
+    if (!slash) return false;
+    slash[1] = 0;
+    swprintf_s(out, cap, L"%sGameData\\Tracks\\Replays\\Downloaded\\_Horizon\\", base);
+    return true;
+}
+
+// The replay rescan: a thiscall on the app, the same call the Replays menu makes when it is entered.
+bool callRescan(const ReplaySpec& r, void* app) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*)>(A(r.rescan))(app);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: replay: exception 0x%08X in the replay rescan", GetExceptionCode());
+        return false;
+    }
+}
+
+// Clears the selection flag of every info and sets it on `pick`; false if an info is unreadable. Returns how many
+// infos were selected before (not counting `pick`) in *wasSelected.
+bool selectOnly(const std::vector<void*>& infos, void* pick, int* wasSelected) {
+    __try {
+        *wasSelected = 0;
+        for (void* i : infos) {
+            int* f = reinterpret_cast<int*>(static_cast<char*>(i) + kInfoSelected);
+            if (*f != 0 && i != pick) (*wasSelected)++;
+            *f = (i == pick) ? 1 : 0;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: replay: exception 0x%08X while setting the selection", GetExceptionCode());
+        return false;
+    }
+}
+
+bool callOnOk(const ReplaySpec& r, void* menus) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*)>(A(r.onOk))(menus);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: replay: exception 0x%08X in MenuReplay_OnOk", GetExceptionCode());
+        return false;
+    }
+}
+
+bool callOnPlay(const ReplaySpec& r, void* menus) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*)>(A(r.onPlay))(menus);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: replay: exception 0x%08X in DialogViewReplay_OnPlay", GetExceptionCode());
+        return false;
+    }
+}
+
+// The dialog page of the replay viewer, found the way DialogViewReplay finds it: the game's own name -> id function,
+// then the layer's page with that id (page vtable +0x10 returns a pointer to the page's id). nullptr when not found.
+using IdFn = void*(__cdecl*)(void*, const char*);
+using PageIdFn = uint32_t*(__thiscall*)(void*);
+void* findViewerPage(const ReplaySpec& r, void* menus) {
+    __try {
+        void* layer = *reinterpret_cast<void**>(static_cast<char*>(menus) + r.menusDialogLayer);
+        if (!layer) return nullptr;
+        uint32_t id[4] = {};
+        reinterpret_cast<IdFn>(A(r.idFn))(id, kViewerPageName);
+        if (id[0] == 0 || id[0] == 0xffffffffu) return nullptr;
+        const uint32_t count = *reinterpret_cast<uint32_t*>(static_cast<char*>(layer) + kLayerPages);
+        void** items = *reinterpret_cast<void***>(static_cast<char*>(layer) + kLayerPages + 4);
+        if (!items || count == 0 || count > 256) return nullptr;
+        for (uint32_t i = 0; i < count; i++) {
+            void* page = items[i];
+            if (!page) continue;
+            void** vt = *reinterpret_cast<void***>(page);
+            const uint32_t* pid = reinterpret_cast<PageIdFn>(vt[4])(page);
+            if (pid && *pid == id[0]) return page;
+        }
+        return nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: replay: exception 0x%08X while looking for the viewer's dialog page", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+struct DialogObs {
+    bool ok = false;
+    bool layerShown = false;
+    int dialogResult = 0;
+    void* activePage = nullptr;
+    int menuResult = 0;
+};
+DialogObs readDialog(const ReplaySpec& r, void* menus) {
+    DialogObs d;
+    void* layer = nullptr;
+    int shown = 0;
+    if (!readAt(menus, r.menusDialogLayer, &layer) || !readAt(menus, r.menusDialogResult, &d.dialogResult) ||
+        !readAt(menus, r.menusActivePage, &d.activePage) || !readAt(menus, g_spec->menusResult, &d.menuResult))
+        return d;
+    if (layer && !readAt(layer, kLayerShown, &shown)) return d;
+    d.layerShown = layer && shown != 0;
+    d.ok = true;
+    return d;
+}
+
+void stepReplay() {
+    if (g_replay.phase == ReplayPhase::Idle) return;
+    const ReplaySpec* r = replaySpec();
+    void* app = appPtr();
+    void* menus = (r && app) ? menusPtr(app) : nullptr;
+    ReplayObs o;
+    o.nowMs = GetTickCount();
+    o.inMenu = r && menus && state() == State::MainMenu;
+    if (o.inMenu) {
+        const DialogObs d = readDialog(*r, menus);
+        o.layerShown = d.ok && d.layerShown;
+        o.dialogResult = d.ok ? d.dialogResult : -1;
+        if (d.ok && !g_viewerPageLooked && d.layerShown) {
+            // the layer's pages exist from the menus' start; looked up once the first dialog is up
+            g_viewerPage = findViewerPage(*r, menus);
+            g_viewerPageLooked = true;
+            logf("gamectl: replay: viewer dialog page %s (%p)", g_viewerPage ? "found" : "NOT found, weak detection", g_viewerPage);
+        }
+        o.pageKnown = g_viewerPage != nullptr;
+        o.pageIsViewer = d.ok && g_viewerPage && d.activePage == g_viewerPage;
+    }
+    const ReplayPhase before = g_replay.phase;
+    ReplayWhy why = ReplayWhy::None;
+    const int frames = g_replay.frames + 1;
+    const DWORD t0 = g_replay.startMs;
+    const ReplayAction a = replayStep(g_replay, o, &why);
+    switch (a) {
+    case ReplayAction::PressPlay:
+        logf("gamectl: replay: %s after %d frames (%lu ms): pressing Play (press %d)",
+             before == ReplayPhase::WaitViewer ? "viewer dialog up" : "dialog still open", frames, o.nowMs - t0, g_replay.presses);
+        if (!callOnPlay(*r, menus)) g_replay = ReplayRun();
+        break;
+    case ReplayAction::Finished:
+        logf("gamectl: replay: done after %d frames (%lu ms): %s", frames, o.nowMs - t0,
+             why == ReplayWhy::Started ? "the game left the menus (race loading)" : "the dialog closed");
+        break;
+    case ReplayAction::GiveUp:
+        if (why == ReplayWhy::ViewerTimeout)
+            logf("gamectl: replay: gave up after %d frames (%lu ms): the viewer dialog did not come up (menus %s, dialog layer %s, "
+                 "dialog result %d, viewer page %s)", frames, o.nowMs - t0, o.inMenu ? "yes" : "no", o.layerShown ? "shown" : "hidden",
+                 o.dialogResult, o.pageKnown ? (o.pageIsViewer ? "active" : "not active") : "unknown");
+        else
+            logf("gamectl: replay: gave up after %d frames (%lu ms): Play was pressed %d times but the dialog stayed open", frames,
+                 o.nowMs - t0, kReplayMaxPresses);
+        break;
+    default: break;
+    }
+}
+
+// ---- a ghost added to the running solo race (TMNF/TMUF); addresses, checks and decisions in gamectl_ghost.h
+//
+// Memory written (only without Competition Patch): the global s_CryptedCheckMedalTimes (0 around the load, put back
+// after it, as LoadGhostFromIndex does) and whatever the game's own functions write (the race's ghost list through
+// its Add, the ghost's car through Ghosts_ResetGhost). No code is changed.
+
+bool ghostReadBytes(uintptr_t addr, uint8_t* out, size_t n, void*) { return bytesAt(addr, out, n); }
+
+// The races ghosts were added to, and how many (a new race object starts at 0 again).
+void* g_ghostRace = nullptr;
+int g_ghostCount = 0;
+wchar_t g_ghostCopy[MAX_PATH] = {};
+
+bool ghostDir(wchar_t* out, size_t cap) {
+    wchar_t maps[MAX_PATH];
+    if (!tracksDir(maps, MAX_PATH)) return false;
+    // ...\Tracks\Challenges\Downloaded\_Horizon\ -> ...\Tracks\Replays\Downloaded\_Horizon\ (same user folder rule)
+    wchar_t* at = wcsstr(maps, L"\\Tracks\\Challenges\\");
+    if (!at) return false;
+    at[0] = 0;
+    swprintf_s(out, cap, L"%s\\Tracks\\Replays\\Downloaded\\_Horizon\\", maps);
+    return true;
+}
+
+struct FastStringInt { // CFastStringInt {u32 length, wchar_t* text}, read only by FindFid
+    uint32_t len;
+    const wchar_t* text;
+};
+
+void* callFindFid(const GhostSpec& s, const wchar_t* path) {
+    __try {
+        char* engine = *reinterpret_cast<char**>(A(s.global[kMainEngine]));
+        if (!engine) return nullptr;
+        // CMwEngineMain.Engines {count, items} at +0x20; [0xb] = CSystemEngine (what LaunchManiaCodeAction reads)
+        const uint32_t count = *reinterpret_cast<uint32_t*>(engine + 0x20);
+        void** items = *reinterpret_cast<void***>(engine + 0x24);
+        if (count <= 0xb || !items || !items[0xb]) return nullptr;
+        FastStringInt str = {static_cast<uint32_t>(wcslen(path)), path};
+        return reinterpret_cast<void*(__thiscall*)(void*, void*, const FastStringInt*, int)>(A(s.fn[kFindFid]))(items[0xb], nullptr,
+                                                                                                         &str, 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in FindFid", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+// LoadGhostFromIndex's load: s_Crypted = 0, LoadFromFid(&rec, fid, 7), s_Crypted back, AddRef(rec). Returns rec (one
+// reference of ours, release with callRelease) or nullptr.
+void* loadRecord(const GhostSpec& s, void* fid) {
+    int* crypted = reinterpret_cast<int*>(A(s.global[kCrypted]));
+    int old = 1;
+    void* rec = nullptr;
+    __try {
+        old = *crypted;
+        *crypted = 0;
+        reinterpret_cast<int(__cdecl*)(void**, void*, uint32_t)>(A(s.fn[kLoadFromFid]))(&rec, fid, kArchiveReplay);
+        *crypted = old;
+        if (rec) reinterpret_cast<uint32_t(__thiscall*)(void*)>(A(s.fn[kAddRef]))(rec);
+        return rec;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *crypted = old;
+        logf("gamectl: ghost: exception 0x%08X in LoadFromFid", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+void callRelease(const GhostSpec& s, void* nod) {
+    __try {
+        reinterpret_cast<uint32_t(__thiscall*)(void*)>(A(s.fn[kRelease]))(nod);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in MwRelease", GetExceptionCode());
+    }
+}
+
+bool isKindOfId(void* nod, uint32_t classId) {
+    __try {
+        void** vt = *reinterpret_cast<void***>(nod);
+        return reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(vt[0x10 / 4])(nod, classId) != 0; // MwIsKindOf
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* callDuplicate(const GhostSpec& s, void* ghost) {
+    void* copy = ghost;
+    __try {
+        reinterpret_cast<int(__cdecl*)(void**, int)>(A(s.fn[kDuplicate]))(&copy, 0);
+        return copy != ghost ? copy : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in Duplicate", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+bool callBufAdd(const GhostSpec& s, void* race, void* ghost) {
+    void* ref = ghost; // a CMwNodRef<CGameCtnGhost> is one pointer; Add takes the reference itself
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, void* const*)>(A(s.fn[kBufAdd]))(static_cast<char*>(race) + kRaceGhosts, &ref);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in the ghost list's Add", GetExceptionCode());
+        return false;
+    }
+}
+
+void* callLocalInfo(const GhostSpec& s, void* race) {
+    __try {
+        return reinterpret_cast<void*(__thiscall*)(void*)>(A(s.fn[kLocalInfo]))(race);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in GetLocalPlayerInfo", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+bool callResetGhost(const GhostSpec& s, void* race, void* ghost, uint32_t startTime, uint32_t index) {
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t, int, uint32_t)>(A(s.fn[kResetGhost]))(race, ghost, startTime, 0, index);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in Ghosts_ResetGhost", GetExceptionCode());
+        return false;
+    }
+}
+
+// Identifier ids {uid, collection} of a challenge.
+bool challengeIdent(void* challenge, uint32_t out[2]) {
+    return challenge && readAt(challenge, kChallengeIdent, &out[0]) && readAt(challenge, kChallengeIdent + 4, &out[1]);
+}
+
+// The race's ghost list holds `ghost`.
+bool raceHasGhost(void* race, void* ghost, uint32_t* countOut) {
+    uint32_t count = 0;
+    void** items = nullptr;
+    if (!readAt(race, kRaceGhosts, &count) || !readAt(race, kRaceGhosts + 4, &items) || count > 1024) return false;
+    if (countOut) *countOut = count;
+    for (uint32_t i = 0; i < count; i++) {
+        void* g = nullptr;
+        if (readAt(items, i * 4, &g) && g == ghost) return true;
+    }
+    return false;
+}
+
+// The game's opponent list on the left: rebuilt the way ChallengeMainLoop does after the player picked opponents
+// (race->vt[0xe8]() -> UpdatePositions), so the added ghost shows there with its nickname and time. Only when the code
+// matches (listCodeOk, once per start), the race's vtable slot is the game's GetRaceInterface and the object it gives
+// is a CTrackManiaRaceInterface. A failure only leaves the list as it was.
+bool refreshOpponentList(void* race) {
+    const ListSpec* ls = g_spec ? findListSpec(g_spec->game) : nullptr;
+    static int listState = 0; // 0 unchecked, 1 ok, -1 differs
+    if (!ls) return false;
+    if (listState == 0) {
+        char why[64] = {};
+        listState = listCodeOk(*ls, g_delta, &ghostReadBytes, nullptr, why, sizeof(why)) ? 1 : -1;
+        logf("gamectl: ghost: opponent list code check %s%s", listState > 0 ? "ok" : "FAILED: ", listState > 0 ? "" : why);
+    }
+    if (listState < 0) return false;
+    void** vt = nullptr;
+    uintptr_t slot = 0;
+    if (!readAt(race, 0, &vt) || !vt || !readAt(vt, kRaceVtRaceInterface, &slot) || !raceInterfaceSlotOk(*ls, g_delta, slot)) {
+        logf("gamectl: ghost: opponent list not updated (race vtable slot 0x%x is %p)", static_cast<unsigned>(kRaceVtRaceInterface),
+             reinterpret_cast<void*>(slot));
+        return false;
+    }
+    void* iface = nullptr;
+    __try {
+        iface = reinterpret_cast<void*(__thiscall*)(void*)>(slot)(race);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in GetRaceInterface", GetExceptionCode());
+        return false;
+    }
+    if (!iface || !reflect::isKindOf(reflect::classOfObject(iface), "CTrackManiaRaceInterface")) {
+        logf("gamectl: ghost: opponent list not updated (no race interface: %p)", iface);
+        return false;
+    }
+    __try {
+        reinterpret_cast<void(__thiscall*)(void*)>(A(ls->fn[kUpdatePositions]))(iface);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("gamectl: ghost: exception 0x%08X in UpdatePositions", GetExceptionCode());
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+Result addRaceGhost(const wchar_t* path, GhostAdded* out) {
+    if (out) *out = GhostAdded();
+    const GhostSpec* gs = g_spec ? findGhostSpec(g_spec->game) : nullptr;
+    GhostEnv env;
+    env.specKnown = gs != nullptr;
+    char why[96] = {};
+    static int codeState = 0; // 0 unchecked, 1 ok, -1 differs (checked once per start)
+    if (gs && codeState == 0) {
+        uint32_t hooked = 0;
+        codeState = ghostCodeOk(*gs, g_delta, &ghostReadBytes, nullptr, why, sizeof(why), &hooked) ? 1 : -1;
+        logf("gamectl: ghost: code check %s%s%s", codeState > 0 ? "ok (15 functions, 13 call/global links)" : "FAILED: ",
+             codeState > 0 ? "" : why, codeState > 0 ? "" : " - adding ghosts is off for this exe");
+        if (codeState > 0 && hooked)
+            logf("gamectl: ghost: another mod hooks the start of functions (mask 0x%x); called through its hook", hooked);
+    }
+    env.codeOk = codeState > 0;
+    env.competitionPatch = GetModuleHandleW(L"TMCompPatch.dll") != nullptr;
+    env.state = state();
+    void* app = appPtr();
+    void* race = app ? racePtr(app) : nullptr;
+    env.raceIs1P = race && reflect::isKindOf(reflect::classOfObject(race), "CTrackManiaRace1P");
+    if (race != g_ghostRace) {
+        g_ghostRace = race;
+        g_ghostCount = 0;
+    }
+    env.addedThisRace = g_ghostCount;
+    const Result guard = ghostGuard(env);
+    if (guard != Result::Ok) {
+        logf("gamectl: ghost: refused (%d): %s", static_cast<int>(guard),
+             guard == Result::NotSupported ? "exe not supported"
+             : guard == Result::CompPatch  ? "Competition Patch is loaded"
+             : env.addedThisRace >= kMaxAddedGhosts ? "8 ghosts added to this race already"
+                                                    : "not in a solo race");
+        return guard;
+    }
+    // 1. a copy in the user folder (FindFid resolves a path only under a folder the game knows)
+    if (!path || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        logf("gamectl: ghost: file not found");
+        return Result::FileError;
+    }
+    wchar_t dir[MAX_PATH], dst[MAX_PATH];
+    if (!ghostDir(dir, MAX_PATH) || !makeDirs(dir)) {
+        logf("gamectl: ghost: cannot create the replays folder");
+        return Result::FileError;
+    }
+    swprintf_s(dst, L"%sHZ_%010lu.Replay.Gbx", dir, GetTickCount());
+    if (!CopyFileW(path, dst, FALSE)) {
+        logf("gamectl: ghost: copy failed (%lu)", GetLastError());
+        return Result::FileError;
+    }
+    wcscpy_s(g_ghostCopy, dst);
+    logf("gamectl: ghost: race %p (%u added before), copy %ls", race, static_cast<unsigned>(g_ghostCount), dst);
+    // 2. the game's loader, as LoadGhostFromIndex
+    void* fid = callFindFid(*gs, dst);
+    if (!fid) {
+        logf("gamectl: ghost: FindFid found no file for the copy (folder not known to the game?)");
+        return Result::FileError;
+    }
+    void* rec = loadRecord(*gs, fid);
+    if (!rec) {
+        logf("gamectl: ghost: LoadFromFid gave nothing (fid %p)", fid);
+        return Result::FileError;
+    }
+    Result res = Result::Ok;
+    void* copy = nullptr;
+    int32_t time = -1;
+    int pick = -1;
+    do {
+        if (!isKindOfId(rec, kReplayRecordClass)) {
+            logf("gamectl: ghost: the file is not a replay record");
+            res = Result::FileError;
+            break;
+        }
+        // 3. the map: the game's own identifier compare (SetDirectOpponentGhosts)
+        void* recMap = nullptr;
+        void* raceMap = nullptr;
+        uint32_t a[2] = {}, b[2] = {};
+        readAt(rec, kRecordChallenge, &recMap);
+        readAt(race, kRaceChallenge, &raceMap);
+        const bool haveRace = challengeIdent(raceMap, a), haveRec = challengeIdent(recMap, b);
+        if (!sameMapIdent(haveRace, a, haveRec, b)) {
+            logf("gamectl: ghost: another map (race ident %08X/%08X%s, replay ident %08X/%08X%s)", a[0], a[1], haveRace ? "" : " unread",
+                 b[0], b[1], haveRec ? "" : recMap ? " unread" : " - no map in the replay");
+            res = Result::WrongMap;
+            break;
+        }
+        // 4. the best finished ghost of the record
+        uint32_t count = 0;
+        void** items = nullptr;
+        if (!readAt(rec, kRecordGhosts, &count) || !readAt(rec, kRecordGhosts + 4, &items) || count == 0 || count > 64) {
+            logf("gamectl: ghost: the replay has %u ghosts", count);
+            res = Result::FileError;
+            break;
+        }
+        int32_t times[64];
+        for (uint32_t i = 0; i < count; i++) {
+            void* g = nullptr;
+            times[i] = -1;
+            if (readAt(items, i * 4, &g) && g) readAt(g, kGhostRaceTime, &times[i]);
+        }
+        pick = pickGhost(times, static_cast<int>(count));
+        if (pick < 0) {
+            logf("gamectl: ghost: none of the %u ghosts has a finish time", count);
+            res = Result::FileError;
+            break;
+        }
+        time = times[pick];
+        void* ghost = nullptr;
+        if (!readAt(items, static_cast<size_t>(pick) * 4, &ghost) || !ghost) {
+            res = Result::GameError;
+            break;
+        }
+        // 5. a copy of its own (LoadGhostFromIndex does the same), so the record can go
+        copy = callDuplicate(*gs, ghost);
+        if (!copy) {
+            logf("gamectl: ghost: Duplicate gave nothing");
+            res = Result::GameError;
+            break;
+        }
+        logf("gamectl: ghost: record %p, %u ghost(s), picked #%d (%d ms), copy %p", rec, count, pick, time, copy);
+    } while (false);
+    callRelease(*gs, rec); // our reference from loadRecord
+    if (res != Result::Ok) return res;
+    // 6. into the race's ghost list (the game's Add takes the reference); Ghosts_Restart starts it from now on
+    uint32_t before = 0;
+    raceHasGhost(race, nullptr, &before);
+    if (!callBufAdd(*gs, race, copy)) return Result::GameError;
+    uint32_t after = 0;
+    const bool inList = raceHasGhost(race, copy, &after);
+    logf("gamectl: ghost: race ghost list %u -> %u%s", before, after, inList ? "" : " - the copy is NOT in it");
+    if (!inList) return Result::GameError;
+    g_ghostCount++;
+    // 7. live: the run's start time, as ResetPlayer passes it to Ghosts_Restart
+    void* info = callLocalInfo(*gs, race);
+    uint32_t raceState = 0xffffffffu, startTime = 0;
+    const bool haveInfo = info && readAt(info, kInfoRaceState, &raceState) && readAt(info, kInfoStartTime, &startTime);
+    bool live = false;
+    if (startLive(haveInfo, raceState, startTime)) {
+        live = callResetGhost(*gs, race, copy, startTime, after - 1);
+        void* car = nullptr;
+        readAt(copy, kGhostCar, &car);
+        logf("gamectl: ghost: started now (RaceState %u, start time %u): %s, car %p", raceState, startTime, live ? "ok" : "failed", car);
+    } else {
+        logf("gamectl: ghost: starts with the next restart (player info %p, RaceState %u, start time %u)", info, raceState, startTime);
+    }
+    // 8. the game's opponent list on the left names it (as after the player picked opponents)
+    const bool listed = refreshOpponentList(race);
+    logf("gamectl: ghost: opponent list %s", listed ? "updated" : "left as it was");
+    if (out) {
+        out->live = live;
+        out->raceTime = time;
+        out->index = static_cast<int>(after) - 1;
+        out->listed = listed;
+    }
+    return Result::Ok;
+}
 
 Game init(LogFn log, bool allowExperimentalOriginal) {
     g_log = log;
@@ -656,14 +1228,14 @@ Result playMapFile(const wchar_t* path) {
         return Result::FileError;
     }
     std::vector<void*> before, after;
-    if (!snapshotInfos(before)) return Result::GameError;
+    if (!snapshotInfos(before, A(g_spec->infos))) return Result::GameError;
     swprintf_s(dst, L"%sHZ_%010lu.Challenge.Gbx", dir, GetTickCount());
     if (!CopyFileW(path, dst, FALSE)) {
         logf("gamectl: copy failed (%lu)", GetLastError());
         return Result::FileError;
     }
     const DWORD t0 = GetTickCount();
-    if (!refreshInfos(app) || !snapshotInfos(after)) return Result::GameError;
+    if (!refreshInfos(app) || !snapshotInfos(after, A(g_spec->infos))) return Result::GameError;
     const int goff = goldOffset();
     const int nameOff = fidFileNameOffset();
     const wchar_t* slash = wcsrchr(dst, L'\\');
@@ -711,6 +1283,140 @@ Result playMapFile(const wchar_t* path) {
     return Result::Ok;
 }
 
+Result playReplayFile(const wchar_t* path) {
+    if (!g_spec) return Result::NotSupported;
+    const ReplaySpec* r = replaySpec();
+    if (!r) return Result::NotSupported; // TMNF/TMUF: the host hands the file to the game itself
+    if (state() != State::MainMenu) return Result::WrongState;
+    if (g_replay.phase != ReplayPhase::Idle) {
+        logf("gamectl: replay: the previous replay is still being started");
+        return Result::WrongState;
+    }
+    void* app = appPtr();
+    void* menus = app ? menusPtr(app) : nullptr;
+    if (!menus) return Result::WrongState;
+    const char* why = "";
+    if (!replayCodeOk(*r, &why)) {
+        logf("gamectl: replay: %s has unexpected bytes - not starting the replay", why);
+        return Result::NotSupported;
+    }
+    const DialogObs d = readDialog(*r, menus);
+    if (!d.ok) return Result::GameError;
+    // Leaving a race through its quit dialog (ours or the player's Esc > Quit) leaves the Quit button's dialog result
+    // in the menus (TMO 2026-11-26: "dialog result 14" with the dialog hidden, for good): the app has handled it once
+    // the main menu is there. Not "busy" then; the main menu must have settled for a moment, and the stale result is
+    // cleared so the viewer dialog's own answer is seen.
+    const uint32_t quitValue = quitDialogValue();
+    const bool staleQuit = !d.layerShown && d.menuResult == 0 && d.dialogResult != 0 && quitValue != 0 &&
+                           static_cast<uint32_t>(d.dialogResult) == quitValue;
+    if (staleQuit) {
+        const DWORD settled = menuSettledMs();
+        if (settled < kMenuSettleMs) {
+            logf("gamectl: replay: the main menu is %lu ms old (after leaving a race), starting the replay a moment later", settled);
+            return Result::WrongState;
+        }
+        if (!writeAt(menus, r->menusDialogResult, 0)) return Result::GameError;
+        logf("gamectl: replay: cleared the quit dialog's old result %d (dialog hidden, main menu for %lu ms)", d.dialogResult, settled);
+    } else if (d.menuResult != 0 || d.layerShown || d.dialogResult != 0) {
+        logf("gamectl: replay: the menu is busy (menu result %d, dialog %s, dialog result %d), not starting a replay", d.menuResult,
+             d.layerShown ? "shown" : "hidden", d.dialogResult);
+        return Result::WrongState;
+    }
+    // the menus' selected-infos buffer must be where OnOk writes it (the signature checked the offset in the code)
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        logf("gamectl: replay: file not found (%lu)", GetLastError());
+        return Result::FileError;
+    }
+    uint8_t head[13] = {};
+    {
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD got = 0;
+        const bool ok = h != INVALID_HANDLE_VALUE && ReadFile(h, head, sizeof(head), &got, nullptr) && got == sizeof(head);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (!ok || !isReplayGbxHead(head, sizeof(head))) {
+            logf("gamectl: replay: not a replay file of this game (GBX class %02X%02X%02X%02X)", head[12], head[11], head[10], head[9]);
+            return Result::FileError;
+        }
+    }
+    wchar_t dir[MAX_PATH], dst[MAX_PATH];
+    if (!replayDir(dir, MAX_PATH) || !makeDirs(dir)) {
+        logf("gamectl: replay: cannot create the replays folder");
+        return Result::FileError;
+    }
+    swprintf_s(dst, L"%sHZ_%010lu.Replay.Gbx", dir, GetTickCount());
+    if (!CopyFileW(path, dst, FALSE)) {
+        logf("gamectl: replay: copy failed (%lu)", GetLastError());
+        return Result::FileError;
+    }
+    const DWORD t0 = GetTickCount();
+    if (!callRescan(*r, app)) return Result::GameError;
+    std::vector<void*> infos;
+    if (!snapshotInfos(infos, A(r->infos))) return Result::GameError;
+    const int nameOff = fidFileNameOffset();
+    const wchar_t* slash = wcsrchr(dst, L'\\');
+    char want[MAX_PATH] = {};
+    WideCharToMultiByte(CP_ACP, 0, slash ? slash + 1 : dst, -1, want, sizeof(want), nullptr, nullptr);
+    void* pick = nullptr;
+    int named = 0, matches = 0;
+    for (void* info : infos) {
+        char nm[MAX_PATH] = {};
+        if (!infoFileName(info, nameOff, nm, sizeof(nm))) continue;
+        named++;
+        if (_stricmp(nm, want) == 0) {
+            matches++;
+            pick = info;
+        }
+    }
+    logf("gamectl: replay: infos after the rescan (%lu ms): %u, %d with a readable file name (FileName +0x%X), %d match %s",
+         GetTickCount() - t0, static_cast<unsigned>(infos.size()), named, nameOff, matches, want);
+    if (matches != 1) {
+        logf("gamectl: replay: %s", matches == 0 ? "the game did not list the copy (header not readable as a replay of this game?)"
+                                                  : "several infos have the copy's file name, not guessing");
+        DeleteFileW(dst);
+        return Result::NotFound;
+    }
+    int folder = -1;
+    readAt(pick, kInfoFolder, &folder);
+    if (folder != 0) {
+        logf("gamectl: replay: info %p has +0x%X = %d (OnOk skips it), not starting", pick, (unsigned)kInfoFolder, folder);
+        DeleteFileW(dst);
+        return Result::GameError;
+    }
+    ensureCollection(menus); // Sunrise/Original: the race start reads the selected environment collection (see above)
+    // The race against the replay runs in the app's current ChallengeType. Left from a campaign race (TMO 2026-11-27:
+    // RaceA2 driven from the campaign, then Play on a TMX record of RaceA2) the game raced RaceA1 with the player's own
+    // ghost and crashed at that race's end (0x819946, a null list read for index 6 in the end-of-race code, called from
+    // the app loop 0x804ffa -> 0x807bee -> 0x8199c0). A replay chosen in the Replays menu is a solo race: ChallengeType 3,
+    // the value Play Track uses (setMenuToPlay). Not run in a game yet.
+    {
+        int type = -1;
+        if (readAt(app, g_spec->appChallengeType, &type) && type != 3) {
+            if (!writeAt(app, g_spec->appChallengeType, 3)) return Result::GameError;
+            logf("gamectl: replay: ChallengeType %d -> 3 (solo) for the race against the replay", type);
+        }
+    }
+    int wasSelected = 0;
+    if (!selectOnly(infos, pick, &wasSelected)) return Result::GameError;
+    if (!callOnOk(*r, menus)) return Result::GameError;
+    int result = 0;
+    uint32_t selected = 0xffffffffu;
+    readAt(menus, g_spec->menusResult, &result);
+    readAt(menus, r->menusSelBuf, &selected);
+    logf("gamectl: replay: picked info %p (%u infos, %d others were selected and cleared); MenuReplay_OnOk: menu result %d, "
+         "selected buffer %u",
+         pick, static_cast<unsigned>(infos.size()), wasSelected, result, selected);
+    if (result != 4 || selected != 1) {
+        logf("gamectl: replay: OnOk did not select exactly our replay (result %d, selected %u)", result, selected);
+        return Result::GameError;
+    }
+    wcscpy_s(g_replayCopy, dst);
+    g_viewerPage = nullptr;
+    g_viewerPageLooked = false;
+    replayStart(g_replay, GetTickCount());
+    logf("gamectl: replay: waiting for the viewer dialog: %ls", dst);
+    return Result::Ok;
+}
+
 Result returnToMenu() {
     if (!g_spec) return Result::NotSupported;
     if (state() != State::SoloRace) return Result::WrongState;
@@ -718,7 +1424,11 @@ Result returnToMenu() {
     void* race = app ? racePtr(app) : nullptr;
     if (!race) return Result::WrongState;
     const QuitSpec* q = quitSpec();
-    if (!q) return pressQuit(race) ? Result::Ok : Result::GameError; // TMNF/TMUF
+    // TMNF/TMUF: never ButtonQuitOnClick (race status 2): the game opens the puzzle editor the solo race runs under
+    // (my test 2026-11-24, A01-Race, the player saw an editor), and with TMUnlimiter the game then crashed in
+    // TMUnlimiter.dll+0x1eea5 (LogCrash_7156EEA5.txt, CTrackManiaEditorPuzzle + UIConstruction2Nations on the stack).
+    // Esc > Quit (status 0xf, kQuitSpecs) since 2026-11-26.
+    if (!q) return Result::NotSupported;
     if (g_leave.active && g_leave.race == race && GetTickCount() - g_leave.start < kLeaveTimeoutMs) return Result::Ok;
     const char* why = "";
     if (!quitCodeOk(*q, &why)) {
@@ -726,9 +1436,21 @@ Result returnToMenu() {
         return Result::GameError;
     }
     uint32_t result = 0;
-    if (!readAt(race, kRaceResult, &result)) return Result::GameError;
+    if (!readAt(race, q->raceResult, &result)) return Result::GameError;
+    if (q->forever) {
+        // Only where the game's own Esc sets 0xf and the app answers with the quit dialog (ChallengeType 1 or 3; a
+        // map from a file / the track browser is 3). A pending status is the game's own (finish, restart): not
+        // overwritten, the caller tries again a moment later.
+        int type = 0;
+        if (!readAt(app, g_spec->appChallengeType, &type)) return Result::GameError;
+        if (type != 1 && type != 3) {
+            logf("gamectl: ChallengeType %d: Esc would not open the quit dialog here - not leaving the race", type);
+            return Result::NotSupported;
+        }
+        if (result != 0) return Result::WrongState;
+    }
     if (result == 0) {
-        if (!writeRaceResult(race, q->escResult)) return Result::GameError;
+        if (!writeRaceResult(*q, race, q->escResult)) return Result::GameError;
         logf("gamectl: leaving the race like Esc > Quit: race result 0x%X, then the quit dialog's Quit", q->escResult);
     } else {
         logf("gamectl: leaving the race: race result %u already pending, pressing the dialog's Quit when it is up", result);
@@ -741,6 +1463,12 @@ Result returnToMenu() {
 }
 
 void tick() {
+    if (g_spec) {
+        const bool menu = state() == State::MainMenu;
+        if (menu && !g_inMenu) g_menuSince = GetTickCount();
+        g_inMenu = menu;
+    }
+    stepReplay();
     if (!g_leave.active || !g_spec) return;
     const QuitSpec* q = quitSpec();
     void* app = appPtr();
@@ -763,10 +1491,11 @@ void tick() {
     void* layer = nullptr;
     int shown = 0, dialogResult = -1;
     uint32_t result = 0;
-    if (!menus || !readAt(menus, q->menusDialogLayer, &layer) || !layer || !readAt(layer, kLayerShown, &shown) ||
-        !readAt(menus, q->menusDialogResult, &dialogResult) || !readAt(race, kRaceResult, &result))
+    if (!menus || !readAt(menus, q->menusDialogLayer, &layer) || !layer || !readAt(layer, q->layerShown, &shown) ||
+        !readAt(menus, q->menusDialogResult, &dialogResult) || !readAt(race, q->raceResult, &result))
         return;
-    if (!shown || dialogResult != 0 || result == 0) return;
+    // Forever: the main loop may have taken the status already when the dialog is up (not checked statically)
+    if (!shown || dialogResult != 0 || (result == 0 && !q->forever)) return;
     g_leave.presses++;
     g_leave.lastPress = g_leave.frames;
     logf("gamectl: quit dialog up after %d frames: pressing its Quit", g_leave.frames);
@@ -791,16 +1520,16 @@ bool currentMap(MapInfo* out) {
     return true;
 }
 
-void cleanupCopies(int keep) {
-    wchar_t dir[MAX_PATH], pat[MAX_PATH];
-    if (!tracksDir(dir, MAX_PATH)) return;
-    swprintf_s(pat, L"%sHZ_*.Challenge.Gbx", dir);
-    // names carry a zero-padded tick count, so alphabetical order is age order
+// Removes the HZ_* copies in `dir` matching `suffix` (names carry a zero-padded tick count, so alphabetical order is
+// age order), keeping the newest `keep` and the file `inUse`. Returns how many were removed.
+int removeOldCopies(const wchar_t* dir, const wchar_t* suffix, int keep, const wchar_t* inUse) {
+    wchar_t pat[MAX_PATH];
+    swprintf_s(pat, L"%sHZ_*%s", dir, suffix);
     wchar_t names[256][64];
     int n = 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) return 0;
     do {
         if (n < 256 && wcslen(fd.cFileName) < 64) wcscpy_s(names[n++], fd.cFileName);
     } while (FindNextFileW(h, &fd));
@@ -812,9 +1541,27 @@ void cleanupCopies(int keep) {
     for (int i = 0; i < n - keep; i++) {
         wchar_t full[MAX_PATH];
         swprintf_s(full, L"%s%s", dir, names[i]);
-        if (_wcsicmp(full, g_lastPath) != 0 && DeleteFileW(full)) removed++;
+        if (_wcsicmp(full, inUse) != 0 && DeleteFileW(full)) removed++;
     }
-    if (removed > 0) logf("gamectl: removed %d old map copies from %ls", removed, dir);
+    return removed;
+}
+
+void cleanupCopies(int keep) {
+    wchar_t dir[MAX_PATH];
+    if (tracksDir(dir, MAX_PATH)) {
+        const int removed = removeOldCopies(dir, L".Challenge.Gbx", keep, g_lastPath);
+        if (removed > 0) logf("gamectl: removed %d old map copies from %ls", removed, dir);
+    }
+    // the replay copies of playReplayFile (ESWC, Sunrise, Original)
+    if (replaySpec() && replayDir(dir, MAX_PATH)) {
+        const int removed = removeOldCopies(dir, L".Replay.Gbx", keep, g_replayCopy);
+        if (removed > 0) logf("gamectl: removed %d old replay copies from %ls", removed, dir);
+    }
+    // the copies of addRaceGhost (TMNF/TMUF; the race holds its own copy of the ghost, the file is not needed after the load)
+    if (g_spec && findGhostSpec(g_spec->game) && ghostDir(dir, MAX_PATH)) {
+        const int removed = removeOldCopies(dir, L".Replay.Gbx", keep, g_ghostCopy);
+        if (removed > 0) logf("gamectl: removed %d old ghost copies from %ls", removed, dir);
+    }
 }
 
 } // namespace gamectl

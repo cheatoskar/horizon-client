@@ -25,6 +25,7 @@ Panels (see `plugin-abi.md`, Panels):
 | Runs and resets | `ShowResets` | on | Shows "Runs / Resets / Finishes" |
 | PB toast | `PbToast` | on | A toast after a new personal best |
 | Compare with: PB only / TMX record / Race ghost / Replay file | `Target` (0-3) | TMX record | What the second delta is measured against |
+| Race the record | | | TMNF/TMUF only, shown when the TMX record replay of the map is cached: copies it to `Tracks\Replays\Downloaded\` in the user folder (`<map> - <driver>.Replay.Gbx`) and hands it to the game with the host's `play_map_file`, so the game shows its own "Play against / Watch" dialog. In a solo race the race is left first and the file is handed over once the main menu is back (15 s at most). Greyed out online, and with Competition Patch loaded outside the main menu |
 | Reload | | | TMX record only: deletes the cached record replay and loads it again |
 | Find replays | `TargetFile` | | Replay file only: lists your replays of this map (time and driver), click one to use it |
 | Reset map stats, Delete / Keep | | | Deletes PB, golds and history of the loaded map after a second click |
@@ -51,6 +52,12 @@ The map UID is found without calling game code: the plugin finds `CMwId::GetStri
 ## The TMX record
 
 With "TMX record" selected the plugin asks TM Horizon (`/v1/tmx/record` with the map UID, then `/v1/tmx/replay`), reads the checkpoint times out of the record replay and uses them as the target. TM Horizon must be running on the same PC and paired, see `docs/client-bridge.md`. Messages shown instead of a target: "Start TM Horizon for the TMX record.", "This map has no record on TMX.", "Map UID unknown: no TMX record.", "Record replay not available.", "This Horizon Host has no TM Horizon bridge." (host older than ABI 1.3), "TM Horizon connection is off.". Without TM Horizon the plugin still works against your PB.
+
+## TMX top
+
+The panel "TMX top" (a widget, on the left by default, movable in layout mode like the others) lists the five fastest TMX times of the map: rank, driver (colour codes removed), time, and a small play button per row. The last row, "You", shows my PB and the place it would have among the listed times ("#7", "#6+" when it is slower than all five and TMX has more, "-" without a PB). The list is asked from TM Horizon (`/v1/tmx/records`) once per map, when the panel is first drawn, and kept in `records\<uid>.top.json` for a day. "TMX top > Reload" on the module page asks again. Messages instead of the list: "Loading...", "No TMX times", "Launcher off" (it asks again by itself when TM Horizon connects), "No answer from TMX".
+
+The play button downloads that replay (`records\top\<replay id>.Replay.Gbx`, once) and then does what "Race the record" does: on TMNF/TMUF it copies the file to `Tracks\Replays\Downloaded\` and hands it to the game, which shows its own "Play against / Watch" dialog (same guards: not online, with Competition Patch only in the main menu, a solo race is left first). On ESWC, Sunrise and Original the replay is saved to `GameData\Tracks\Replays\Downloaded\` and the host starts the race itself: it does what I do in the Replays menu (select the file, Ok, Play), so there is no "Play against / Watch" question. A solo race is left first, the other guards are the same. If the host cannot (an older host, or the game does not list the file) a toast says "Saved to Replays > Downloaded" and I open it there. With "Compare with: TMX record" the chosen replay also becomes the split target of that map. The panel shows times only: no line, no checkpoint display.
 
 ## Where data is stored
 

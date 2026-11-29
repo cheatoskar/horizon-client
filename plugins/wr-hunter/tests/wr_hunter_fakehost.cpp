@@ -86,7 +86,9 @@ void runGame(HMODULE mod, const Plugin& p, uint32_t game, const char* name) {
     chost::buildWorld(forever, kUid, L"$o$fffTest Map");
     const HorizonHostApi api = chost::api();
     check(p.init(&api) == 0, "Init returns 0");
-    check(chost::panels.size() == 2, "two panels registered (splits HUD, history)");
+    check(chost::panels.size() == 6 && chost::panels[1].key == "run-cp" && chost::panels[2].key == "run-respawns" && chost::panels[3].key == "run-clean" &&
+              (chost::panels[3].flags & HORIZON_PANEL_ON_MAP),
+          "six panels registered (splits, three run widgets, TMX top, history)");
     bool hud = false;
     for (auto& pn : chost::panels) hud = hud || (pn.key == "splits" && (pn.flags & HORIZON_PANEL_HUD));
     check(hud, "splits is a HUD panel");
@@ -184,7 +186,15 @@ void runGame(HMODULE mod, const Plugin& p, uint32_t game, const char* name) {
     frame(p, true);
     s = state(p);
     check(field(s, "pb") == 24900 && field(s, "finishes") == 3 && field(s, "resets") == 1, "stats reloaded: " + s);
-    check(chost::bridgeCalls.empty() && field(s, "targetSplits") == 5, "record from the cache");
+    size_t recordCalls = 0;
+    for (const auto& c : chost::bridgeCalls) if (c.path.compare(0, 16, "/v1/tmx/records?") != 0) recordCalls++;
+    check(recordCalls == 0 && field(s, "targetSplits") == 5, "record from the cache");
+    // the TMX top panel asks once for the map, the answer lands in the list and in records\<uid>.top.json
+    frame(p, true);
+    char top[128] = {};
+    p.hook("top", top, sizeof(top));
+    check(std::string(top).find("n=2") != std::string::npos, std::string("TMX top list loaded: ") + top);
+    check(GetFileAttributesA((root + "wr-hunter\\records\\" + kUid + ".top.json").c_str()) != INVALID_FILE_ATTRIBUTES, "TMX top list cached");
     // no bridge (TM Horizon closed) and a map without the cached record
     p.shutdown();
     (void)mod;

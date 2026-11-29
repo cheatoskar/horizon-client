@@ -34,6 +34,12 @@ tests\run_perf_tests.cmd
 build.cmd package      the release zips and dist\manifest.json
 ```
 
+Release: `build.cmd package`, then the TMLoader update server (GitHub Pages of cheatoskar/horizon-client, folder
+`modloader/`): `python tools/modloader_index.py --out <horizon-client clone>\modloader --changelog notes.txt` adds the
+version to `index.json` (older versions stay), writes `files/<version>/Horizon-Client-<version>-TMLoader.zip` (the
+version folder's content at the root, as TMLoader unpacks it) and `icon.png`; commit that folder with the release.
+`python -I tools/test_modloader_index.py --live` checks the format against TM Vibrant Shaders' published index.
+
 New behaviour comes with a test in `tests\` where it can be tested without a game. The plugin interface is described in [docs/plugin-abi.md](docs/plugin-abi.md); changes to it need a note there.
 
 ## Rules for in-game mods

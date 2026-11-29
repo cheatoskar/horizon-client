@@ -259,6 +259,13 @@ HorizonResult HORIZON_CALL apiPlayMapFile(HorizonPluginHandle h, const char* pat
     if (!p || !path || !*path) return HORIZON_ERR_INVALID_ARG;
     if (isOnlineNow() || runGate()) return HORIZON_ERR_BLOCKED_ONLINE;
     if (GetCurrentThreadId() != state().mainThread) return HORIZON_ERR_WRONG_STATE;
+    if (flags & HORIZON_PLAY_ADD_GHOST) {
+        // ABI 1.6: the replay's ghost into the running solo race. Competition Patch is refused here as well (the run
+        // gate above only closes while a race runs; gamectl refuses it too): that is the one Forever call that writes.
+        const HorizonResult r = state().competitionPatch ? HORIZON_ERR_BLOCKED_ONLINE : game().addRaceGhost(path);
+        logLine(HORIZON_LOG_INFO, p->id.c_str(), "PlayMapFile(%s, add ghost) -> %d", path, r);
+        return r;
+    }
     const HorizonResult r = game().playMapFile(path, flags);
     logLine(HORIZON_LOG_INFO, p->id.c_str(), "PlayMapFile(%s) -> %d", path, r);
     return r;
@@ -368,6 +375,15 @@ HorizonResult HORIZON_CALL apiOpenPage(HorizonPluginHandle h, const char* panelK
     }
     return menuOpenPluginPage(p->id, panelKey ? panelKey : "");
 }
+HorizonResult HORIZON_CALL apiSelectPanel(HorizonPluginHandle h, const char* panelKey) {
+    Plugin* p = fromHandle(h);
+    if (!p) return HORIZON_ERR_INVALID_ARG;
+    if (GetCurrentThreadId() != state().mainThread) {
+        logLine(HORIZON_LOG_WARN, p->id.c_str(), "select_panel: called outside the game thread");
+        return HORIZON_ERR_WRONG_STATE;
+    }
+    return menuSelectPanel(p->id, panelKey ? panelKey : "");
+}
 void HORIZON_CALL apiSetHostFlag(HorizonPluginHandle h, uint32_t flag, int32_t on) {
     Plugin* p = fromHandle(h);
     if (!p) return;
@@ -375,7 +391,9 @@ void HORIZON_CALL apiSetHostFlag(HorizonPluginHandle h, uint32_t flag, int32_t o
     p->hostFlags = on ? (p->hostFlags | flag) : (p->hostFlags & ~flag);
     if (before != p->hostFlags) logLine(HORIZON_LOG_INFO, p->id.c_str(), "host flags 0x%x", p->hostFlags);
 }
-uint32_t HORIZON_CALL apiHostFlags() { return hostFlagsAll() | (layoutModeOn() ? HORIZON_HOST_FLAG_LAYOUT : 0u); }
+uint32_t HORIZON_CALL apiHostFlags() {
+    return hostFlagsAll() | (layoutModeOn() ? HORIZON_HOST_FLAG_LAYOUT : 0u) | (state().competitionPatch ? HORIZON_HOST_FLAG_COMPETITION_PATCH : 0u);
+}
 
 // ---- ABI minor 3: toasts, the TM Horizon bridge
 void HORIZON_CALL apiNotify(HorizonPluginHandle h, const HorizonToast* t) {
@@ -462,6 +480,7 @@ void fillApi(Plugin* p) {
     a.bridge_state = &apiBridgeState;
     a.ui_metrics = &apiUiMetrics;
     a.suspend_widgets = &apiSuspendWidgets;
+    a.select_panel = &apiSelectPanel;
 }
 
 // ---------------------------------------------------------------- loading

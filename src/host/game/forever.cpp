@@ -14,6 +14,11 @@
 //
 // Game control (play_map_file, return_to_menu) is gamectl's, as on the other games; that is the only code here
 // that writes (the menu fields the game's own "play track" path sets) or calls game functions.
+// ABI 1.6 adds one more (play_map_file with HORIZON_PLAY_ADD_GHOST, gamectl::addRaceGhost): a replay's ghost goes into
+// the running solo race through the game's own loader and ghost list. Never with Competition Patch loaded, never online;
+// no code bytes are changed (docs/plugin-abi.md, the exception next to the Forever rule).
+// return_to_menu (host 0.3.4) is the other one: the player's own Esc > Quit (gamectl::returnToMenu, race status 0xf
+// and the quit dialog's Quit handler). Also never with Competition Patch loaded, never online.
 #include "host/host.h"
 
 #include <cstdio>
@@ -136,6 +141,8 @@ public:
     // to the game window, sent from a short thread so the game handles it in its own message loop. No rescan of
     // the map list (gamectl's way froze TMUF for seconds with ~7200 maps), no memory write, no game call.
     // Only from the main menu and offline; the game opens the map a moment later (OK = handed over).
+    // A *.Replay.Gbx is accepted too (host 0.3.4): the game shows its own "Play against / Watch" dialog, as for a
+    // double-clicked replay.
     HorizonResult playMapFile(const char* path, uint32_t) override {
         if (!known_) return HORIZON_ERR_NOT_SUPPORTED;
         if (isOnline()) return HORIZON_ERR_BLOCKED_ONLINE;
@@ -145,9 +152,11 @@ public:
         const DWORD n = GetFullPathNameW(w.c_str(), MAX_PATH, full, nullptr);
         const DWORD attr = n && n < MAX_PATH ? GetFileAttributesW(full) : INVALID_FILE_ATTRIBUTES;
         const size_t len = wcslen(full);
-        const wchar_t* ext = L".challenge.gbx";
-        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || len < 15 || _wcsicmp(full + len - 14, ext) != 0)
-            return HORIZON_ERR_INVALID_ARG;
+        // A map (*.Challenge.Gbx) or a replay (*.Replay.Gbx): the game decides what a double-clicked file is; for a replay
+        // it opens its own "Play against / Watch" dialog.
+        const bool isMap = len >= 15 && _wcsicmp(full + len - 14, L".challenge.gbx") == 0;
+        const bool isReplay = len >= 12 && _wcsicmp(full + len - 11, L".replay.gbx") == 0;
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || (!isMap && !isReplay)) return HORIZON_ERR_INVALID_ARG;
         HWND win = overlayWindow();
         if (!win) return HORIZON_ERR_FAILED;
         std::wstring* arg = new std::wstring(full);
@@ -174,9 +183,35 @@ public:
         CloseHandle(t);
         return HORIZON_OK;
     }
+    // Host 0.3.4: the player's own Esc > Quit (gamectl: race status 0xf, then the quit dialog's Quit; solo race and
+    // end screen). It writes one field of the race and calls the dialog's handler, so it is refused with Competition
+    // Patch loaded, like the add-ghost write: the player quits the map himself there.
     HorizonResult returnToMenu() override {
         if (!known_) return HORIZON_ERR_NOT_SUPPORTED;
+        if (isOnline() || state().competitionPatch) return HORIZON_ERR_BLOCKED_ONLINE;
         return fromGamectl(gamectl::returnToMenu());
+    }
+    // ABI 1.6: the replay's best ghost into the running solo race (gamectl::addRaceGhost does the game calls and checks
+    // the exe's code, the race class and the map; here: online, Competition Patch, the file).
+    HorizonResult addRaceGhost(const char* path) override {
+        if (!known_) return HORIZON_ERR_NOT_SUPPORTED;
+        if (isOnline() || state().competitionPatch) return HORIZON_ERR_BLOCKED_ONLINE;
+        const HorizonGameState s = gameState();
+        if (s != HORIZON_STATE_SOLO_RACE && s != HORIZON_STATE_END_RACE) return HORIZON_ERR_WRONG_STATE;
+        const std::wstring w = wide(path ? path : "");
+        wchar_t full[MAX_PATH] = {};
+        const DWORD n = GetFullPathNameW(w.c_str(), MAX_PATH, full, nullptr);
+        const DWORD attr = n && n < MAX_PATH ? GetFileAttributesW(full) : INVALID_FILE_ATTRIBUTES;
+        const size_t len = wcslen(full);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || len < 12 || _wcsicmp(full + len - 11, L".replay.gbx") != 0)
+            return HORIZON_ERR_INVALID_ARG;
+        gamectl::GhostAdded a = {};
+        const gamectl::Result r = gamectl::addRaceGhost(full, &a);
+        HLOG("game: add ghost %s: gamectl result %d%s%s", utf8(full).c_str(), static_cast<int>(r),
+             r != gamectl::Result::Ok ? "" : a.live ? ", drives now" : ", drives from the next restart",
+             r == gamectl::Result::Ok && a.listed ? ", in the game's opponent list" : "");
+        if (r == gamectl::Result::Ok) return a.live ? HORIZON_OK : HORIZON_OK_GHOST_AT_RESTART;
+        return fromGamectl(r);
     }
     // keyboard only (the mouse stays the game's as before), nothing with Competition Patch (hostcfg.cpp finds it
     // when the device is made, before dinputInstall runs)
@@ -241,6 +276,11 @@ void ForeverAdapter::loadLayout() {
     setOff(&L.piState, "CTrackManiaPlayerInfo", "RaceState", &log, &missing);
     setOff(&L.piTime, "CTrackManiaPlayerInfo", "RaceTime", &log, &missing);
     setOff(&L.piBest, "CTrackManiaPlayerInfo", "RaceBestTime", &log, &missing);
+    {
+        int minRespawns = 0x2c8;
+        setOff(&minRespawns, "CTrackManiaPlayerInfo", "MinRespawns", &log, &missing);
+        L.piRespawns = minRespawns - 4; // the respawn counter sits right before it (RespawnPlayer, TMNF and TMUF)
+    }
     HLOG("game: reflection offsets: %s", log.c_str());
     HLOG("game: fixed (no reflection member): app race +0x%x, race players +0x%x/+0x%x, player info +0x%x%s", L.appRace, L.raceCount,
          L.racePlayers, L.playerInfo,
@@ -309,7 +349,7 @@ void ForeverAdapter::dispatch(HorizonEventType type, const fpoll::Obs& o, int32_
     e.play_mode = static_cast<uint32_t>(fpoll::playModeOf(o));
     e.time_ms = timeMs;
     e.checkpoint_index = -1;
-    e.respawns = -1;
+    e.respawns = type == HORIZON_EVENT_RACE_START ? -1 : o.respawns;
     if (type == HORIZON_EVENT_FINISH) {
         e.is_local_player = 1;
         e.is_pb = pb ? 1u : 0u;
@@ -321,6 +361,7 @@ void ForeverAdapter::dispatch(HorizonEventType type, const fpoll::Obs& o, int32_
 
 void ForeverAdapter::frame() {
     if (!known_) return;
+    gamectl::tick(); // a returnToMenu() in progress presses the quit dialog's Quit
     fpoll::Obs o;
     void* app = gamectl::appObject();
     if (!app || !fpoll::observe(mem_, layout_, reinterpret_cast<uintptr_t>(app), &o)) o = fpoll::Obs();
@@ -348,6 +389,12 @@ void ForeverAdapter::frame() {
     if (s.mapGone) setCurrentMap(nullptr);
     if (s.mapLoaded) emitMapLoaded(o);
     if (s.raceStart) dispatch(HORIZON_EVENT_RACE_START, o, 0, false);
+    // one RESPAWN event per respawn (time_ms = the race time now), so plugins see each one
+    for (int i = 0; i < s.respawned && i < 10; i++) {
+        fpoll::Obs r = o;
+        r.respawns = o.respawns - (s.respawned - 1 - i);
+        dispatch(HORIZON_EVENT_RESPAWN, r, o.raceTime, false);
+    }
     if (s.finish) dispatch(HORIZON_EVENT_FINISH, o, s.finishTime, s.pb);
 }
 

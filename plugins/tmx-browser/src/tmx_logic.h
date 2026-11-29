@@ -85,6 +85,20 @@ std::string apiRandomUrl(const std::string& site, const Form& f); // 100 maps wi
 std::string imageUrl(const std::string& site, const Track& t);    // the small picture of a map
 std::string gbxUrl(const std::string& site, int id);              // the map file
 std::string playUrl(const std::string& site, int id);             // Forever: answers 302 to a tmtp:// link for the game
+std::string apiIdUrl(const std::string& site, int id);            // one map by its TMX id (same answer as a search)
+
+// ---------------------------------------------------------------- sites
+// The exchanges the player can pick in a game (the game's own first): United Forever plays TMNF-X maps too.
+std::vector<std::string> sitesFor(const std::string& gameSite);
+const char* siteLabel(const std::string& site); // "TMUF-X"
+// A TMX id or a map link typed into the name field: "4097561", "https://tmuf.exchange/trackshow/4097561",
+// ".../trackgbx/1", "...?action=trackshow&id=1" (old tm-exchange.com links). site: the link's exchange, "" for
+// a bare id or an unknown host. False for anything else (a map name).
+struct IdQuery {
+    int id = 0;
+    std::string site;
+};
+bool parseIdQuery(const std::string& text, IdQuery* out);
 // TMX API v2 answer -> tracks with at least minAwards awards. lastId: the last TrackId of the page (also of
 // filtered ones), the cursor for the next page. more: TMX has more.
 bool parseApiTracks(const std::string& body, int minAwards, std::vector<Track>& out, bool& more, int& lastId, std::string& err);

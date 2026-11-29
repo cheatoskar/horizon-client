@@ -155,6 +155,15 @@ void hostConfigSave(bool force) {
 
 bool hostConfigNewInstall() { return g_newInstall; }
 
+bool hostSettingsHavePrefix(const std::string& prefix) {
+    for (const std::string& k : g_host.keys())
+        if (k.compare(0, prefix.size(), prefix) == 0) return true;
+    if (g_sharedActive)
+        for (const std::string& k : g_shared.keys())
+            if (k.compare(0, prefix.size(), prefix) == 0) return true;
+    return false;
+}
+
 std::wstring pluginSettingsPath(const Plugin& p, bool* shared) {
     const bool s = g_sharedActive && pluginShared(p);
     if (shared) *shared = s;

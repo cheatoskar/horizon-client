@@ -258,6 +258,32 @@ int main() {
         system(("rd /s /q \"" + dir + "\"").c_str());
     }
 
+    // ---- sites, id / link search
+    {
+        check(sitesFor("tmuf") == std::vector<std::string>({"tmuf", "tmnf"}) && sitesFor("tmnf") == std::vector<std::string>({"tmnf"}) &&
+                  sitesFor("tmo") == std::vector<std::string>({"tmo"}) && sitesFor("").empty(),
+              "sites: United offers TMUF-X then TMNF-X, the others their own");
+        check(std::string(siteLabel("tmuf")) == "TMUF-X" && std::string(siteLabel("tmnf")) == "TMNF-X", "site labels");
+        check(apiIdUrl("tmuf", 4097561).find("https://tmuf.exchange/api/tracks?fields=") == 0 &&
+                  apiIdUrl("tmuf", 4097561).find("&id=4097561") != std::string::npos,
+              "id lookup URL");
+        IdQuery q;
+        check(parseIdQuery("4097561", &q) && q.id == 4097561 && q.site.empty(), "id: bare number");
+        check(parseIdQuery("  #123 ", &q) && q.id == 123 && q.site.empty(), "id: #number, spaces");
+        check(parseIdQuery("https://tmuf.exchange/trackshow/4097561", &q) && q.id == 4097561 && q.site == "tmuf", "id: TMUF-X track link");
+        check(parseIdQuery("tmnf.exchange/trackshow/12345#tab", &q) && q.id == 12345 && q.site == "tmnf", "id: link without scheme");
+        check(parseIdQuery("HTTPS://WWW.TMNF.EXCHANGE/trackgbx/77", &q) && q.id == 77 && q.site == "tmnf", "id: gbx link, upper case, www");
+        check(parseIdQuery("https://nations.tm-exchange.com/trackshow/5/", &q) && q.id == 5 && q.site == "tmn", "id: old Nations site");
+        check(parseIdQuery("http://united.tm-exchange.com/main.aspx?action=trackshow&id=2233", &q) && q.id == 2233 && q.site == "tmuf",
+              "id: old tm-exchange.com link");
+        check(!parseIdQuery("A01", &q) && !parseIdQuery("Map 123", &q) && !parseIdQuery("", &q) && !parseIdQuery("0", &q) &&
+                  !parseIdQuery("1234567890", &q),
+              "id: names and out-of-range numbers are a name search");
+        check(!parseIdQuery("https://example.com/trackshow/1", &q) && !parseIdQuery("https://tmuf.exchange/", &q) &&
+                  !parseIdQuery("https://tmuf.exchange/trackshow/abc", &q),
+              "id: other hosts and links without an id");
+    }
+
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail;
 }

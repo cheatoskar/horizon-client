@@ -109,14 +109,17 @@ HRESULT APIENTRY resetDetour(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* param
     overlayBeforeReset();
     pluginsBeforeReset(dev);
     if (params) pluginsAdjustParams(params);
+    const ULONGLONG resetStart = GetTickCount64();
     const HRESULT hr = t->nextReset(dev, params);
+    const ULONGLONG resetMs = GetTickCount64() - resetStart;
     overlayAfterReset(SUCCEEDED(hr));
     pluginsAfterReset(dev, hr);
     t_inReset--;
-    static int s_lines = 0;
-    if (s_lines++ < 20)
-        HLOG("d3d: Reset -> 0x%08lx (%ux%u)", static_cast<unsigned long>(hr), params ? params->BackBufferWidth : 0,
-             params ? params->BackBufferHeight : 0);
+    // once per Reset (they are rare): what was asked and how long the device itself took (the plugins' parts around it
+    // are in Horizon Performance's log line)
+    HLOG("d3d: Reset -> 0x%08lx (asked %ux%u windowed=%d %u Hz), Reset took %llu ms", static_cast<unsigned long>(hr),
+         params ? params->BackBufferWidth : 0, params ? params->BackBufferHeight : 0, params ? params->Windowed : -1,
+         params ? params->FullScreen_RefreshRateInHz : 0, resetMs);
     return hr;
 }
 

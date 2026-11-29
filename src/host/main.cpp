@@ -104,6 +104,11 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
     s.info.host_version = kHostVersion;
     s.info.loader = static_cast<uint32_t>(loader);
     s.info.safe_mode = safeMode ? 1u : 0u;
+    s.infoInstallFolder = utf8(s.game.installFolder);
+    s.info.variant = s.game.variant;
+    s.info.install_folder = s.infoInstallFolder.c_str();
+    if (s.game.variant)
+        HLOG("game: %s Forever (%s)", s.game.variant == HORIZON_VARIANT_UNITED ? "United" : "Nations", s.game.variantWhy.c_str());
 
     gamectl::init(&gamectlLog, false);
     // Copies made by playMapFile (Legacy Randomizer, TMX Browser) are only needed while their map runs. Nothing

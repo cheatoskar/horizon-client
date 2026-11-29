@@ -21,7 +21,9 @@
 #include "imgui.h"
 #include "horizon_imgui.h"
 #include "horizon_plugin.h"
+#include "ckui.h"
 
+#include "cpuprof.h"
 #include "d3d_hooks.h"
 #include "gpusync.h"
 #include "gpusync_live.h"
@@ -46,6 +48,8 @@ std::wstring g_userFolder; // the game's user data folder (Documents\TrackMania.
 
 // ---- settings (names are the keys in horizon\settings\performance.json)
 struct Settings {
+    int profStart = 0;      // CPU profile of the game start (until the first main menu, at most 120 s)
+    int profReset = 0;      // CPU profile of each device Reset (until 2 s after it)
     int overlay = 1;        // graph window
     int overlayCalls = 1;   // second line with the call counts
     int count = 0;          // count Direct3D calls
@@ -75,6 +79,8 @@ void logf(int level, const char* fmt, ...) {
 void loadSettings() {
     auto gi = [](const char* k, int d) { return g_host->get_int(g_host->plugin, k, d); };
     S.overlay = gi("overlay", S.overlay);
+    S.profStart = gi("prof_start", S.profStart);
+    S.profReset = gi("prof_reset", S.profReset);
     S.overlayCalls = gi("overlay_calls", S.overlayCalls);
     S.count = gi("count", S.count);
     S.filter = gi("filter", S.filter);
@@ -853,8 +859,18 @@ void settleFor(double ms) {
     const double until = perf::sys::nowMs() + ms;
     if (until > g_settleUntil) g_settleUntil = until;
 }
+double g_resetProfileStopAt = 0; // the Reset profile ends 2 s after the Reset
+unsigned long g_startProfileTid = 0; // the game start profile's thread
+double g_resetStartedMs = 0;
 void HORIZON_CALL cbBeforeReset(void*, void*) {
     perf::stall::setBusy(true); // a Reset can take seconds (Alt+Tab back): not a hang, never sample it
+    perf::cpuprof::setBusy(true);
+    g_resetStartedMs = perf::sys::nowMs();
+    // "Profile the next Reset": from here until 2 s after it (window to fullscreen, a new size, Alt+Tab back)
+    if (S.profReset && g_gameThread && !perf::cpuprof::running() && perf::cpuprof::start(g_gameThread, 60.0, "resetprofile", true)) {
+        g_resetProfileStopAt = 0;
+        logf(HORIZON_LOG_INFO, "cpu profile: Reset profile started");
+    }
     perf::d3d::onReset();
     settleFor(1000);
 }
@@ -863,6 +879,9 @@ void HORIZON_CALL cbAfterReset(void*, void*, int32_t) {
     g_pacer.reset();
     settleFor(1000);
     perf::stall::setBusy(false);
+    perf::cpuprof::setBusy(false);
+    if (perf::cpuprof::running() && strcmp(perf::cpuprof::kind(), "resetprofile") == 0) g_resetProfileStopAt = perf::sys::nowMs() + 2000.0;
+    logf(HORIZON_LOG_INFO, "reset: the plugins' part of it and the device took %.0f ms", perf::sys::nowMs() - g_resetStartedMs);
 }
 
 // The game window is in front and not minimised (no window known yet: yes).
@@ -953,10 +972,16 @@ void finishFrame(double tPre) {
 int g_gsPending = -1; // Cpu/Gpu synchro picked on the page, applied in the next pre_present (game thread, between frames)
 void applyGpuSync(int value);
 void logGpuSync();
+void cpuProfileCollect();
 
 void HORIZON_CALL cbPrePresent(void*, void* device) {
     const double t = perf::sys::nowMs();
-    if (!g_gameThread) g_gameThread = GetCurrentThreadId();
+    if (!g_gameThread) {
+        g_gameThread = GetCurrentThreadId();
+        if (g_startProfileTid && g_startProfileTid != g_gameThread)
+            logf(HORIZON_LOG_WARN, "cpu profile: the game start profile sampled thread %lu, the game draws on %lu", g_startProfileTid,
+                 static_cast<unsigned long>(g_gameThread));
+    }
     if (g_threadDirty && GetCurrentThreadId() == g_gameThread) applyThreadOptions();
     if (g_gsPending >= 0 && GetCurrentThreadId() == g_gameThread) {
         const int v = g_gsPending;
@@ -965,6 +990,12 @@ void HORIZON_CALL cbPrePresent(void*, void* device) {
     }
     if (g_frameNo == 300) logGpuSync(); // once, when the game's viewport is up
     perf::stall::frame(g_window);
+    perf::cpuprof::frame();
+    if (g_resetProfileStopAt > 0 && t >= g_resetProfileStopAt) {
+        g_resetProfileStopAt = 0;
+        perf::cpuprof::stop();
+    }
+    cpuProfileCollect();
     ensureHooks(device);
     finishFrame(t);
     g_tPre = t;
@@ -1118,8 +1149,6 @@ void applyGpuSync(int value) {
 }
 
 // ---- drawing
-ImVec4 col(const HorizonColor& c) { return ImVec4(c.r, c.g, c.b, c.a); }
-
 void refreshLive(double now) {
     if (now - g_liveAt < 500 && g_live.frames) return;
     g_liveAt = now;
@@ -1149,7 +1178,8 @@ void drawGraph(float width, float height) {
     const HorizonStyle* st = g_host->style();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), ImGui::GetColorU32(ImVec4(0, 0, 0, 0.35f)), st ? st->radius_sm : 3);
+    const ck::Palette pal = ck::palette(g_host);
+    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + height), ck::u32(pal.widgetBg, 0.6f), st ? st->radius_sm : 3);
     const size_t want = static_cast<size_t>(width / 2);
     const std::vector<perf::FrameSample> fr = g_ring.last(want);
     double maxMs = 1;
@@ -1157,9 +1187,9 @@ void drawGraph(float width, float height) {
     const double med = g_live.medianMs > 0 ? g_live.medianMs : 16.7;
     double scale = med * 3 > maxMs ? med * 3 : maxMs;
     if (scale > 100) scale = 100;
-    const ImU32 okC = ImGui::GetColorU32(st ? col(st->accent) : ImVec4(0.3f, 0.8f, 1, 1));
-    const ImU32 badC = ImGui::GetColorU32(st ? col(st->bad) : ImVec4(1, 0.3f, 0.3f, 1));
-    const ImU32 lineC = ImGui::GetColorU32(ImVec4(1, 1, 1, 0.25f));
+    const ImU32 okC = ck::u32(pal.accent);
+    const ImU32 badC = ck::u32(pal.bad);
+    const ImU32 lineC = ck::u32(pal.muted, 0.45f);
     const float y2 = p.y + height - static_cast<float>(2 * med / scale * height);
     if (y2 > p.y) dl->AddLine(ImVec2(p.x, y2), ImVec2(p.x + width, y2), lineC); // 2x median: the stutter line
     for (size_t i = 0; i < fr.size(); i++) {
@@ -1193,10 +1223,10 @@ void HORIZON_CALL drawOverlayPanel(void*) {
     }
     std::string l1, l2;
     if (g_reqFromLauncher && bannerLines(l1, l2)) {
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", l1.c_str());
+        ImGui::TextColored(ck::palette(g_host).warn, "%s", l1.c_str());
         if (!l2.empty()) ImGui::TextDisabled("%s", l2.c_str());
     } else if (g_bench != Bench::Idle) {
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Benchmark: %s", g_benchStatus.c_str());
+        ImGui::TextColored(ck::palette(g_host).warn, "Benchmark: %s", g_benchStatus.c_str());
     }
 }
 
@@ -1270,10 +1300,13 @@ void drawBanner() {
     const float pad = 8 * sc, gap = l2.empty() ? 0 : 2 * sc;
     const float w = (s1.x > s2.x ? s1.x : s2.x) + 2 * pad, h = s1.y + gap + s2.y + 2 * pad;
     const ImVec2 p0((screen.x - w) * 0.5f, 40 * sc);
-    dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(16, 18, 24, 225), st ? st->radius : 6 * sc);
-    dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(255, 204, 77, 200), st ? st->radius : 6 * sc, 0, 1.5f * sc);
-    dl->AddText(ImVec2(p0.x + (w - s1.x) * 0.5f, p0.y + pad), IM_COL32(255, 214, 102, 255), l1.c_str());
-    if (!l2.empty()) dl->AddText(ImVec2(p0.x + (w - s2.x) * 0.5f, p0.y + pad + s1.y + gap), IM_COL32(220, 224, 232, 255), l2.c_str());
+    // a widget box of the theme with a warning edge
+    const ck::Look L = ck::look(g_host);
+    const ck::Palette pal = ck::palette(L);
+    dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), ck::u32(pal.bg2, 0.9f), L.radiusWidget);
+    dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), ck::u32(pal.warn, 0.8f), L.radiusWidget, 0, 1.5f * sc);
+    dl->AddText(ImVec2(p0.x + (w - s1.x) * 0.5f, p0.y + pad), ck::u32(pal.warn), l1.c_str());
+    if (!l2.empty()) dl->AddText(ImVec2(p0.x + (w - s2.x) * 0.5f, p0.y + pad + s1.y + gap), ck::u32(pal.text2), l2.c_str());
 }
 
 void registerOverlay() {
@@ -1294,28 +1327,36 @@ void registerOverlay() {
     g_host->register_panel(g_host->plugin, &d);
 }
 
-bool checkbox(const char* label, int* v, const char* key) {
-    bool b = *v != 0;
-    if (!ImGui::Checkbox(label, &b)) return false;
-    *v = b ? 1 : 0;
+// A switch row for an int setting: saves the key when flipped.
+bool swRow(const char* label, int* v, const char* key, const char* help, const char* status = nullptr, bool enabled = true) {
+    if (!ck::switchRowInt(g_host, label, v, help, status, enabled)) return false;
     saveInt(key, *v);
     return true;
 }
-void hint(const char* text) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
-}
-// A muted line that wraps at the window edge (pop-outs, small windows).
-void dimWrapped(const char* fmt, ...) {
-    char b[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(b, sizeof(b), fmt, ap);
-    va_end(ap);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-    ImGui::TextWrapped("%s", b);
-    ImGui::PopStyleColor();
+
+// "CPU profile": who uses the game's main thread (cpuprof.h). The report goes next to the bench files when the
+// sampler is done; the menu shows the top three modules.
+std::string g_cpuResult;
+
+void cpuProfileCollect() {
+    std::vector<perf::cpuprof::Sample> samples;
+    std::vector<double> frames;
+    std::vector<perf::cpuprof::ModuleInfo> modules;
+    if (!perf::cpuprof::take(&samples, &frames, &modules)) return;
+    perf::cpuprof::Analysis a = perf::cpuprof::analyze(samples, frames, modules, 50.0);
+    const HorizonGameInfo* gi = g_host && g_host->game_info ? g_host->game_info() : nullptr;
+    a.exeTimestamp = gi ? gi->exe_timestamp : 0;
+    const auto name = [&modules](uint32_t addr) { return perf::cpuprof::nameOf(modules, addr); };
+    const std::wstring dir = g_data + L"bench\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring base = dir + widen(stampNow() + "_" + perf::cpuprof::kind());
+    const bool ok = writeFile(base + L".json", perf::cpuprof::reportJson(a, modules, name)) &&
+                    writeFile(base + L".csv", perf::cpuprof::reportCsv(a, modules, name)) &&
+                    writeFile(base + L"_samples.csv", perf::cpuprof::samplesCsv(samples, frames, modules));
+    const std::string top = perf::cpuprof::summaryLine(a, modules);
+    g_cpuResult = ok ? "Saved: " + top : "Not written";
+    logf(ok ? HORIZON_LOG_INFO : HORIZON_LOG_WARN, "cpu profile: %d samples, %d frames, %d spikes over %.0f ms; top: %s", a.samples, a.frames,
+         static_cast<int>(a.spikes.size()), a.spikeMs, top.c_str());
 }
 
 void exportLast60() {
@@ -1332,7 +1373,7 @@ void exportLast60() {
 // Cpu/Gpu synchro: the game waits for the GPU after each frame (Immediate by default in all five games). The choice
 // shows what the game runs with now; ESWC/Sunrise/Original also keep it for the next start (their text config file),
 // TMNF/TMUF only for this session (their config is a compressed binary file: the launcher sets it).
-void drawGpuSync(float fieldW) {
+void drawGpuSync() {
     using namespace perf::gpusync;
     static const int kChoices[3] = {kImmediate, kHalfFrame, kOneFrame};
     const Live live = readLive(gameViewport(), g_game);
@@ -1340,69 +1381,64 @@ void drawGpuSync(float fieldW) {
     const bool canLive = live.verified && gsLiveAllowed();
     const bool canPick = forever ? canLive : true; // ESWC/Sunrise/Original: the file at least
     const int shown = live.verified && live.value >= 0 ? live.value : (!forever ? g_gsFile : -1);
-    ImGui::BeginDisabled(!canPick || g_gsPending >= 0);
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::BeginCombo("Cpu/Gpu synchro", shown >= 0 ? name(shown) : "Unknown")) {
+    std::string help = "More FPS, about one frame more input delay.";
+    std::string status;
+    if (forever) {
+        if (!gsLiveAllowed()) {
+            status = "Not changed here";
+            help += " Competition Patch: set it in TM Horizon or TmForeverLauncher > Advanced.";
+        } else if (!live.verified) {
+            status = "Not on this exe";
+            help += " Set it in TM Horizon or TmForeverLauncher > Advanced.";
+        } else {
+            status = "This session only";
+            help += " To keep it: TM Horizon or TmForeverLauncher > Advanced.";
+        }
+    } else {
+        if (!live.verified) status = "Next start only";
+        else if (g_gsFile >= 0 && g_gsFile != live.value) status = std::string("Next start: ") + name(g_gsFile);
+    }
+    const bool enabled = canPick && g_gsPending < 0;
+    if (ck::comboRowBegin(g_host, "Cpu/Gpu synchro", shown >= 0 ? name(shown) : "Unknown", help.c_str(), status.c_str(), enabled)) {
         for (int v : kChoices)
             if (ImGui::Selectable(name(v), v == shown) && v != shown) g_gsPending = v;
-        ImGui::EndCombo();
+        ck::comboRowEnd(g_host);
     }
-    ImGui::EndDisabled();
-    hint("More FPS, about one frame more input delay.");
-    if (forever) {
-        if (!gsLiveAllowed()) dimWrapped("Competition Patch: not changed here. Set it in TM Horizon or TmForeverLauncher > Advanced.");
-        else if (!live.verified) dimWrapped("Not on this exe (%s). Set it in TM Horizon or TmForeverLauncher > Advanced.", live.why.c_str());
-        else dimWrapped("This session only. To keep it: TM Horizon or TmForeverLauncher > Advanced.");
-    } else {
-        if (!live.verified) dimWrapped("Next start only (%s).", live.why.c_str());
-        else if (g_gsFile >= 0 && g_gsFile != live.value) dimWrapped("Next start: %s", name(g_gsFile));
-    }
-    if (!g_gsNote.empty()) dimWrapped("%s", g_gsNote.c_str());
+    if (!g_gsNote.empty()) ck::note(g_host, "%s", g_gsNote.c_str());
 }
 
 // The options one by one (Custom). Every change is also the new Custom set.
-void drawCustomOptions(float fieldW) {
+void drawCustomOptions() {
     const perf::SeriesOptions before = currentOptions();
-    ImGui::SeparatorText("Options");
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::InputInt("FPS limit", &S.limitFps, 10, 30)) {
+    if (ck::stepperRow(g_host, "FPS limit", &S.limitFps, 0, 1000, 10, "0 = off. Waits after Present for steadier frames.", nullptr, "fps")) {
         if (S.limitFps < 0) S.limitFps = 0;
         if (S.limitFps > 0 && S.limitFps < 30) S.limitFps = 30;
         if (S.limitFps > 1000) S.limitFps = 1000;
         saveInt("limit_fps", S.limitFps);
         applyProcessOptions();
     }
-    hint("0 = off. Waits after Present for steadier frames.");
     static const char* kVsync[] = {"Default", "Off", "On"};
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::Combo("V-Sync", &S.vsync, kVsync, 3)) saveInt("vsync", S.vsync);
-    hint("Applies at the next start or Alt+Enter.");
-    ImGui::BeginDisabled(!callsAllowed() || perf::d3d::filterBlockedWhy()[0] != 0);
-    if (checkbox("Skip repeated states", &S.filter, "filter")) applyProcessOptions();
-    ImGui::EndDisabled();
-    hint("Experimental: drops state calls that repeat the value.");
-    if (perf::d3d::filterBlockedWhy()[0]) dimWrapped("Off: %s", perf::d3d::filterBlockedWhy());
-    if (checkbox("Fine timer (0.5 ms)", &S.fineTimer, "fine_timer")) applyProcessOptions();
-    hint("0.5 ms instead of the game's 1 ms.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("Now %.2f ms", perf::sys::currentTimerMs());
-    if (checkbox("No power throttling", &S.powerThrottlingOff, "power_throttling_off")) applyProcessOptions();
-    hint("No EcoQoS slowdown in the background.");
+    if (ck::comboRow(g_host, "V-Sync", &S.vsync, kVsync, 3, "Applies at the next start or Alt+Enter.")) saveInt("vsync", S.vsync);
+    {
+        const bool blocked = !callsAllowed() || perf::d3d::filterBlockedWhy()[0] != 0;
+        std::string why = perf::d3d::filterBlockedWhy()[0] ? std::string("Off: ") + perf::d3d::filterBlockedWhy() : std::string();
+        if (swRow("Skip repeated states", &S.filter, "filter", "Experimental: drops state calls that repeat the value.", why.c_str(), !blocked))
+            applyProcessOptions();
+    }
+    char now[32];
+    snprintf(now, sizeof(now), "Now %.2f ms", perf::sys::currentTimerMs());
+    if (swRow("Fine timer (0.5 ms)", &S.fineTimer, "fine_timer", "0.5 ms instead of the game's 1 ms.", now)) applyProcessOptions();
+    if (swRow("No power throttling", &S.powerThrottlingOff, "power_throttling_off", "No EcoQoS slowdown in the background."))
+        applyProcessOptions();
     static const char* kPrio[] = {"Default", "Above normal", "High"};
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::Combo("Priority", &S.priority, kPrio, 3)) {
+    if (ck::comboRow(g_host, "Priority", &S.priority, kPrio, 3)) {
         saveInt("priority", S.priority);
         applyProcessOptions();
     }
     static const char* kAff[] = {"All", "All but CPU 0", "P-cores"};
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::Combo("CPU cores", &S.affinity, kAff, 3)) {
+    if (ck::comboRow(g_host, "CPU cores", &S.affinity, kAff, 3, nullptr, S.affinity ? perf::sys::affinityNote() : nullptr)) {
         saveInt("affinity", S.affinity);
         applyProcessOptions();
-    }
-    if (S.affinity) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", perf::sys::affinityNote());
     }
     if (currentOptions() != before) g_custom = currentOptions();
 }
@@ -1410,10 +1446,14 @@ void drawCustomOptions(float fieldW) {
 void drawMenu() {
     const double now = perf::sys::nowMs();
     refreshLive(now);
-    const HorizonStyle* st = g_host->style();
-    const float sc = st && st->scale > 0 ? st->scale : 1.0f;
-    const float fieldW = 160.0f * sc; // input fields, scaled like the menu
-    if (g_competitionPatch) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Competition Patch: call counts off");
+    const float sc = ck::uiScale(g_host);
+    const ck::Palette pal = ck::palette(g_host);
+    if (g_competitionPatch) {
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.warn);
+        ImGui::TextUnformatted("Competition Patch: call counts off");
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(0, 4.0f * sc));
+    }
 
     // the choice: Smooth / Low latency set the options, Custom shows them
     {
@@ -1421,11 +1461,14 @@ void drawMenu() {
         static const char* kTip[] = {"Frame limit at the refresh rate, V-Sync as the game has it.",
                                      "Frame limit at the refresh rate, V-Sync off.", "Your own options."};
         int pick = S.preset;
-        for (int i = 0; i < 3; i++) {
-            if (i) ImGui::SameLine();
-            ImGui::RadioButton(kPreset[i], &pick, i);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTip[i]);
+        std::string status;
+        if (S.preset != perf::PresetCustom) {
+            char b[160];
+            if (S.limitFps) snprintf(b, sizeof(b), "Limit %d fps (%d Hz), V-Sync %s", S.limitFps, g_refreshHz, S.vsync == 1 ? "off" : "game");
+            else snprintf(b, sizeof(b), "No limit, V-Sync %s", S.vsync == 1 ? "off" : "game");
+            status = b;
         }
+        ck::segmentedRow(g_host, "Preset", &pick, kPreset, 3, kTip, nullptr, status.c_str());
         if (pick != S.preset) {
             const int vsyncBefore = S.vsync;
             S.preset = pick;
@@ -1436,147 +1479,178 @@ void drawMenu() {
             logf(HORIZON_LOG_INFO, "preset %s: limit %d fps, V-Sync %s, priority %d", kPreset[pick], S.limitFps,
                  S.vsync == 0 ? "as the game" : S.vsync == 1 ? "off" : "on", S.priority);
         }
-        if (S.preset != perf::PresetCustom) {
-            if (S.limitFps) dimWrapped("Limit %d fps (%d Hz)   V-Sync %s   Above normal", S.limitFps, g_refreshHz, S.vsync == 1 ? "off" : "game");
-            else dimWrapped("No limit (refresh rate unknown)   V-Sync %s   Above normal", S.vsync == 1 ? "off" : "game");
-        }
-        if (g_vsyncPending) dimWrapped("V-Sync: next start or Alt+Enter");
+        if (g_vsyncPending) ck::note(g_host, "V-Sync: next start or Alt+Enter");
         // the cap in effect now, and whether it takes anything away (it only waits when the game is faster)
         if (S.limitFps > 0 && g_live.frames) {
-            if (g_live.sleepMsAvg >= 0.05) dimWrapped("Cap %d fps: waits %.2f ms a frame", S.limitFps, g_live.sleepMsAvg);
-            else dimWrapped("Cap %d fps: game below it, no wait", S.limitFps);
+            if (g_live.sleepMsAvg >= 0.05) ck::note(g_host, "Cap %d fps: waits %.2f ms a frame", S.limitFps, g_live.sleepMsAvg);
+            else ck::note(g_host, "Cap %d fps: game below it, no wait", S.limitFps);
         }
     }
+    ImGui::Dummy(ImVec2(0, 6.0f * sc));
+
+    const ck::Look L = ck::look(g_host);
+    if (!ck::beginTabs(L, "##perf_tabs")) return;
 
     // smoothing switches: independent of the choice above, all off by default (docs/performance-smooth.md)
-    ImGui::SeparatorText("Smoothing");
-    if (checkbox("Pin thread", &S.threadCores, "thread_cores")) {
-        g_custom.threadCores = S.threadCores;
-        applyProcessOptions();
-    }
-    hint("Keeps the game thread on performance cores. Hybrid CPUs only.");
-    if (S.threadCores && perf::sys::threadCoresNote()[0]) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", perf::sys::threadCoresNote());
-    }
-    if (checkbox("Timer 1 ms", &S.timer1ms, "timer_1ms")) {
-        g_custom.timer1ms = S.timer1ms;
-        applyProcessOptions();
-    }
-    hint("1 ms timer, no power throttling. ESWC and Original never set it.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("Now %.2f ms", perf::sys::currentTimerMs());
-    if (checkbox("MMCSS", &S.mmcss, "mmcss")) {
-        g_custom.mmcss = S.mmcss;
-        applyProcessOptions();
-    }
-    hint("Windows schedules the game thread as a game.");
-    if (S.mmcss && perf::sys::mmcssNote()[0]) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", perf::sys::mmcssNote());
-    }
-    if (legacyGame()) {
-        if (checkbox("Shader cache", &S.shaderCache, "shader_cache")) shaderCacheApply();
-        hint("Keeps compiled shaders on disk. No compile stutter when a map runs again.");
-        if (shaderCacheNote()[0]) {
-            dimWrapped("Off: %s", shaderCacheNote());
-        } else if (S.shaderCache && perf::shadercache::active()) {
-            const perf::shadercache::Stats cs = perf::shadercache::peek();
-            dimWrapped("Now: %u from cache, %u compiled", cs.hits, cs.misses);
+    if (ck::tabItem(L, "Smoothing")) {
+        if (swRow("Pin thread", &S.threadCores, "thread_cores", "Keeps the game thread on performance cores. Hybrid CPUs only.",
+                  S.threadCores ? perf::sys::threadCoresNote() : nullptr)) {
+            g_custom.threadCores = S.threadCores;
+            applyProcessOptions();
         }
+        char nowTimer[32];
+        snprintf(nowTimer, sizeof(nowTimer), "Now %.2f ms", perf::sys::currentTimerMs());
+        if (swRow("Timer 1 ms", &S.timer1ms, "timer_1ms", "1 ms timer, no power throttling. ESWC and Original never set it.", nowTimer)) {
+            g_custom.timer1ms = S.timer1ms;
+            applyProcessOptions();
+        }
+        if (swRow("MMCSS", &S.mmcss, "mmcss", "Windows schedules the game thread as a game.", S.mmcss ? perf::sys::mmcssNote() : nullptr)) {
+            g_custom.mmcss = S.mmcss;
+            applyProcessOptions();
+        }
+        if (legacyGame()) {
+            std::string st;
+            if (shaderCacheNote()[0]) {
+                st = std::string("Off: ") + shaderCacheNote();
+            } else if (S.shaderCache && perf::shadercache::active()) {
+                const perf::shadercache::Stats cs = perf::shadercache::peek();
+                char b[96];
+                snprintf(b, sizeof(b), "%u from cache, %u compiled", cs.hits, cs.misses);
+                st = b;
+            }
+            if (swRow("Shader cache", &S.shaderCache, "shader_cache",
+                      "Keeps compiled shaders on disk. No compile stutter when a map runs again.", st.c_str()))
+                shaderCacheApply();
+        }
+        drawGpuSync();
+        ImGui::EndTabItem();
     }
-    drawGpuSync(fieldW);
 
-    ImGui::SeparatorText("Measure");
-    ImGui::TextWrapped("10 s: %.0f fps   1%% %.0f   0.1%% %.0f   Stutters %u", g_live.avgFps, g_live.low1Fps, g_live.low01Fps,
-                       static_cast<unsigned>(g_live.stutters));
-    dimWrapped("Game %.2f   Present %.2f   Wait %.2f ms", g_live.cpuMsAvg, g_live.presentMsAvg, g_live.sleepMsAvg);
-    {
-        const std::string hooks = hookCostText(g_liveHookCalls);
-        if (!hooks.empty()) dimWrapped("Hooks: %s", hooks.c_str());
+    if (ck::tabItem(L, "Measure")) {
+        auto f0 = [](double v) {
+            char b[32];
+            snprintf(b, sizeof(b), "%.0f", v);
+            return std::string(b);
+        };
+        auto f2 = [](double v) {
+            char b[32];
+            snprintf(b, sizeof(b), "%.2f", v);
+            return std::string(b);
+        };
+        ck::sectionHeading(g_host, "Last 10 seconds", true);
+        ck::statTiles(g_host, {{"FPS", f0(g_live.avgFps)},
+                               {"1 % low", f0(g_live.low1Fps)},
+                               {"0.1 % low", f0(g_live.low01Fps)},
+                               {"Stutters", std::to_string(static_cast<unsigned>(g_live.stutters))}});
+        ck::statTiles(g_host, {{"Game ms", f2(g_live.cpuMsAvg)}, {"Present ms", f2(g_live.presentMsAvg)}, {"Wait ms", f2(g_live.sleepMsAvg)}});
+        {
+            const std::string hooks = hookCostText(g_liveHookCalls);
+            if (!hooks.empty()) ck::note(g_host, "Hooks: %s", hooks.c_str());
+        }
+        ck::sectionHeading(g_host, "Display");
+        if (swRow("Frame-time window", &S.overlay, "overlay", "FPS, lows and a frame graph on screen.")) registerOverlay();
+        if (swRow("Count Direct3D calls", &S.count, "count", "Calls per frame; costs a little time.", nullptr, callsAllowed())) {
+            g_custom.count = S.count;
+            applyProcessOptions();
+        }
+        if (S.count) swRow("In window", &S.overlayCalls, "overlay_calls", nullptr);
+        if (perf::d3d::attached()) {
+            const auto& f = perf::d3d::facts();
+            ck::note(g_host, "Device 0x%08lx  %s%s%s", static_cast<unsigned long>(f.behaviorFlags), f.pure ? "pure, " : "",
+                     f.mixed ? "mixed VP" : f.software ? "software VP" : "hardware VP", f.multithreaded ? ", multithreaded" : "");
+            if (g_ring.size() && g_ring.newest().hasCalls && g_ring.newest().calls.drawsSoftwareVP)
+                ck::note(g_host, "Software-VP draws: %u per frame", g_ring.newest().calls.drawsSoftwareVP);
+        }
+        if (ck::buttonRow(g_host, "Last 60 s", "Save CSV", "CSV in the bench folder.")) exportLast60();
+        if (!g_lastResult.empty()) ck::note(g_host, "%s", g_lastResult.c_str());
+        {
+            // read only: samples where the game thread is, ~1000 times a second; also with the Competition Patch
+            const bool on = perf::cpuprof::running();
+            char status[48] = "";
+            if (on) snprintf(status, sizeof(status), "%.0f / 30 s", perf::cpuprof::elapsed());
+            if (ck::buttonRow(g_host, "CPU profile", on ? "Stop" : "Start 30 s", "Which mod uses the game's time. Saved in the bench folder.",
+                              on ? status : nullptr, on || g_gameThread != 0)) {
+                if (on) perf::cpuprof::stop();
+                else if (perf::cpuprof::start(g_gameThread, 30.0)) {
+                    g_cpuResult.clear();
+                    logf(HORIZON_LOG_INFO, "cpu profile: started on thread %lu (30 s)", static_cast<unsigned long>(g_gameThread));
+                } else {
+                    g_cpuResult = std::string("Could not start: ") + perf::cpuprof::lastError();
+                    logf(HORIZON_LOG_WARN, "cpu profile: could not start: %s", perf::cpuprof::lastError());
+                }
+            }
+            if (!g_cpuResult.empty()) ck::note(g_host, "%s", g_cpuResult.c_str());
+            swRow("Profile the game start", &S.profStart, "prof_start", "From the start to the main menu, at the next start.");
+            swRow("Profile the next Reset", &S.profReset, "prof_reset", "Window to fullscreen, a new size, Alt+Tab.");
+        }
+        ImGui::EndTabItem();
     }
-    if (checkbox("Frame-time window", &S.overlay, "overlay")) registerOverlay();
-    hint("FPS, lows and a frame graph on screen.");
-    ImGui::BeginDisabled(!callsAllowed());
-    if (checkbox("Count Direct3D calls", &S.count, "count")) {
-        g_custom.count = S.count;
-        applyProcessOptions();
-    }
-    ImGui::EndDisabled();
-    hint("Calls per frame; costs a little time.");
-    if (S.count) {
-        ImGui::SameLine();
-        checkbox("In window", &S.overlayCalls, "overlay_calls");
-    }
-    if (perf::d3d::attached()) {
-        const auto& f = perf::d3d::facts();
-        dimWrapped("Device 0x%08lx  %s%s%s", static_cast<unsigned long>(f.behaviorFlags), f.pure ? "pure, " : "",
-                   f.mixed ? "mixed VP" : f.software ? "software VP" : "hardware VP", f.multithreaded ? ", multithreaded" : "");
-        if (g_ring.size() && g_ring.newest().hasCalls && g_ring.newest().calls.drawsSoftwareVP)
-            dimWrapped("Software-VP draws: %u per frame", g_ring.newest().calls.drawsSoftwareVP);
-    }
-    if (ImGui::Button("Save last 60 s")) exportLast60();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("CSV in the bench folder.");
 
-    ImGui::SeparatorText("Benchmark");
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::SliderInt("Seconds", &S.benchSeconds, 10, 120)) saveInt("bench_seconds", S.benchSeconds);
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::InputText("Label", S.benchLabel, sizeof(S.benchLabel))) g_host->set_string(g_host->plugin, "bench_label", S.benchLabel);
-    if (requestWaiting()) {
-        if (ImGui::Button("Start series")) g_keyEdge = true;
-        ImGui::SameLine();
-        ImGui::TextDisabled("Request waiting");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open the scene first.");
-    } else if (g_reqFromLauncher && g_bench != Bench::Idle) {
-        if (ImGui::Button("Stop")) g_keyEdge = true;
-    } else if (ImGui::Button(g_bench == Bench::Idle ? "Start" : "Stop")) {
-        startManualBench();
+    if (ck::tabItem(L, "Benchmark")) {
+        if (ck::sliderRow(g_host, "Seconds", &S.benchSeconds, 10, 120, "%d s")) saveInt("bench_seconds", S.benchSeconds);
+        if (ck::textRow(g_host, "Label", S.benchLabel, sizeof(S.benchLabel))) g_host->set_string(g_host->plugin, "bench_label", S.benchLabel);
+        const char* hk = g_benchHotkey ? g_host->hotkey_text(g_host->plugin, g_benchHotkey) : "";
+        std::string keyText = hk && *hk ? std::string("Key: ") + hk : std::string();
+        if (requestWaiting()) {
+            if (ck::buttonRow(g_host, "Run", "Start series", "Open the scene first.", "Request waiting")) g_keyEdge = true;
+        } else if (g_reqFromLauncher && g_bench != Bench::Idle) {
+            if (ck::buttonRow(g_host, "Run", "Stop", nullptr, keyText.c_str())) g_keyEdge = true;
+        } else if (ck::buttonRow(g_host, "Run", g_bench == Bench::Idle ? "Start" : "Stop", nullptr, keyText.c_str())) {
+            startManualBench();
+        }
+        if (!g_benchStatus.empty()) ck::note(g_host, "%s", g_benchStatus.c_str());
+        if (!g_lastResult.empty()) ck::note(g_host, "%s", g_lastResult.c_str());
+        ImGui::EndTabItem();
     }
-    const char* hk = g_benchHotkey ? g_host->hotkey_text(g_host->plugin, g_benchHotkey) : "";
-    if (hk && *hk) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("Key: %s", hk);
-    }
-    if (!g_benchStatus.empty()) ImGui::TextWrapped("%s", g_benchStatus.c_str());
-    if (!g_lastResult.empty()) dimWrapped("%s", g_lastResult.c_str());
 
-    if (S.preset == perf::PresetCustom) drawCustomOptions(fieldW);
-
-    ImGui::SeparatorText("Hang log");
-    if (checkbox("Log stalls", &S.hangLog, "hang_log")) applyProcessOptions();
-    hint("Writes hangs.log on long stalls, never in a race.");
-    ImGui::SetNextItemWidth(fieldW);
-    if (ImGui::SliderInt("After (ms)", &S.hangMs, 500, 5000)) {
-        saveInt("hang_ms", S.hangMs);
-        applyProcessOptions();
+    if (S.preset == perf::PresetCustom && ck::tabItem(L, "Options")) {
+        drawCustomOptions();
+        ImGui::EndTabItem();
     }
-    const perf::stall::Last ls = perf::stall::last();
-    if (ls.count) dimWrapped("Stalls: %d, last %.1f s in %s", ls.count, ls.seconds, ls.top[0] ? ls.top : "-");
 
-    ImGui::SeparatorText("Engine and memory");
-    const EngineView ev = readEngine();
-    if (ev.ok) {
-        dimWrapped("Engine FPS %.0f   Adaptive view %s (%u fps)", ev.averageFps, ev.targetFpsEnable < 0 ? "?" : ev.targetFpsEnable ? "on" : "off",
-                   ev.targetFps);
-    } else {
-        dimWrapped("Engine: no data");
+    if (ck::tabItem(L, "System")) {
+        ck::sectionHeading(g_host, "Hang log", true);
+        if (swRow("Log stalls", &S.hangLog, "hang_log", "Writes hangs.log on long stalls, never in a race.")) applyProcessOptions();
+        if (ck::sliderRow(g_host, "After", &S.hangMs, 500, 5000, "%d ms")) {
+            saveInt("hang_ms", S.hangMs);
+            applyProcessOptions();
+        }
+        const perf::stall::Last ls = perf::stall::last();
+        if (ls.count) ck::note(g_host, "Stalls: %d, last %.1f s in %s", ls.count, ls.seconds, ls.top[0] ? ls.top : "-");
+
+        ck::sectionHeading(g_host, "Engine and memory");
+        const EngineView ev = readEngine();
+        const perf::sys::Memory m = perf::sys::memory();
+        char b1[48], b2[48], b3[48];
+        snprintf(b1, sizeof(b1), "%.0f", ev.ok ? ev.averageFps : 0.0);
+        snprintf(b2, sizeof(b2), "%.0f MB", m.privateMB);
+        snprintf(b3, sizeof(b3), "%.0f / %.0f MB", m.addressSpaceUsedMB, m.addressSpaceTotalMB);
+        ck::statTiles(g_host, {{"Engine FPS", ev.ok ? b1 : "-"}, {"Memory", b2}, {"Address space", b3}});
+        if (ev.ok)
+            ck::note(g_host, "Adaptive view %s (%u fps)", ev.targetFpsEnable < 0 ? "?" : ev.targetFpsEnable ? "on" : "off", ev.targetFps);
+        else
+            ck::note(g_host, "Engine: no data");
+        ck::rowBegin(g_host, "Large address aware", m.largeAddressAware ? "The game can use up to 4 GB of memory." : "The game can use only 2 GB of memory.");
+        {
+            const char* t = m.largeAddressAware ? "Yes" : "No";
+            const float w = ImGui::CalcTextSize(t).x;
+            ck::rowControl(w, ImGui::GetFontSize());
+            ImGui::TextUnformatted(t);
+        }
+        ck::rowEnd(g_host);
+        char folder[300];
+        WideCharToMultiByte(CP_UTF8, 0, g_data.c_str(), -1, folder, sizeof(folder), nullptr, nullptr);
+        ck::note(g_host, "Files: %s", folder);
+        ImGui::EndTabItem();
     }
-    const perf::sys::Memory m = perf::sys::memory();
-    dimWrapped("Memory %.0f MB   Address space %.0f / %.0f MB", m.privateMB, m.addressSpaceUsedMB, m.addressSpaceTotalMB);
-    ImGui::TextDisabled("Large address aware: %s", m.largeAddressAware ? "yes" : "no");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", m.largeAddressAware ? "The game can use up to 4 GB of memory." : "The game can use only 2 GB of memory.");
-    char folder[300];
-    WideCharToMultiByte(CP_UTF8, 0, g_data.c_str(), -1, folder, sizeof(folder), nullptr, nullptr);
-    dimWrapped("Files: %s", folder);
+    ck::endTabs();
 }
 
 const HorizonPluginInfo kInfo = {
     HORIZON_ABI,
     "performance",
     "Horizon Performance",
-    "0.1.0",
+    "0.2.0",
     HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL | HORIZON_GAME_TMNF | HORIZON_GAME_TMUF,
     HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_DEVICE | HORIZON_CAP_GAME_EVENTS | HORIZON_CAP_GAME_CONTROL,
     HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,
@@ -1620,6 +1694,11 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         if (g_userFolder.back() != L'\\' && g_userFolder.back() != L'/') g_userFolder += L'\\';
     }
     perf::stall::start(g_data.c_str(), gameFolder.c_str(), gi ? gi->exe_timestamp : 0);
+    // "Profile the game start": the thread loading the plugins is the game's main thread (checked at the first Present)
+    if (S.profStart && perf::cpuprof::start(GetCurrentThreadId(), 120.0, "startprofile")) {
+        g_startProfileTid = GetCurrentThreadId();
+        logf(HORIZON_LOG_INFO, "cpu profile: game start profile started (until the main menu, at most 120 s)");
+    }
     perf::stall::note("Horizon Performance started on %s (host %s, %s)", g_gameKey.c_str(), gi && gi->host_version ? gi->host_version : "?",
                       g_competitionPatch ? "Competition Patch loaded" : "no Competition Patch");
     applyProcessOptions();
@@ -1650,6 +1729,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
     perf::shadercache::uninstall();
     if (g_series.active()) g_series.abort("the game was closed", g_seriesIO);
     perf::stall::stop();
+    perf::cpuprof::stop();
     perf::d3d::detach();
     perf::sys::setFineTimer(false);
     perf::sys::setTimer1ms(false);
@@ -1673,6 +1753,8 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
     case HORIZON_EVENT_GAME_STATE: {
         const int s = static_cast<int>(e->game_state);
         perf::stall::setState(stateName(s), s == HORIZON_STATE_SOLO_RACE || s == HORIZON_STATE_NET_RACE);
+        // the game start profile ends at the first main menu
+        if (s == HORIZON_STATE_MAIN_MENU && perf::cpuprof::running() && strcmp(perf::cpuprof::kind(), "startprofile") == 0) perf::cpuprof::stop();
         perf::stall::note("state: %s", stateName(s));
         settleFor(1000);
         logf(HORIZON_LOG_INFO, "timeline: %s at %.1f s after the game started", stateName(s), t);

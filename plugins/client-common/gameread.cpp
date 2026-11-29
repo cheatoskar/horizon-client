@@ -267,6 +267,27 @@ bool Reader::bestGhost(Mem& m, GhostTimes* out) const {
     return out->raceTime > 0;
 }
 
+bool Reader::raceGhosts(Mem& m, std::vector<GhostTimes>* out) const {
+    out->clear();
+    if (!run_.raceObj || L_.raceGhosts < 0 || L_.ghostTime < 0 || L_.ghostCps < 0) return false;
+    uint32_t n = 0;
+    if (!m.get(run_.raceObj + static_cast<uintptr_t>(L_.raceGhosts), &n) || n > 64) return false;
+    if (n == 0) return true;
+    uintptr_t items = 0;
+    if (!m.ptr(run_.raceObj, L_.raceGhosts + 4, &items)) return false;
+    for (uint32_t i = 0; i < n; i++) {
+        GhostTimes gt;
+        uintptr_t g = 0;
+        int32_t t = -1;
+        if (m.ptr(items, static_cast<int>(i * 4), &g) && m.isKind(g, "CGameCtnGhost") && m.get(g + static_cast<uintptr_t>(L_.ghostTime), &t)) {
+            gt.raceTime = t;
+            if (!readTimes(m, g + static_cast<uintptr_t>(L_.ghostCps), &gt.cps)) gt.cps.clear();
+        }
+        out->push_back(gt);
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- live game
 namespace {
 bool sehCopy(void* dst, const void* src, size_t n) {

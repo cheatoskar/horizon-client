@@ -56,7 +56,9 @@ using LinkSender = std::function<bool(const std::string& link)>;
 
 class Net {
 public:
-    ~Net() { stop(); }
+    // At process exit (the game quits with ExitProcess, the plugin's Shutdown never runs) nothing is closed or joined:
+    // WinHttpCloseHandle and join() would wait for threads that are gone. Normal unloads stop as before.
+    ~Net();
     void configure(const std::string& userAgent, int apiGapMs, int imageGapMs);
     void setFetcher(Fetcher f) { fetcher_ = std::move(f); }
     void setLinkSender(LinkSender s) { linkSender_ = std::move(s); }

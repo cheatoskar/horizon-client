@@ -22,11 +22,12 @@
 #include "horizon_imgui.h"
 #include "horizon_plugin.h"
 #include "gs_game.h"
+#include "gs_window.h"
 #include "gs_master.h"
 
 namespace {
 
-constexpr char kVersion[] = "1.2.0";
+constexpr char kVersion[] = "1.3.0";
 constexpr char kId[] = "game-settings";
 constexpr char kName[] = "Game settings";
 constexpr char kEswcSha[] = "983bd12724739dcb0f876aeb3a4259154b068940f5167f57ede750ca452d8068";
@@ -43,6 +44,10 @@ gs::WinSize g_sizePref = {0, 0};   // chosen window size (client area), 0 = the 
 gs::WinSize g_sizeWanted = {0, 0}; // asked for in the menu, applied between two frames
 int g_startFrames = 0;             // overlay frames since start: the chosen size is applied once the game runs
 bool g_startSizeDone = false;
+bool g_startPreselected = false;   // fullscreen start: the monitor's mode written before the game's own switch
+bool g_borderlessPref = false;     // Borderless chosen (WindowMode 2): the game starts windowed, then loses its frame
+LONG g_savedStyle = 0, g_savedEx = 0; // the window's style before borderless (restored on the way back)
+RECT g_savedRect = {};
 
 // The game's main window: the largest visible window of the game thread without an owner (call on that thread).
 BOOL CALLBACK pickLargest(HWND h, LPARAM lp) {
@@ -104,16 +109,87 @@ bool resizeWindow(int w, int h) {
     return ok != FALSE;
 }
 
+// The monitor the window is on, in window coordinates (rcMonitor).
+bool monitorRect(HWND w, RECT* r) {
+    HMONITOR m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!m || !GetMonitorInfoW(m, &mi)) return false;
+    *r = mi.rcMonitor;
+    return r->right > r->left && r->bottom > r->top;
+}
+
+// The mode the window is in now (gs::WindowMode), -1 unreadable.
+int currentWindowMode() {
+    bool fs = false;
+    HWND win = gameWindow();
+    RECT mon = {}, client = {};
+    if (!g_game || !g_game->fullscreenNow(&fs)) return -1;
+    if (fs) return gs::kFullscreen;
+    if (!win || !monitorRect(win, &mon) || !GetClientRect(win, &client)) return gs::kWindowed;
+    return gs::windowModeOf(false, GetWindowLongW(win, GWL_STYLE), client.right, client.bottom, mon.right - mon.left, mon.bottom - mon.top);
+}
+
+// Borderless: windowed (the game's own switch when it is fullscreen), the frame off, the window over the whole
+// monitor. The game resets its device to the new client size itself, so the back buffer is the monitor's size.
+bool makeBorderless() {
+    bool fs = false;
+    if (!g_game->fullscreenNow(&fs)) return false;
+    if (fs && !g_game->switchWindowMode(false, 0, 0, 0)) return false; // logged
+    HWND win = gameWindow();
+    RECT mon = {};
+    if (!win || !monitorRect(win, &mon)) return false;
+    const LONG style = GetWindowLongW(win, GWL_STYLE), ex = GetWindowLongW(win, GWL_EXSTYLE);
+    if (style & WS_CAPTION) {
+        g_savedStyle = style;
+        g_savedEx = ex;
+        GetWindowRect(win, &g_savedRect);
+    }
+    SetWindowLongW(win, GWL_STYLE, gs::borderlessStyle(style));
+    SetWindowLongW(win, GWL_EXSTYLE, gs::borderlessExStyle(ex));
+    const BOOL ok = SetWindowPos(win, HWND_TOP, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top,
+                                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    g_host->log(g_host->plugin, ok ? HORIZON_LOG_INFO : HORIZON_LOG_WARN, "borderless %ldx%ld at %ld,%ld %s", mon.right - mon.left,
+                mon.bottom - mon.top, mon.left, mon.top, ok ? "set" : "NOT set");
+    return ok != FALSE;
+}
+
+// Back from borderless to a normal window: the old style and place (or the chosen size, centred).
+void leaveBorderless() {
+    HWND win = gameWindow();
+    if (!win) return;
+    const LONG style = GetWindowLongW(win, GWL_STYLE);
+    if (style & WS_CAPTION) return; // not borderless
+    SetWindowLongW(win, GWL_STYLE, gs::windowedStyle(style, g_savedStyle));
+    SetWindowLongW(win, GWL_EXSTYLE, g_savedStyle ? g_savedEx : (GetWindowLongW(win, GWL_EXSTYLE) | WS_EX_WINDOWEDGE));
+    if (g_savedStyle && g_savedRect.right > g_savedRect.left) {
+        SetWindowPos(win, nullptr, g_savedRect.left, g_savedRect.top, g_savedRect.right - g_savedRect.left, g_savedRect.bottom - g_savedRect.top,
+                     SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    } else {
+        SetWindowPos(win, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        if (g_sizePref.w > 0) resizeWindow(g_sizePref.w, g_sizePref.h);
+        else resizeWindow(1280, 720);
+    }
+    g_host->log(g_host->plugin, HORIZON_LOG_INFO, "borderless off");
+}
+
 // game thread, between two frames (gs::runBetweenFrames)
 void switchWindow(void*) {
     if (!g_game || !g_host || g_windowWanted < 0) return;
     const int mode = g_windowWanted;
     g_windowWanted = -1;
-    int pw = 0, ph = 0, hz = 0;
-    HWND win = gameWindow();
-    if (mode == 1 && !(win && monitorOf(win, &pw, &ph, &hz, nullptr))) pw = ph = hz = 0; // the game's own mode
-    if (!g_game->switchWindowMode(mode == 1, pw, ph, hz)) return; // logged
-    g_prefs.window = mode;
+    if (mode == gs::kBorderless) {
+        if (!makeBorderless()) return;
+    } else {
+        leaveBorderless();
+        bool fs = false;
+        int pw = 0, ph = 0, hz = 0;
+        HWND win = gameWindow();
+        if (mode == 1 && !(win && monitorOf(win, &pw, &ph, &hz, nullptr))) pw = ph = hz = 0; // the game's own mode
+        if (!(g_game->fullscreenNow(&fs) && fs == (mode == 1)) && !g_game->switchWindowMode(mode == 1, pw, ph, hz)) return; // logged
+    }
+    g_borderlessPref = mode == gs::kBorderless;
+    g_prefs.window = mode == gs::kFullscreen ? 1 : 0;
     g_host->set_int(g_host->plugin, "WindowMode", mode);
 }
 
@@ -128,7 +204,42 @@ void sizeWindow(void*) {
 }
 
 void startSize(void*) {
-    if (g_game && g_host && g_sizePref.w > 0) resizeWindow(g_sizePref.w, g_sizePref.h);
+    if (!g_game || !g_host) return;
+    if (g_borderlessPref) makeBorderless();
+    else if (g_sizePref.w > 0) resizeWindow(g_sizePref.w, g_sizePref.h);
+}
+
+// Fullscreen chosen here: the game's own start goes fullscreen in its configured mode (TMO 2026-11-27: 720x480 on a
+// 2560x1440 monitor), the switch in the menu in the monitor's own. Once the game runs, the start is brought to the
+// monitor's mode the same way as the menu's switch (windowed, then fullscreen in the monitor's mode).
+void startFullscreen(void*) {
+    if (!g_game || !g_host) return;
+    bool fs = false;
+    int pw = 0, ph = 0, hz = 0, cw = 0, ch = 0;
+    HWND win = gameWindow();
+    const char* why = nullptr;
+    if (!g_game->fullscreenNow(&fs)) why = "the window mode is not readable";
+    else if (!fs) why = "the game is windowed";
+    else if (!win || !monitorOf(win, &pw, &ph, &hz, nullptr)) why = "no monitor for the game window";
+    else if (!g_game->fsModeOk()) why = "the game's mode list is not checked";
+    if (why) {
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "start: fullscreen check skipped: %s", why);
+        return;
+    }
+    const bool known = g_game->fullscreenModeSize(&cw, &ch);
+    // the back buffer the game really runs in (its mode index may say one thing while the device has another)
+    RECT rc = {};
+    const bool hasRc = GetClientRect(win, &rc) != FALSE;
+    const int bw = hasRc ? rc.right - rc.left : 0, bh = hasRc ? rc.bottom - rc.top : 0;
+    if (known && cw == pw && ch == ph && bw == pw && bh == ph) {
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "start: fullscreen already in the monitor's %dx%d", pw, ph);
+        return;
+    }
+    g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                "start: fullscreen in %dx%d (window %dx%d), asking for the monitor's %dx%d at %d Hz like the menu's switch", cw, ch, bw, bh, pw,
+                ph, hz);
+    if (!g_game->switchWindowMode(false, 0, 0, 0)) return; // logged
+    g_game->switchWindowMode(true, pw, ph, hz);
 }
 
 void logCb(void*, int level, const char* text) {
@@ -231,7 +342,8 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     // no Sounds slider on these games (gs::soundsSliderSupported): a value saved by 1.1.0 stays unused
     g_prefs.sounds = gs::soundsSliderSupported(table) ? clampPct(host->get_int(host->plugin, "Sounds", -1)) : -1;
     const int w = host->get_int(host->plugin, "WindowMode", -1);
-    g_prefs.window = w == 0 || w == 1 ? w : -1;
+    g_prefs.window = w == 0 || w == 1 ? w : w == gs::kBorderless ? 0 : -1; // borderless starts windowed
+    g_borderlessPref = w == gs::kBorderless;
     const int ww = host->get_int(host->plugin, "WindowW", 0), wh = host->get_int(host->plugin, "WindowH", 0);
     if (ww >= 640 && wh >= 480 && ww <= 16384 && wh <= 16384) g_sizePref = {ww, wh};
     g_game->applyStart(g_prefs);
@@ -254,11 +366,34 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
 // Nothing is drawn: once the game runs (a second of frames), the chosen window size is put on the window once.
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (g_startSizeDone || !g_game) return;
-    if (g_sizePref.w <= 0 || g_prefs.window == 1) {
+    const bool fsStart = g_prefs.window == 1;
+    if (!fsStart && g_sizePref.w <= 0 && !g_borderlessPref) {
         g_startSizeDone = true;
         return;
     }
-    if (++g_startFrames < 60) return;
+    ++g_startFrames;
+    // fullscreen start: the monitor's mode into the game's list as soon as there is one, before the game goes fullscreen
+    // itself (TMO 2026-11-27: it did at ~3 s, in its stored 720x480); the switch below then only checks it
+    if (fsStart && !g_startPreselected && g_startFrames % 10 == 1 && g_startFrames < 1200) {
+        bool fs = true;
+        int pw = 0, ph = 0, hz = 0;
+        HWND win = gameWindow();
+        if (g_game->fullscreenNow(&fs) && !fs && win && monitorOf(win, &pw, &ph, &hz, nullptr) && g_game->preselectFullscreenMode(pw, ph, hz)) {
+            g_startPreselected = true;
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "start: fullscreen will use the monitor's %dx%d at %d Hz", pw, ph, hz);
+        }
+    }
+    if (g_startFrames < 60) return;
+    if (fsStart) {
+        // not while the game still loads (its intro and first menu: ~20 s on TMO); the main menu or a race
+        const int gs = g_host && g_host->get_game_state ? g_host->get_game_state() : HORIZON_STATE_MAIN_MENU;
+        if (gs == HORIZON_STATE_LOADING || gs == HORIZON_STATE_UNKNOWN) {
+            g_startSizeDone = g_startFrames > 7200;
+            return;
+        }
+        g_startSizeDone = gs::runBetweenFrames(&startFullscreen, nullptr) || g_startFrames > 7800;
+        return;
+    }
     g_startSizeDone = gs::runBetweenFrames(&startSize, nullptr) || g_startFrames > 600;
 }
 
@@ -287,13 +422,15 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     if (!fsOk) {
         ImGui::TextDisabled("Unavailable");
     } else {
-        static const char* kModes[] = {"Windowed", "Fullscreen"};
-        int mode = fs ? 1 : 0;
-        if (ImGui::Combo("##window", &mode, kModes, 2) && (mode == 1) != fs && g_windowWanted < 0) {
+        static const char* kModes[] = {"Windowed", "Fullscreen", "Borderless"};
+        const int curMode = currentWindowMode() < 0 ? (fs ? 1 : 0) : currentWindowMode();
+        int mode = curMode;
+        if (ImGui::Combo("##window", &mode, kModes, 3) && mode != curMode && g_windowWanted < 0) {
             g_windowWanted = mode;
             if (!gs::runBetweenFrames(&switchWindow, nullptr)) g_windowWanted = -1;
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fullscreen uses your monitor's resolution.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fullscreen and Borderless use your monitor's resolution.");
+        fs = fs || curMode == gs::kBorderless; // the size presets are for a normal window only
 
         // Window size: presets that fit the monitor (windowed only)
         HWND win = gameWindow();

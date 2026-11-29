@@ -33,12 +33,14 @@
 #include "imgui.h"
 #include "horizon_imgui.h"
 #include "horizon_plugin.h"
+#include "common/exit_safe_thread.h"
+#include "../client-common/ckui.h" // the theme's colours and buttons
 
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
 
-constexpr char kVersion[] = "0.1.0";
+constexpr char kVersion[] = "0.1.1";
 constexpr char kId[] = "tmx-upload";
 constexpr int kBasePort = 27311; // same five ports as the 100% TMX mod and the browser extension
 constexpr int kPortTries = 5;
@@ -100,7 +102,7 @@ std::vector<std::string> g_logq;
 
 std::atomic<bool> g_running{false};
 std::atomic<DWORD> g_recheckMs{30000};
-std::thread g_thread;
+horizon::ExitSafeThread g_thread; // TmForever ends with ExitProcess, Shutdown (join) never runs there
 HANDLE g_stop = nullptr;
 std::mutex g_connMu;
 
@@ -900,13 +902,12 @@ void forgetPaired() {
     saveTokensCb(nullptr);
 }
 
-ImVec4 col(const HorizonColor* c, ImVec4 fallback) { return c ? horizon_color(*c) : fallback; }
-
 void drawPairPrompt(const Snap& s) {
     ImGui::Text("%s wants to upload replays.", clientName(s.pairWho));
-    if (ImGui::Button("Allow")) answerPair(true);
+    const ck::Look L = ck::look(g_host);
+    if (ck::button(L, "Allow", ImVec2(0, 0), true)) answerPair(true);
     ImGui::SameLine();
-    if (ImGui::Button("No")) answerPair(false);
+    if (ck::button(L, "No")) answerPair(false);
 }
 
 std::string connectedText(const Snap& s) {
@@ -987,13 +988,15 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         // The mod's site codes; the launcher maps them to the exchange.
         g_site = game == HORIZON_GAME_ESWC ? "tmn" : game == HORIZON_GAME_SUNRISE ? "tms" : game == HORIZON_GAME_ORIGINAL ? "tmo"
                  : game == HORIZON_GAME_TMUF ? "tmuf" : "tmnf";
+        if (*ck::siteCode(host)) g_site = ck::siteCode(host); // United under TMLoader (game TMNF, variant United): tmuf
     }
     loadTokens();
     host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MAP_LOADED) | HORIZON_EVENT_BIT(HORIZON_EVENT_RACE_START) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) | HORIZON_EVENT_BIT(HORIZON_EVENT_REPLAY_SAVED));
     g_enabled = true;
     startBridge();
-    host->log(host->plugin, HORIZON_LOG_INFO, "---- tmx-upload %s start (site code %s) ----", kVersion, g_site.c_str());
+    host->log(host->plugin, HORIZON_LOG_INFO, "---- tmx-upload %s start (site code %s%s) ----", kVersion, g_site.c_str(),
+              ck::gameVariant(host) == HORIZON_VARIANT_UNITED ? ", United Forever" : ck::gameVariant(host) == HORIZON_VARIANT_NATIONS ? ", Nations Forever" : "");
     return 0;
 }
 
@@ -1067,11 +1070,9 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     if (!g_imgui || !g_host) return;
     flushLog();
     const Snap s = snapshot();
-    const HorizonStyle* st = g_host->style ? g_host->style() : nullptr;
-    const ImVec4 okc = col(st ? &st->ok : nullptr, ImVec4(0.3f, 0.8f, 0.4f, 1.0f));
-    const ImVec4 warnc = col(st ? &st->warn : nullptr, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
-    const ImVec4 badc = col(st ? &st->bad : nullptr, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
-    const ImVec4 mutedc = col(st ? &st->muted : nullptr, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
+    const ck::Look look = ck::look(g_host); // read every frame: the theme switches live
+    const ck::Palette pal = ck::palette(look);
+    const ImVec4 okc = pal.ok, warnc = pal.warn, badc = pal.bad, mutedc = pal.muted;
 
     int tone = 0;
     const std::string status = g_enabled ? statusLine(s, &tone) : std::string("Uploader: off");
@@ -1087,10 +1088,10 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
         ImGui::Spacing();
     }
 
-    if (ImGui::Button("Upload last")) uploadLast();
+    if (ck::button(look, "Upload last")) uploadLast();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Offer the newest replay again.");
     ImGui::SameLine();
-    if (ImGui::Button("Forget apps")) forgetPaired();
+    if (ck::button(look, "Forget apps")) forgetPaired();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Paired: %d. They ask again next time.", static_cast<int>(s.tokens));
     if (!s.note.empty()) {
         ImGui::PushTextWrapPos(0.0f);

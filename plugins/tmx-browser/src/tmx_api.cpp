@@ -2,6 +2,7 @@
 // No network and no ImGui here, so the unit tests cover all of it.
 #include "tmx_logic.h"
 
+#include <cstdlib>
 #include <cstring>
 
 #include "ckui.h"
@@ -52,6 +53,101 @@ std::string imageUrl(const std::string& site, const Track& t) {
 }
 std::string gbxUrl(const std::string& site, int id) { return base(site) + "/trackgbx/" + std::to_string(id); }
 std::string playUrl(const std::string& site, int id) { return base(site) + "/trackplay/" + std::to_string(id); }
+std::string apiIdUrl(const std::string& site, int id) {
+    return base(site) + "/api/tracks?fields=" + ck::urlEscape(kFields) + "&id=" + std::to_string(id);
+}
+
+std::vector<std::string> sitesFor(const std::string& gameSite) {
+    if (gameSite == "tmuf") return {"tmuf", "tmnf"};
+    if (!knownSite(gameSite)) return {};
+    return {gameSite};
+}
+
+const char* siteLabel(const std::string& site) {
+    if (site == "tmuf") return "TMUF-X";
+    if (site == "tmnf") return "TMNF-X";
+    if (site == "tmn") return "TMN-X";
+    if (site == "tms") return "TMS-X";
+    if (site == "tmo") return "TMO-X";
+    return "TMX";
+}
+
+namespace {
+std::string lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+std::string trimmed(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+    return s.substr(a, b - a);
+}
+// 1..9 digits at p (then not a digit), as an id > 0
+bool digitsAt(const std::string& s, size_t p, int* id) {
+    size_t e = p;
+    while (e < s.size() && s[e] >= '0' && s[e] <= '9') e++;
+    if (e == p || e - p > 9) return false;
+    const int v = atoi(s.substr(p, e - p).c_str());
+    if (v <= 0) return false;
+    *id = v;
+    return true;
+}
+std::string siteOfHost(const std::string& host) {
+    if (host == "tmuf.exchange" || host == "united.tm-exchange.com" || host == "tmunitedforever.tm-exchange.com") return "tmuf";
+    if (host == "tmnf.exchange" || host == "tmnforever.tm-exchange.com") return "tmnf";
+    if (host == "nations.tm-exchange.com") return "tmn";
+    if (host == "sunrise.tm-exchange.com") return "tms";
+    if (host == "original.tm-exchange.com") return "tmo";
+    return "";
+}
+} // namespace
+
+bool parseIdQuery(const std::string& text, IdQuery* out) {
+    const std::string t = lower(trimmed(text));
+    if (t.empty()) return false;
+    IdQuery q;
+    // a bare id, also "#4097561"
+    {
+        const size_t p = t[0] == '#' ? 1 : 0;
+        int id = 0;
+        size_t e = p;
+        while (e < t.size() && t[e] >= '0' && t[e] <= '9') e++;
+        if (e == t.size() && digitsAt(t, p, &id)) {
+            q.id = id;
+            *out = q;
+            return true;
+        }
+    }
+    // a link: [scheme://]host/path
+    size_t h = t.find("://");
+    h = h == std::string::npos ? 0 : h + 3;
+    size_t pathAt = t.find_first_of("/?#", h);
+    std::string host = t.substr(h, pathAt == std::string::npos ? std::string::npos : pathAt - h);
+    const size_t colon = host.find(':');
+    if (colon != std::string::npos) host.resize(colon);
+    if (host.compare(0, 4, "www.") == 0) host = host.substr(4);
+    q.site = siteOfHost(host);
+    if (q.site.empty() || pathAt == std::string::npos) return false;
+    const std::string path = t.substr(pathAt);
+    for (const char* key : {"/trackshow/", "/trackgbx/", "/trackplay/", "/s/tr/"}) {
+        const size_t k = path.find(key);
+        if (k != std::string::npos && digitsAt(path, k + strlen(key), &q.id)) {
+            *out = q;
+            return true;
+        }
+    }
+    for (const char* key : {"?id=", "&id=", "?trackid=", "&trackid="}) {
+        const size_t k = path.find(key);
+        if (k != std::string::npos && digitsAt(path, k + strlen(key), &q.id)) {
+            *out = q;
+            return true;
+        }
+    }
+    return false;
+}
+
 
 bool parseApiTrack(const void* jsonValue, Track& t) {
     const horizon::Json* j = static_cast<const horizon::Json*>(jsonValue);

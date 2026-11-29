@@ -40,6 +40,9 @@ struct Layout {
     int chPlayMode = 0xf8;      // CGameCtnChallenge.PlayMode
     int pAuthor = 0x20, pGold = 0x1c, pSilver = 0x18, pBronze = 0x14, pAuthorScore = 0x28; // ChallengeParameters
     int piState = 0x314, piTime = 0x2b0, piBest = 0x2b4; // CTrackManiaPlayerInfo RaceState, RaceTime, RaceBestTime
+    // no member: the respawn counter of the run, 4 bytes before MinRespawns (0x2c8). CTrackManiaRace::RespawnPlayer
+    // (TMNF 0x0047c0d0) does `add dword [info+0x2c4], 1` (capped at 999) for a respawn at a checkpoint.
+    int piRespawns = 0x2c4;
 };
 
 constexpr uint32_t kNoTime = 0xffffffffu;
@@ -55,6 +58,7 @@ struct Obs {
     uint32_t raceState = 0;           // 0 before the start, 1 running, 2 finished
     int32_t raceTime = 0;
     uint32_t best = kNoTime;
+    int32_t respawns = -1;            // respawns in this run (piRespawns), -1 unreadable
 };
 
 inline bool plausible(uint32_t p) { return p > 0x10000u; }
@@ -110,6 +114,8 @@ inline bool observe(Mem& m, const Layout& L, uintptr_t app, Obs* o) {
     if (!m.read32(info + static_cast<uintptr_t>(L.piState), &st) || st > 2 || !m.read32(info + static_cast<uintptr_t>(L.piTime), &tm))
         return true;
     if (L.piBest >= 0) m.read32(info + static_cast<uintptr_t>(L.piBest), &best);
+    uint32_t rs = 0;
+    o->respawns = L.piRespawns >= 0 && m.read32(info + static_cast<uintptr_t>(L.piRespawns), &rs) && rs <= 999 ? static_cast<int32_t>(rs) : -1;
     o->info = info;
     o->haveInfo = true;
     o->raceState = st;
@@ -153,6 +159,8 @@ struct Step {
     bool finish = false;
     int32_t finishTime = 0;
     bool pb = false;
+    int respawned = 0;                // respawns since the last frame (the counter went up while running)
+    int32_t respawns = -1;            // the run's respawn count now (-1 unknown)
 };
 
 // Turns successive observations into events. Race states: 0 before the start (countdown), 1 running, 2 finished.
@@ -185,6 +193,10 @@ public:
         const uint32_t before = same ? state_ : (o.raceState == 2 ? 2u : 0u);
         if (before != 1 && o.raceState == 1) s.raceStart = true;
         else if (same && before == 1 && o.raceState == 1 && o.raceTime < time_) s.raceStart = true; // restart without a countdown
+        s.respawns = o.respawns;
+        // a respawn: the run's counter went up while it runs (a new run starts again from 0)
+        if (same && !s.raceStart && o.raceState == 1 && respawns_ >= 0 && o.respawns > respawns_) s.respawned = o.respawns - respawns_;
+        respawns_ = o.respawns;
         if (before == 1 && o.raceState == 2) {
             s.finish = true;
             s.finishTime = o.raceTime;
@@ -204,6 +216,7 @@ public:
 
 private:
     uintptr_t challenge_ = 0, race_ = 0, info_ = 0;
+    int32_t respawns_ = -1;
     bool pendingMap_ = false, haveInfo_ = false;
     int waited_ = 0;
     uint32_t state_ = 0, best_ = kNoTime, sessionBest_ = kNoTime;

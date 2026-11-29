@@ -5,6 +5,8 @@
 
 #include <windows.h>
 
+#include "common/exit_safe_thread.h" // processExiting
+
 namespace gs {
 
 class MasterVolume {
@@ -12,7 +14,9 @@ public:
     using LogFn = void (*)(void* user, int level, const char* text);
 
     MasterVolume() = default;
-    ~MasterVolume() { stop(); }
+    ~MasterVolume() {
+        if (!horizon::processExiting()) stop(); // at process exit: nothing that waits (its thread is gone already)
+    }
     MasterVolume(const MasterVolume&) = delete;
     MasterVolume& operator=(const MasterVolume&) = delete;
 

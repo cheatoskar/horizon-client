@@ -233,7 +233,16 @@ public:
         }
     }
     // Map starts and the menu exit: legacy-randomizer's gamectl module (src/gamectl, vendored).
-    HorizonResult playMapFile(const char* path, uint32_t) override { return fromGamectl(gamectl::playMapFile(wide(path).c_str())); }
+    // A *.Replay.Gbx goes through the Replays menu's own path (gamectl::playReplayFile: select, Ok, then Play on the viewer
+    // dialog a few frames later); a map through the track browser's.
+    HorizonResult playMapFile(const char* path, uint32_t) override {
+        const std::wstring w = wide(path);
+        const size_t n = w.size();
+        const bool replay = n >= 11 && _wcsicmp(w.c_str() + n - 11, L".replay.gbx") == 0;
+        const HorizonResult r = fromGamectl(replay ? gamectl::playReplayFile(w.c_str()) : gamectl::playMapFile(w.c_str()));
+        if (replay) HLOG("game: play replay %s -> %d", path, r);
+        return r;
+    }
     HorizonResult returnToMenu() override { return fromGamectl(gamectl::returnToMenu()); }
     HorizonResult saveReplay(const std::wstring& stem, std::string* pathOut, std::string* why) override;
     std::string status() const override { return status_; }

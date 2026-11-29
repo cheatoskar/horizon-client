@@ -1,7 +1,7 @@
 {
   "id": "tmx-upload",
   "name": "TMX Upload",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "dll": "tmx-upload.dll",
   "games": [
     "eswc",

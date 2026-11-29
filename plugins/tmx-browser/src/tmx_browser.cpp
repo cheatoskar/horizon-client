@@ -40,7 +40,7 @@ using tmx::Track;
 
 namespace {
 
-constexpr char kVersion[] = "0.2.2";
+constexpr char kVersion[] = "0.3.0";
 constexpr size_t kMaxTextures = 48;
 constexpr int kMaxThumbsInFlight = 6;
 constexpr size_t kThumbCacheFiles = 600;
@@ -49,7 +49,9 @@ const HorizonHostApi* g_host = nullptr;
 bool g_imgui = false;
 bool g_enabled = false;
 unsigned g_gen = 1;
-std::string g_site;
+std::string g_site;          // the exchange searched now (the player can switch, see g_sites)
+std::string g_gameSite;      // the running game's own exchange
+std::vector<std::string> g_sites; // the ones offered (United Forever: TMUF-X and TMNF-X)
 bool g_forever = true;
 tmx::Net g_net;
 std::string g_thumbDir;
@@ -62,6 +64,7 @@ struct Pending {
     int id = 0, page = 1;
     bool play = false;   // kMap: start it once saved
     bool later = false;  // kMap: for "Play later"
+    bool byId = false;   // kSearch: one map by its id (no awards filter)
     unsigned serial = 0;
     std::string name;
 };
@@ -166,6 +169,7 @@ bool canLeaveRace() {
 }
 
 void doPlayLater(const Track& t);
+void resetState();
 
 void releaseTex(uint64_t tex) {
     if (tex && g_host && g_host->release_texture) {
@@ -284,11 +288,43 @@ tmx::NetJob apiJob(const std::string& url, size_t maxBytes, bool follow = true) 
     return j;
 }
 
+bool siteOffered(const std::string& site) { return std::find(g_sites.begin(), g_sites.end(), site) != g_sites.end(); }
+
+// Another exchange: results, details and pictures of the old one go; the form stays.
+void switchSite(const std::string& site) {
+    if (site == g_site || !siteOffered(site)) return;
+    resetState();
+    g_site = site;
+    g_host->set_string(g_host->plugin, "Site", site.c_str());
+    logf(HORIZON_LOG_INFO, "site: %s", tmx::siteHost(g_site).c_str());
+}
+
 void doSearch(int page) {
     if (page <= 1) {
         g_b.searched = g_b.form;
         g_cursor.clear();
         page = 1;
+        // a TMX id or a map link in the name field: that one map
+        tmx::IdQuery q;
+        if (tmx::parseIdQuery(g_b.form.name, &q)) {
+            if (!q.site.empty() && q.site != g_site) {
+                if (!siteOffered(q.site)) {
+                    g_b.err = std::string("That map is on ") + tmx::siteLabel(q.site);
+                    return;
+                }
+                switchSite(q.site);
+                g_b.searched = g_b.form;
+            }
+            Pending p;
+            p.kind = kSearch;
+            p.page = 1;
+            p.byId = true;
+            p.serial = ++g_serial;
+            g_b.err.clear();
+            g_b.loading = true;
+            netSend(p, apiJob(tmx::apiIdUrl(g_site, q.id), tmx::kMaxJsonBytes));
+            return;
+        }
     }
     int after = 0;
     if (page > 1) {
@@ -542,7 +578,7 @@ void handleList(const Pending& p, const tmx::NetResult& res) {
     bool more = false;
     int lastId = 0;
     std::string perr;
-    const int minAwards = p.kind == kSearch ? g_b.searched.awards : g_b.form.awards;
+    const int minAwards = p.byId ? 0 : p.kind == kSearch ? g_b.searched.awards : g_b.form.awards;
     if (!tmx::parseApiTracks(res.r.body, minAwards, tracks, more, lastId, perr)) {
         g_b.err = perr;
         return;
@@ -686,7 +722,7 @@ void drawStar(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled) {
 ImVec4 difficultyColour(const ck::Palette& p, const std::string& d) {
     if (d == "Beginner") return p.ok;
     if (d == "Intermediate") return p.warn;
-    if (d == "Expert") return p.accent2;
+    if (d == "Expert") return ck::mix(p.warn, p.bad, 0.5f); // orange, between Intermediate and Lunatic (not the accent: it is green in Stadium)
     if (d == "Lunatic") return p.bad;
     return p.text2;
 }
@@ -701,7 +737,7 @@ float drawChip(ImDrawList* dl, ImFont* f, float fs, ImVec2 pos, const std::strin
     const float w = ts.x + padX * 2.0f;
     const float h = chipHeight(fs, s);
     if (draw) {
-        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), fill, h * 0.5f);
+        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), fill, std::min(h * 0.5f, ck::look(g_host).radiusPill)); // the theme's pill corners
         ck::text(dl, f, tfs, ImVec2(pos.x + padX, pos.y + (h - ts.y) * 0.5f), ink, text);
     }
     return w;
@@ -751,11 +787,11 @@ int drawCard(const ck::Palette& pal, const Track& t, float w, float h) {
     ImGui::SetNextItemAllowOverlap();
     const bool open = ImGui::InvisibleButton("card", size);
     const bool hovered = ImGui::IsItemHovered();
-    const float rad = 12.0f * s;
+    const float rad = ck::look(g_host).radius; // the theme's card corners (Stadium square, Exchange 10 px)
     dl->AddRectFilled(p, p + size, ck::u32(pal.surface), rad);
     const float thumbH = w * 9.0f / 16.0f;
     drawThumb(dl, pal, t, p, ImVec2(w, thumbH), rad, ImDrawFlags_RoundCornersTop);
-    dl->AddRect(p, p + size, hovered ? ck::u32(pal.accent2, 0.9f) : IM_COL32(255, 255, 255, 22), rad, 0, hovered ? 1.6f : 1.0f);
+    dl->AddRect(p, p + size, hovered ? ck::u32(pal.accent, 0.9f) : ck::u32(pal.line), rad, 0, hovered ? 1.6f : 1.0f);
 
     ImFont* f = ImGui::GetFont();
     const float fs = ImGui::GetFontSize();
@@ -785,7 +821,7 @@ int drawCard(const ck::Palette& pal, const Track& t, float w, float h) {
     for (const std::string& tag : t.tags) {
         const float cw = drawChip(dl, f, fs, ImVec2(x, y), tag, 0, 0, s, false);
         if (x + cw > xEnd) break;
-        drawChip(dl, f, fs, ImVec2(x, y), tag, IM_COL32(255, 255, 255, 20), ck::u32(pal.text2), s);
+        drawChip(dl, f, fs, ImVec2(x, y), tag, ck::u32(pal.button), ck::u32(pal.text2), s);
         x += cw + 4.0f * s;
     }
     dl->PopClipRect();
@@ -801,7 +837,7 @@ int drawCard(const ck::Palette& pal, const Track& t, float w, float h) {
     const bool fav = isFav(t.id);
     const ImVec2 sc(sp.x + sb * 0.5f, sp.y + sb * 0.5f);
     dl->AddCircleFilled(sc, sb * 0.5f, IM_COL32(0, 0, 0, starHot ? 170 : 115));
-    drawStar(dl, sc, sb * 0.30f, fav ? ck::u32(pal.accent2) : IM_COL32(255, 255, 255, starHot ? 255 : 210), fav);
+    drawStar(dl, sc, sb * 0.30f, fav ? ck::u32(pal.gold) : IM_COL32(255, 255, 255, starHot ? 255 : 210), fav); // on the picture: white
     ImGui::PopID();
     ImGui::SetCursorScreenPos(p);
     return result;
@@ -832,17 +868,12 @@ int drawGrid(const ck::Palette& pal, const std::vector<const Track*>& list) {
 }
 
 void gridSizeCombo(float width) {
-    ImGui::SetNextItemWidth(width);
-    if (ImGui::BeginCombo("##grid", g_large ? "Large cards" : "Small cards")) {
-        if (ImGui::Selectable("Small cards", !g_large) && g_large) {
-            g_large = false;
-            g_host->set_int(g_host->plugin, "GridLarge", 0);
-        }
-        if (ImGui::Selectable("Large cards", g_large) && !g_large) {
-            g_large = true;
-            g_host->set_int(g_host->plugin, "GridLarge", 1);
-        }
-        ImGui::EndCombo();
+    const char* sizes[2] = {"Small cards", "Large cards"};
+    const int cur = g_large ? 1 : 0;
+    const int picked = ck::cycler(ck::look(g_host), "##grid", sizes, 2, cur, width);
+    if (picked != cur) {
+        g_large = picked == 1;
+        g_host->set_int(g_host->plugin, "GridLarge", g_large ? 1 : 0);
     }
 }
 
@@ -870,7 +901,7 @@ void chipFlow(const ck::Palette& pal, const std::vector<std::string>& tags) {
             x = 0;
             y += ch + gap;
         }
-        drawChip(dl, f, fs, ImVec2(p0.x + x, p0.y + y), t, IM_COL32(255, 255, 255, 20), ck::u32(pal.text2), s);
+        drawChip(dl, f, fs, ImVec2(p0.x + x, p0.y + y), t, ck::u32(pal.button), ck::u32(pal.text2), s);
         x += w + gap;
     }
     ImGui::Dummy(ImVec2(avail, y + ch));
@@ -888,7 +919,8 @@ void infoRow(const ck::Palette& pal, const char* label, const std::string& value
 void drawDetail(const ck::Palette& pal, View& v) {
     const float s = S();
     Track& t = v.t;
-    if (ImGui::Button("Back")) {
+    const ck::Look L = ck::look(g_host);
+    if (ck::button(L, "Back")) {
         v.detail = false;
         return;
     }
@@ -907,8 +939,8 @@ void drawDetail(const ck::Palette& pal, View& v) {
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::Dummy(ImVec2(tw, th));
-        drawThumb(dl, pal, t, p, ImVec2(tw, th), 12.0f * s, 0);
-        dl->AddRect(p, p + ImVec2(tw, th), IM_COL32(255, 255, 255, 22), 12.0f * s);
+        drawThumb(dl, pal, t, p, ImVec2(tw, th), L.radius, 0);
+        dl->AddRect(p, p + ImVec2(tw, th), ck::u32(pal.line), L.radius);
     }
     ImGui::EndGroup();
     if (wide) ImGui::SameLine(0, 16.0f * s);
@@ -932,24 +964,18 @@ void drawDetail(const ck::Palette& pal, View& v) {
     const bool leaveRace = !playOff.empty() && canLeaveRace();
     const bool busy = g_mapBusy;
     const bool waiting = g_later.active && g_later.t.id == t.id;
-    const HorizonStyle* hs = g_host->style ? g_host->style() : nullptr;
-    const ImVec4 ink = hs ? ck::v4(hs->accent_ink) : ImVec4(0.1f, 0.04f, 0.01f, 1.0f);
     const float pw = 120.0f * s;
     if (waiting) {
-        if (ImGui::Button("Cancel", ImVec2(pw, 0))) cancelLater();
+        if (ck::button(L, "Cancel", ImVec2(pw, 0))) cancelLater();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Do not start it later.");
     } else {
+        // the main action: filled (accent_deep, text accent_ink)
         ImGui::BeginDisabled(busy);
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accent2);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accent3);
-        ImGui::PushStyleColor(ImGuiCol_Text, ink);
         if (playOff.empty() || leaveRace) {
-            if (ImGui::Button("Play", ImVec2(pw, 0))) doMap(t, true);
+            if (ck::button(L, "Play", ImVec2(pw, 0), true)) doMap(t, true);
         } else {
-            if (ImGui::Button("Play later", ImVec2(pw, 0))) doPlayLater(t);
+            if (ck::button(L, "Play later", ImVec2(pw, 0), true)) doPlayLater(t);
         }
-        ImGui::PopStyleColor(4);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (leaveRace) ImGui::SetTooltip("Leaves the race.");
@@ -958,7 +984,7 @@ void drawDetail(const ck::Palette& pal, View& v) {
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Save", ImVec2(80.0f * s, 0))) doMap(t, false);
+    if (ck::button(L, "Save", ImVec2(80.0f * s, 0))) doMap(t, false);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Download only.");
     ImGui::SameLine();
@@ -966,12 +992,18 @@ void drawDetail(const ck::Palette& pal, View& v) {
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float fs = ImGui::GetFontSize();
-        const char* label = fav ? "Unfavourite" : "Favourite";
-        const float bw = fs * 1.9f + ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-        if (ImGui::Button("##fav", ImVec2(bw, 0))) toggleFav(t);
+        // the label as on the other buttons (Stadium: capitals in the label font), a star in front
+        const std::string label = ck::caps(L, fav ? "Unfavourite" : "Favourite");
+        ImFont* lf = ck::font(L, ck::kFontLabel);
+        const float lfs = ck::labelPx(L), sp = ck::labelSpacing(L, lfs);
+        const float bh0 = ImGui::GetFrameHeight();
+        const float bw = fs * 1.9f + ck::spacedWidth(lf, lfs, label.c_str(), sp) + ImGui::GetStyle().FramePadding.x * 2.0f + ck::slantRoom(L, bh0);
+        if (ck::button(L, "##fav", ImVec2(bw, 0))) toggleFav(t);
         const float bh = ImGui::GetItemRectSize().y;
-        drawStar(dl, ImVec2(p.x + fs * 1.0f, p.y + bh * 0.5f), fs * 0.5f, fav ? ck::u32(pal.accent2) : ck::u32(pal.text2), fav);
-        ck::text(dl, ImGui::GetFont(), fs, ImVec2(p.x + fs * 1.9f, p.y + (bh - fs) * 0.5f), ck::u32(pal.text), label);
+        const float k = ck::slantRoom(L, bh) * 0.5f;
+        drawStar(dl, ImVec2(p.x + k + fs * 1.0f, p.y + bh * 0.5f), fs * 0.5f, fav ? ck::u32(pal.gold) : ck::u32(pal.text2), fav);
+        const float lh = lf->CalcTextSizeA(lfs, 1e9f, 0.0f, "Ag").y;
+        ck::spacedText(dl, lf, lfs, ImVec2(std::floor(p.x + k + fs * 1.9f), std::floor(p.y + (bh - lh) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), label.c_str(), sp);
     }
     if (waiting) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.muted);
@@ -994,11 +1026,29 @@ void drawDetail(const ck::Palette& pal, View& v) {
     ImGui::SetNextItemWidth(std::max(120.0f * s, std::min(avail - 80.0f * s, 520.0f * s)));
     ImGui::InputText("##url", buf, sizeof(buf), ImGuiInputTextFlags_ReadOnly);
     ImGui::SameLine();
-    if (ImGui::Button("Copy")) ImGui::SetClipboardText(url.c_str());
+    if (ck::button(L, "Copy")) ImGui::SetClipboardText(url.c_str());
 }
 
 void siteLine(const ck::Palette& pal) {
     const float s = S();
+    if (g_sites.size() > 1) {
+        const char* labels[4] = {};
+        const char* tips[4] = {};
+        std::string hosts[4];
+        int n = 0, sel = 0;
+        for (const std::string& site : g_sites) {
+            if (n == 4) break;
+            if (site == g_site) sel = n;
+            labels[n] = tmx::siteLabel(site);
+            hosts[n] = tmx::siteHost(site);
+            tips[n] = hosts[n].c_str();
+            n++;
+        }
+        const ck::Look L = ck::look(g_host);
+        const int picked = ck::segmented(L, "##site", labels, n, sel, ImGui::GetFrameHeight(), tips, 12.0f);
+        if (picked != sel && picked >= 0 && picked < n) switchSite(g_sites[static_cast<size_t>(picked)]);
+        return;
+    }
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float fs = ImGui::GetFontSize();
     ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 5.0f * s, p.y + fs * 0.5f + 1.0f), 4.0f * s, ck::u32(pal.ok));
@@ -1019,7 +1069,7 @@ void drawForm(const ck::Palette& pal) {
     // row 1: name, author
     const float w1 = (avail - gap) * 0.6f;
     ImGui::SetNextItemWidth(w1);
-    if (ImGui::InputTextWithHint("##name", "Map name", g_b.nameBuf, sizeof(g_b.nameBuf), ImGuiInputTextFlags_EnterReturnsTrue)) go = true;
+    if (ImGui::InputTextWithHint("##name", "Map name, ID or link", g_b.nameBuf, sizeof(g_b.nameBuf), ImGuiInputTextFlags_EnterReturnsTrue)) go = true;
     if (ImGui::IsItemEdited() || go) {
         f.name = g_b.nameBuf;
         changed = true;
@@ -1038,19 +1088,40 @@ void drawForm(const ck::Palette& pal) {
     const float half = (avail - gap) * 0.5f;
     {
         const float w = compact ? half : rest * 0.28f;
-        const std::string sum = f.tagMask ? tmx::tagSummary(f.tagMask) : std::string("any");
-        const std::string lbl = fitText(ImGui::GetFont(), ImGui::GetFontSize(), "Style: " + sum, w - 16.0f * s);
-        if (ImGui::Button((lbl + "##style").c_str(), ImVec2(w, 0))) ImGui::OpenPopup("styles");
+        // a cycler like its neighbours: the arrows step through Any and each single style, a click on the value opens
+        // the list for several styles at once
+        const ck::Look L = ck::look(g_host);
+        const char* names[32];
+        names[0] = "Any style";
+        int single = 0, count = 0;
+        for (int i = 0; i < tmx::kTagCount && i < 31; i++) {
+            names[i + 1] = tmx::kTags[i].name;
+            if ((f.tagMask >> tmx::kTags[i].id) & 1u) {
+                single = i + 1;
+                count++;
+            }
+        }
+        const int cur = count == 0 ? 0 : count == 1 ? single : -1;
+        const std::string sum = count > 1 ? tmx::tagSummary(f.tagMask) : std::string();
+        bool openList = false;
+        const int picked = ck::cycler(L, "##style", names, std::min(tmx::kTagCount, 31) + 1, cur, w, 0.0f, true, count > 1 ? sum.c_str() : nullptr, &openList);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click the name for several.");
+        if (picked != cur) {
+            f.tagMask = picked <= 0 ? 0u : (1u << tmx::kTags[picked - 1].id);
+            changed = true;
+        }
+        if (openList) ImGui::OpenPopup("styles");
         if (ImGui::BeginPopup("styles")) {
             for (int i = 0; i < tmx::kTagCount; i++) {
                 bool on = (f.tagMask >> tmx::kTags[i].id) & 1u;
-                if (ImGui::Checkbox(tmx::kTags[i].name, &on)) {
+                if (ck::checkbox(L, tmx::kTags[i].name, &on)) {
                     f.tagMask = on ? (f.tagMask | (1u << tmx::kTags[i].id)) : (f.tagMask & ~(1u << tmx::kTags[i].id));
                     changed = true;
                 }
-                if (i % 3 != 2 && i + 1 < tmx::kTagCount) ImGui::SameLine(static_cast<float>(i % 3 + 1) * 130.0f * s);
+                if (i % 3 != 2 && i + 1 < tmx::kTagCount) ImGui::SameLine(static_cast<float>(i % 3 + 1) * 160.0f * s);
             }
-            if (ImGui::SmallButton("Clear")) {
+            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+            if (ck::button(L, "Clear")) {
                 f.tagMask = 0;
                 changed = true;
             }
@@ -1058,28 +1129,25 @@ void drawForm(const ck::Palette& pal) {
         }
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(compact ? avail - half - gap : rest * 0.24f);
-    if (ImGui::BeginCombo("##diff", f.difficulty < 0 ? "Any difficulty" : tmx::kDifficulties[f.difficulty])) {
-        if (ImGui::Selectable("Any difficulty", f.difficulty < 0)) {
-            f.difficulty = -1;
+    {
+        const char* diffs[5] = {"Any difficulty", tmx::kDifficulties[0], tmx::kDifficulties[1], tmx::kDifficulties[2], tmx::kDifficulties[3]};
+        const int cur = f.difficulty < 0 ? 0 : f.difficulty + 1;
+        const int picked = ck::cycler(ck::look(g_host), "##diff", diffs, 5, cur, compact ? avail - half - gap : rest * 0.24f);
+        if (picked != cur) {
+            f.difficulty = picked - 1;
             changed = true;
         }
-        for (int i = 0; i < 4; i++)
-            if (ImGui::Selectable(tmx::kDifficulties[i], f.difficulty == i)) {
-                f.difficulty = i;
-                changed = true;
-            }
-        ImGui::EndCombo();
     }
     if (!compact) ImGui::SameLine();
-    ImGui::SetNextItemWidth(compact ? half : rest * 0.24f);
-    if (ImGui::BeginCombo("##len", tmx::kLengths[f.length].label)) {
-        for (int i = 0; i < tmx::kLengthCount; i++)
-            if (ImGui::Selectable(tmx::kLengths[i].label, f.length == i)) {
-                f.length = i;
-                changed = true;
-            }
-        ImGui::EndCombo();
+    {
+        const char* lens[8];
+        const int n = std::min(tmx::kLengthCount, 8);
+        for (int i = 0; i < n; i++) lens[i] = tmx::kLengths[i].label;
+        const int picked = ck::cycler(ck::look(g_host), "##len", lens, n, f.length, compact ? half : rest * 0.24f);
+        if (picked != f.length) {
+            f.length = picked;
+            changed = true;
+        }
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Author time.");
     ImGui::SameLine();
@@ -1088,9 +1156,10 @@ void drawForm(const ck::Palette& pal) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Minimum awards.");
 
     // row 3: buttons
-    if (ImGui::Button("Search", ImVec2(90.0f * s, 0))) go = true;
+    const ck::Look L = ck::look(g_host);
+    if (ck::button(L, "Search", ImVec2(90.0f * s, 0), true)) go = true;
     ImGui::SameLine();
-    if (ImGui::Button("Random", ImVec2(90.0f * s, 0))) {
+    if (ck::button(L, "Random", ImVec2(90.0f * s, 0))) {
         saveForm();
         doRandom();
     }
@@ -1127,7 +1196,7 @@ void drawResults(const ck::Palette& pal) {
     }
     if (g_b.more) {
         ImGui::BeginDisabled(g_b.loading);
-        if (ImGui::Button("More", ImVec2(110.0f * S(), 0))) doSearch(g_b.page + 1);
+        if (ck::button(ck::look(g_host), "More", ImVec2(110.0f * S(), 0))) doSearch(g_b.page + 1);
         ImGui::EndDisabled();
     }
 }
@@ -1271,6 +1340,15 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         g_host = nullptr;
         return 1;
     }
+    // United under TMLoader: the host says game TMNF, variant United (ABI 1.11); ck::siteCode gives tmuf then
+    g_gameSite = g_site;
+    host->log(host->plugin, HORIZON_LOG_INFO, "site: %s (%s)", tmx::siteHost(g_site).c_str(),
+              ck::gameVariant(host) == HORIZON_VARIANT_UNITED ? "United Forever" : ck::gameVariant(host) == HORIZON_VARIANT_NATIONS ? "Nations Forever" : "the game's own");
+    g_sites = tmx::sitesFor(g_gameSite);
+    {
+        const std::string saved = ck::getString(host, "Site", "");
+        g_site = std::find(g_sites.begin(), g_sites.end(), saved) != g_sites.end() ? saved : g_gameSite;
+    }
     g_forever = ck::isForever(host);
     {
         const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
@@ -1396,6 +1474,8 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
         doSearch(1);
     } else if (c == "more") {
         doSearch(g_b.page + 1);
+    } else if (c == "site") {
+        switchSite(sp == std::string::npos ? "" : line.substr(sp + 1));
     } else if (c == "random") {
         doRandom();
     } else if (c == "select" || c == "favselect") {

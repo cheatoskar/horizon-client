@@ -12,6 +12,8 @@ inline HorizonResult fromGamectl(gamectl::Result r) {
     case gamectl::Result::NotSupported: return HORIZON_ERR_NOT_SUPPORTED;
     case gamectl::Result::WrongState: return HORIZON_ERR_WRONG_STATE;
     case gamectl::Result::FileError: return HORIZON_ERR_INVALID_ARG;
+    case gamectl::Result::WrongMap: return HORIZON_ERR_WRONG_MAP;
+    case gamectl::Result::CompPatch: return HORIZON_ERR_BLOCKED_ONLINE;
     default: return HORIZON_ERR_FAILED;
     }
 }

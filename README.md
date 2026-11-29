@@ -4,7 +4,7 @@
 
 One menu for all modules, a slim bar at the top screen edge, widgets you can move, hotkeys with conflict display, one log per start, and a small C plugin ABI so mods stop fighting over Direct3D and game hooks. It is the in-game part of the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher, but it works on its own.
 
-Version 0.3.3. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
+Version 0.4.0. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
@@ -66,6 +66,8 @@ The table lives in [`src/host/exe_known.h`](src/host/exe_known.h) (with PE times
 **With TM Horizon (easiest):** open the game's page in the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher and switch Horizon Client on. It downloads the release and checks every file against `manifest.json`. On Nations/United Forever it needs TM Horizon 0.5.1 and goes into the TMLoader profiles you pick. Modules are switched on the game page and on TM Horizon's Mods page ("Horizon modules").
 
 **By hand, ESWC, Sunrise, Original:** download `Horizon-Client-<version>-<game>.zip` from the [releases](https://github.com/cheatoskar/horizon-client/releases/latest), unzip it into the game folder (next to the exe) and double-click `Horizon-Install.cmd`. It copies the Legacy Loader `dinput8.dll` next to the exe. If another mod already has a `dinput8.dll` there, that file becomes `dinput8.chain.dll` and keeps working: the loader runs it first.
+
+**TMLoader update server, TMNF/TMUF:** in TMLoader, open Settings > Servers and add `https://cheatoskar.github.io/horizon-client/modloader/`. TMLoader then lists "Horizon Client" with the other mods, installs it and offers every new version itself. It is the same product folder (`Horizon Host`) as a manual install, so settings and logs stay.
 
 **By hand, TMNF/TMUF (experimental):** download `Horizon-Client-<version>-TMLoader.zip` and put its `Horizon Host` folder into `%LOCALAPPDATA%\TMLoader\database\TmForever\products\`, then tick "Horizon Client" in your TMLoader profile.
 
