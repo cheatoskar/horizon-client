@@ -132,6 +132,13 @@ bool parseTopList(const std::string& json, TopList* out);
 // The exchange to try after `tried` when a map's UID was not found there ("" none left). United Forever looks on
 // TMUF-X first, then TMNF-X (separate sites: TMUF-X does not list TMNF-X maps).
 std::string nextSite(const std::vector<std::string>& sites, const std::string& tried);
+// The `site` code for a replay request: the exchange the list really came from (TopList.site, "tmnf.exchange" or
+// "tmuf.exchange"), else the code the list was asked for.
+std::string replaySiteCode(const std::string& listSite, const std::string& asked);
+// The launcher request for a record replay (older launchers ignore `site`).
+std::string replayPath(const std::string& game, const std::string& listSite, long long replayId);
+// Short text for a failed replay download (status: launcher HTTP status, or a negative bridge error).
+const char* replayFailText(int status, bool bridgeRateLimit, bool notConnected);
 
 // Time lost to respawns in a run (the "without respawns" time is the race time minus it). cps: race time at each
 // checkpoint passed (in order, laps included); respawns: race time of each respawn press, in order. A respawn puts
