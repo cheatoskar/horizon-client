@@ -600,15 +600,18 @@ void discover() {
 //
 // playReplayFile copies the replay into GameData\Tracks\Replays\Downloaded\_Horizon\ (unique name), runs the game's own
 // replay rescan (what the Replays menu does when it is entered), finds the info whose file is the copy by its file name,
-// marks only that info as selected (+0x2c, the flag MenuReplay_OnOk copies) and calls MenuReplay_OnOk. The menu result 4
-// goes to the app loop, which merges the replay and shows DialogViewReplay. tick() then waits for the dialog and calls
-// DialogViewReplay_OnPlay, which the Play button does.
+// marks only that info as selected (+0x2c, the flag MenuReplay_OnOk copies), sets ChallengeType 7 as the Replays button
+// does and calls MenuReplay_OnOk. The menu result 4 goes to the app loop, which merges the replay and shows
+// DialogViewReplay. tick() then waits for the dialog and calls DialogViewReplay_OnPlay, which the Play button does, and
+// afterwards logs the race's ghost count (stepGhostWatch, read only).
 constexpr size_t kInfoSelected = 0x2c; // CConstructionReplayRecordInfo: the Replays menu's selection flag
 constexpr size_t kInfoFolder = 0x18;   // OnOk skips infos with this field set
 constexpr size_t kLayerPages = 0x5c;   // dialog layer: page count, items at +0x60
 const char kViewerPageName[] = "FrameDialogViewReplay2";
 
 ReplayRun g_replay;
+GhostWatch g_ghostWatch;
+int g_watchReplayGhosts = -1; // ghosts of the merged replay at the press
 void* g_viewerPage = nullptr;
 bool g_viewerPageLooked = false;
 wchar_t g_replayCopy[MAX_PATH] = {};
@@ -631,7 +634,37 @@ bool replayCodeOk(const ReplaySpec& r, const char** why) {
         *why = "the replay rescan";
         return false;
     }
+    const Sig tc = sigTypeCheck(r);
+    if (r.appChallengeType != g_spec->appChallengeType || !bytesAt(A(r.typeCheck), b, tc.len) || !sigMatches(tc, b, tc.len)) {
+        *why = "the play fiber's ChallengeType 7 branch";
+        return false;
+    }
     return true;
+}
+
+// Count of a {count, items} buffer at obj+off; -1 when unreadable.
+int bufferCount(const void* obj, size_t off) {
+    uint32_t n = 0;
+    if (!obj || !readAt(obj, off, &n) || n > 4096) return -1;
+    return static_cast<int>(n);
+}
+
+// The merged replay the viewer shows (the app field type 7 takes the ghosts from) and its ghost count.
+int mergedReplayGhosts(const ReplaySpec& r, void* app, void** replay) {
+    *replay = nullptr;
+    if (!app || !readAt(app, r.appReplay, replay) || !*replay) return -1;
+    return bufferCount(*replay, r.replayGhosts);
+}
+
+// The race's RaceGhosts offset: the reflection's when it has one (it agrees with the table in all three exes), else the table's.
+size_t raceGhostsOffset(const ReplaySpec& r) {
+    static int logged = 0;
+    const int off = reflect::offsetOf("CTrackManiaRace1P", "RaceGhosts");
+    if (off > 0 && static_cast<size_t>(off) != r.raceGhosts && !logged) {
+        logged = 1;
+        logf("gamectl: replay: CTrackManiaRace1P.RaceGhosts is at +0x%X (reflection), the table says +0x%X", off, (unsigned)r.raceGhosts);
+    }
+    return off > 0 ? static_cast<size_t>(off) : r.raceGhosts;
 }
 
 bool replayDir(wchar_t* out, size_t cap) {
@@ -768,14 +801,22 @@ void stepReplay() {
     const DWORD t0 = g_replay.startMs;
     const ReplayAction a = replayStep(g_replay, o, &why);
     switch (a) {
-    case ReplayAction::PressPlay:
-        logf("gamectl: replay: %s after %d frames (%lu ms): pressing Play (press %d)",
-             before == ReplayPhase::WaitViewer ? "viewer dialog up" : "dialog still open", frames, o.nowMs - t0, g_replay.presses);
+    case ReplayAction::PressPlay: {
+        // what the race will be: ChallengeType 7 = the replay's map with its ghosts (gamectl_replay.h)
+        int type = -1;
+        readAt(app, r->appChallengeType, &type);
+        void* merged = nullptr;
+        g_watchReplayGhosts = mergedReplayGhosts(*r, app, &merged);
+        logf("gamectl: replay: %s after %d frames (%lu ms): pressing Play (press %d); ChallengeType %d, merged replay %p with %d ghost(s)",
+             before == ReplayPhase::WaitViewer ? "viewer dialog up" : "dialog still open", frames, o.nowMs - t0, g_replay.presses,
+             type, merged, g_watchReplayGhosts);
         if (!callOnPlay(*r, menus)) g_replay = ReplayRun();
         break;
+    }
     case ReplayAction::Finished:
         logf("gamectl: replay: done after %d frames (%lu ms): %s", frames, o.nowMs - t0,
              why == ReplayWhy::Started ? "the game left the menus (race loading)" : "the dialog closed");
+        ghostWatchStart(g_ghostWatch, o.nowMs);
         break;
     case ReplayAction::GiveUp:
         if (why == ReplayWhy::ViewerTimeout)
@@ -785,6 +826,51 @@ void stepReplay() {
         else
             logf("gamectl: replay: gave up after %d frames (%lu ms): Play was pressed %d times but the dialog stayed open", frames,
                  o.nowMs - t0, kReplayMaxPresses);
+        break;
+    default: break;
+    }
+}
+
+// After the press: the race that follows, its ChallengeType and its RaceGhosts (the replay's ghosts in a type 7 race).
+// Read only; one line when the race is up, one when the ghosts are there or the watch ends without them.
+void stepGhostWatch() {
+    if (!g_ghostWatch.active) return;
+    const ReplaySpec* r = replaySpec();
+    void* app = appPtr();
+    void* race = nullptr;
+    const bool inRace = r && app && state() == State::SoloRace && (race = racePtr(app)) != nullptr;
+    const int ghosts = inRace ? bufferCount(race, raceGhostsOffset(*r)) : -1;
+    const DWORD now = GetTickCount();
+    const DWORD t0 = g_ghostWatch.startMs;
+    const GhostWatchWhy w = ghostWatchStep(g_ghostWatch, now, inRace, ghosts);
+    if (w == GhostWatchWhy::None) return;
+    int type = -1;
+    if (r && app) readAt(app, r->appChallengeType, &type);
+    const char* cls = inRace ? reflect::className(reflect::classOfObject(race)) : nullptr;
+    switch (w) {
+    case GhostWatchWhy::RaceUp:
+        logf("gamectl: replay: race up %lu ms after the press: %s %p, ChallengeType %d, RaceGhosts %d (the merged replay had %d)",
+             now - t0, cls ? cls : "?", race, type, ghosts, g_watchReplayGhosts);
+        break;
+    case GhostWatchWhy::Ghosts: {
+        void* first = nullptr;
+        void** items = nullptr;
+        if (readAt(race, raceGhostsOffset(*r) + 4, &items) && items) readAt(items, 0, &first);
+        const char* gcls = first ? reflect::className(reflect::classOfObject(first)) : nullptr;
+        logf("gamectl: replay: the race has the replay's ghost(s): RaceGhosts %d (first %s %p), ChallengeType %d, %s %p, %lu ms after "
+             "the press", ghosts, gcls ? gcls : "?", first, type, cls ? cls : "?", race, now - t0);
+        break;
+    }
+    case GhostWatchWhy::NoGhosts:
+        logf("gamectl: replay: NO ghost in the race %lu ms after the press: RaceGhosts %d, ChallengeType %d (7 = race against the "
+             "replay), %s %p, the merged replay had %d ghost(s)", now - t0, ghosts, type, cls ? cls : "?", race, g_watchReplayGhosts);
+        break;
+    case GhostWatchWhy::Left:
+        logf("gamectl: replay: the race ended before its ghosts were seen (%lu ms after the press, ChallengeType %d)", now - t0, type);
+        break;
+    case GhostWatchWhy::NoRace:
+        logf("gamectl: replay: no solo race within %lu ms after the press (ChallengeType %d), not watching for the ghost", now - t0,
+             type);
         break;
     default: break;
     }
@@ -1383,36 +1469,39 @@ Result playReplayFile(const wchar_t* path) {
         return Result::GameError;
     }
     ensureCollection(menus); // Sunrise/Original: the race start reads the selected environment collection (see above)
-    // The race against the replay runs in the app's current ChallengeType. Left from a campaign race (TMO 2026-11-27:
-    // RaceA2 driven from the campaign, then Play on a TMX record of RaceA2) the game raced RaceA1 with the player's own
-    // ghost and crashed at that race's end (0x819946, a null list read for index 6 in the end-of-race code, called from
-    // the app loop 0x804ffa -> 0x807bee -> 0x8199c0). A replay chosen in the Replays menu is a solo race: ChallengeType 3,
-    // the value Play Track uses (setMenuToPlay). Not run in a game yet.
-    {
-        int type = -1;
-        if (readAt(app, g_spec->appChallengeType, &type) && type != 3) {
-            if (!writeAt(app, g_spec->appChallengeType, 3)) return Result::GameError;
-            logf("gamectl: replay: ChallengeType %d -> 3 (solo) for the race against the replay", type);
-        }
-    }
+    // The race against the replay runs in the app's ChallengeType, read by the play fiber after Play: 7 races the replay's
+    // map with the replay's ghosts, any other type loads the map of menus.SelectedChallengeInfo and races it without them
+    // (gamectl_replay.h, top). The main menu's Replays button sets 7 (MenuReplayEditor); gamectl skips that button, so it
+    // sets 7 itself. Until 2026-12-01 it set 3 (solo), which gave the race without the ghost (my test 2026-12-01, ESWC),
+    // and before that it kept the type of the race left before (TMO 2026-11-27, left from the campaign: RaceA1 with my own
+    // ghost, then a crash at that race's end, 0x819946).
+    int oldType = -1;
+    if (!readAt(app, r->appChallengeType, &oldType)) return Result::GameError;
+    if (oldType != kReplayChallengeType && !writeAt(app, r->appChallengeType, kReplayChallengeType)) return Result::GameError;
     int wasSelected = 0;
-    if (!selectOnly(infos, pick, &wasSelected)) return Result::GameError;
-    if (!callOnOk(*r, menus)) return Result::GameError;
+    bool okCalled = selectOnly(infos, pick, &wasSelected) && callOnOk(*r, menus);
     int result = 0;
     uint32_t selected = 0xffffffffu;
-    readAt(menus, g_spec->menusResult, &result);
-    readAt(menus, r->menusSelBuf, &selected);
-    logf("gamectl: replay: picked info %p (%u infos, %d others were selected and cleared); MenuReplay_OnOk: menu result %d, "
-         "selected buffer %u",
-         pick, static_cast<unsigned>(infos.size()), wasSelected, result, selected);
-    if (result != 4 || selected != 1) {
-        logf("gamectl: replay: OnOk did not select exactly our replay (result %d, selected %u)", result, selected);
+    if (okCalled) {
+        readAt(menus, g_spec->menusResult, &result);
+        readAt(menus, r->menusSelBuf, &selected);
+        logf("gamectl: replay: picked info %p (%u infos, %d others were selected and cleared); MenuReplay_OnOk: menu result %d, "
+             "selected buffer %u; ChallengeType %d -> %d (race against the replay, as the Replays button sets it)",
+             pick, static_cast<unsigned>(infos.size()), wasSelected, result, selected, oldType, kReplayChallengeType);
+    }
+    if (!okCalled || result != 4 || selected != 1) {
+        if (okCalled) logf("gamectl: replay: OnOk did not select exactly our replay (result %d, selected %u)", result, selected);
+        // no viewer and no race come: the menus keep the type they had (with result 4 the viewer still comes, Play there
+        // must race the replay)
+        if ((!okCalled || result != 4) && oldType != kReplayChallengeType) writeAt(app, r->appChallengeType, oldType);
         return Result::GameError;
     }
     wcscpy_s(g_replayCopy, dst);
     g_viewerPage = nullptr;
     g_viewerPageLooked = false;
     replayStart(g_replay, GetTickCount());
+    g_ghostWatch = GhostWatch();
+    g_watchReplayGhosts = -1;
     logf("gamectl: replay: waiting for the viewer dialog: %ls", dst);
     return Result::Ok;
 }
@@ -1469,6 +1558,7 @@ void tick() {
         g_inMenu = menu;
     }
     stepReplay();
+    stepGhostWatch();
     if (!g_leave.active || !g_spec) return;
     const QuitSpec* q = quitSpec();
     void* app = appPtr();

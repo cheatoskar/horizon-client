@@ -309,6 +309,24 @@ std::string nextSite(const std::vector<std::string>& sites, const std::string& t
     return "";
 }
 
+std::string replaySiteCode(const std::string& listSite, const std::string& asked) {
+    if (listSite == "tmnf.exchange") return "tmnf";
+    if (listSite == "tmuf.exchange") return "tmuf";
+    return asked;
+}
+
+std::string replayPath(const std::string& game, const std::string& listSite, long long replayId) {
+    return "/v1/tmx/replay?game=" + game + "&site=" + replaySiteCode(listSite, game) + "&id=" + std::to_string(replayId);
+}
+
+const char* replayFailText(int status, bool bridgeRateLimit, bool notConnected) {
+    if (bridgeRateLimit || status == 429) return "Rate limited, try later.";
+    if (notConnected || status == 401) return "Launcher is off.";
+    if (status == 404) return "Replay not found on TMX.";
+    if (status == 502) return "TMX sent no replay, try again.";
+    return "Replay not available.";
+}
+
 bool parseTopList(const std::string& json, TopList* out) {
     horizon::Json j;
     std::string err;
