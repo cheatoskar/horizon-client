@@ -1431,7 +1431,7 @@ void HORIZON_CALL onTopReplay(void* user, int32_t status, const char*, const voi
     g_dl.busy = false;
     if (!current) return;
     if (status != 200 || !body || !len) {
-        g_raceStatus = status == HORIZON_BRIDGE_ERR_RATE_LIMIT ? "Rate limited, try later." : "Replay not available.";
+        g_raceStatus = wrh::replayFailText(status, status == HORIZON_BRIDGE_ERR_RATE_LIMIT, status == HORIZON_BRIDGE_ERR_NOT_CONNECTED);
         return;
     }
     std::vector<unsigned char> bytes(static_cast<const unsigned char*>(body), static_cast<const unsigned char*>(body) + len);
@@ -1487,7 +1487,7 @@ void raceTopRow(const wrh::TopEntry& e) {
         raceTopFile(e, g_topUid, g_topMap);
         return;
     }
-    const std::string path = std::string("/v1/tmx/replay?game=") + g_topSite + "&id=" + std::to_string(e.replayId);
+    const std::string path = wrh::replayPath(g_topSite, g_top.site, e.replayId);
     const HorizonResult hr = g_host->bridge_request(g_host->plugin, "GET", path.c_str(), nullptr, 0, &onTopReplay, reinterpret_cast<void*>(static_cast<uintptr_t>(g_generation)));
     if (hr == HORIZON_OK) g_dl.busy = true;
     else g_raceStatus = "Launcher connection off";
@@ -1725,7 +1725,7 @@ HORIZON_EXPORT const HorizonPluginInfo* HORIZON_CALL HorizonPlugin_Info(void) {
     static const HorizonPluginInfo info = {HORIZON_ABI,
                                            "wr-hunter",
                                            "WR Hunter",
-                                           "0.2.0",
+                                           "0.2.1",
                                            HORIZON_GAME_ALL,
                                            HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS,
                                            HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,

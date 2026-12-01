@@ -496,6 +496,17 @@ void testRaceGhost() {
 
 } // namespace
 
+void testReplayRequest() {
+    check(wrh::replayPath("tmnf", "tmuf.exchange", 6938907) == "/v1/tmx/replay?game=tmnf&site=tmuf&id=6938907", "replay path uses the list's real site");
+    check(wrh::replayPath("tmuf", "", 5) == "/v1/tmx/replay?game=tmuf&site=tmuf&id=5", "no list site: the asked code");
+    check(wrh::replayPath("tmuf", "evil.example", 5) == "/v1/tmx/replay?game=tmuf&site=tmuf&id=5", "unknown list site is not passed on");
+    check(std::string(wrh::replayFailText(404, false, false)) == "Replay not found on TMX.", "404 text");
+    check(std::string(wrh::replayFailText(502, false, false)) == "TMX sent no replay, try again.", "502 text");
+    check(std::string(wrh::replayFailText(-3, true, false)) == "Rate limited, try later.", "rate limit text");
+    check(std::string(wrh::replayFailText(-1, false, true)) == "Launcher is off.", "launcher off text");
+    check(std::string(wrh::replayFailText(500, false, false)) == "Replay not available.", "other text");
+}
+
 void testNextSite() {
     const std::vector<std::string> united = {"tmuf", "tmnf"};
     check(wrh::nextSite(united, "tmuf") == "tmnf", "United: TMNF-X after TMUF-X");
@@ -536,6 +547,7 @@ int main() {
     testReplay();
     testTopList();
     testNextSite();
+    testReplayRequest();
     testLostToRespawns();
     testRaceButton();
     testRaceGhost();

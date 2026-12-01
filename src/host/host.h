@@ -11,8 +11,8 @@
 
 namespace horizon {
 
-constexpr const char* kHostVersion = "0.4.0";
-constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 0u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
+constexpr const char* kHostVersion = "0.4.1";
+constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 1u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
 
 enum class LoaderKind : uint32_t { Legacy = 1, TMLoader = 2, Test = 3 };
 
