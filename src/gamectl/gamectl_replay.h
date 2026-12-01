@@ -8,6 +8,19 @@
 // What the Replays menu does when it is entered (ESWC 0x7862e0, TMO 0x877320, Sunrise 0x878e50): clear the "selected"
 // flag (+0x2c) of every info, then call the app's replay rescan (ESWC 0x7173b0, TMO 0x820410, Sunrise 0x821f30:
 // thiscall on the app, no arguments, RefreshFromDisk of s_ReplayRecordInfos), then rebuild its list.
+//
+// ChallengeType 7 (static, 2026-12-01; my test 2026-12-01 on ESWC: the race started, but without the ghost). The main
+// menu's Replays button (CTrackManiaMenus::MenuReplayEditor, ESWC 0x6a2810, TMO 0x7bb8c0, Sunrise 0x7bcdb0) sets
+// ChallengeType 7 (SetChallengeType ESWC 0x730400, TMO 0x823370, Sunrise 0x824f00) before it opens the Replays page.
+// Play in the viewer (dialog result 0x18 / 0x12) makes the app loop set the merged replay's map as the app's challenge
+// (ESWC state 0x617: SetChallenge 0x710290 -> app+0x11c) and run the play fiber (ESWC 0x6eb540). That fiber reads the
+// ChallengeType (ESWC 0x6ee4aa, TMO 0x8045a1, Sunrise 0x8060b1: `cmp [app+type], 7; jne; mov eax, [app+challenge]`):
+//   7     -> races the app's challenge (the replay's map) and gives the race the merged replay's ghosts (ESWC 0x6ee68b:
+//            race(app+0x140)->SetGhosts(replay(app+0x144)+0x48) 0x6c5840 = race.RaceGhosts +0x6f0; TMO/Sunrise
+//            race(app+0x12c)->SetGhosts(replay(app+0x130)+0x40), RaceGhosts +0x420 / +0x474);
+//   other -> loads the map of menus.SelectedChallengeInfo again (the map of the last Play Track) and races it without
+//            the replay's ghosts. That is what happened: gamectl set ChallengeType 3 (and a race left before had 3).
+// So the race against the replay needs ChallengeType 7, as the Replays button sets it; nothing else in the path differs.
 #pragma once
 
 #include <stddef.h>
@@ -33,20 +46,29 @@ struct ReplaySpec {
     size_t menusDialogLayer;
     size_t menusActivePage; // the dialog page DialogViewReplay shows (set by ShowDialog)
     uint32_t playValue;     // dialog result written by DialogViewReplay_OnPlay
+    // ChallengeType 7 (see the top of this file)
+    uintptr_t typeCheck;      // the play fiber's `cmp dword [esi+appChallengeType], 7; jne rel32; mov eax, [esi+appChallenge]`
+    size_t appChallengeType;  // CTrackMania.ChallengeType (the same field Spec::appChallengeType names in gamectl.cpp)
+    size_t appChallenge;      // the app's current challenge (SetChallenge writes it; type 7 races it)
+    size_t appReplay;         // the merged replay the viewer shows and type 7 takes the ghosts from (read, for the log)
+    size_t replayGhosts;      // replay record: Ghosts {count, items}
+    size_t raceGhosts;        // CTrackManiaRace1P.RaceGhosts {count, items} (reflection), filled by the type 7 start
 };
+
+constexpr int kReplayChallengeType = 7; // what MenuReplayEditor sets; the play fiber races the replay with its ghosts
 
 // Addresses are link addresses (image base 0x400000); the caller adds the ASLR delta.
 inline const ReplaySpec* findReplaySpec(Game g) {
     static const ReplaySpec kSpecs[] = {
         // ESWC 1.80 (md5 9ea7f040...)
         {Game::Eswc, 0x00caf544, 0x007173b0, 0x007adb80, 0x00785fc0, 0x007541c0, 0x0041aaf0, false, 0x1f0, 0x2ec, 0x2e0, 0x37c,
-         0x3b4, 0x18},
+         0x3b4, 0x18, 0x006ee4aa, 0x2e8, 0x11c, 0x144, 0x48, 0x6f0},
         // TM Original Online Patch v2 (md5 773733f1...)
         {Game::Original, 0x00bc866c, 0x00820410, 0x0089a490, 0x00877000, 0x00847270, 0x00431e10, false, 0x1b8, 0x260, 0x254,
-         0x2f0, 0x328, 0x12},
+         0x2f0, 0x328, 0x12, 0x008045a1, 0x2a0, 0x10c, 0x130, 0x40, 0x420},
         // Sunrise Win10 repack (md5 a3b50d37...)
         {Game::Sunrise, 0x00bcd438, 0x00821f30, 0x0089c090, 0x00878b30, 0x00848ee0, 0x00431d00, true, 0x1b8, 0x260, 0x254,
-         0x2f0, 0x328, 0x12},
+         0x2f0, 0x328, 0x12, 0x008060b1, 0x2a0, 0x10c, 0x130, 0x40, 0x474},
     };
     for (const ReplaySpec& s : kSpecs)
         if (s.game == g) return &s;
@@ -127,6 +149,22 @@ inline Sig sigRescan(const ReplaySpec& s, uintptr_t delta) {
     g.put(0xc4);
     g.put(0x08);
     g.put(0xc3);
+    return g;
+}
+
+// The play fiber's ChallengeType 7 branch: cmp dword [esi+type], 7; jne rel32; mov eax, dword [esi+challenge]
+inline Sig sigTypeCheck(const ReplaySpec& s) {
+    Sig g;
+    g.put(0x83);
+    g.put(0xbe);
+    g.put32(static_cast<uint32_t>(s.appChallengeType));
+    g.put(static_cast<uint8_t>(kReplayChallengeType));
+    g.put(0x0f);
+    g.put(0x85);
+    for (int i = 0; i < 4; i++) g.free1();
+    g.put(0x8b);
+    g.put(0x86);
+    g.put32(static_cast<uint32_t>(s.appChallenge));
     return g;
 }
 
@@ -234,6 +272,56 @@ inline ReplayAction replayStep(ReplayRun& r, const ReplayObs& o, ReplayWhy* why)
         return ReplayAction::PressPlay;
     }
     return ReplayAction::None;
+}
+
+// ---- after the press: does the race get the replay's ghosts? (log only)
+// Watches the race that follows for its RaceGhosts count: Ghosts as soon as the count is > 0, NoGhosts when the race ran
+// kGhostWatchRaceMs without one, Left when the race ended first, NoRace when no race came within kGhostWatchMs.
+enum class GhostWatchWhy { None, RaceUp, Ghosts, NoGhosts, Left, NoRace };
+constexpr uint32_t kGhostWatchMs = 30000;     // from the press to the race (the map loads in between)
+constexpr uint32_t kGhostWatchRaceMs = 15000; // in the race (the type 7 start sets the ghosts before the countdown)
+
+struct GhostWatch {
+    bool active = false;
+    bool raceSeen = false;
+    uint32_t startMs = 0, raceMs = 0;
+};
+
+inline void ghostWatchStart(GhostWatch& w, uint32_t nowMs) {
+    w = GhostWatch();
+    w.active = true;
+    w.startMs = nowMs;
+}
+
+// One frame: inRace = a solo race is there, ghosts = its RaceGhosts count (-1 unreadable). Returns what to log;
+// Ghosts / NoGhosts / Left / NoRace end the watch.
+inline GhostWatchWhy ghostWatchStep(GhostWatch& w, uint32_t nowMs, bool inRace, int ghosts) {
+    if (!w.active) return GhostWatchWhy::None;
+    if (!inRace) {
+        if (w.raceSeen) {
+            w = GhostWatch();
+            return GhostWatchWhy::Left;
+        }
+        if (nowMs - w.startMs > kGhostWatchMs) {
+            w = GhostWatch();
+            return GhostWatchWhy::NoRace;
+        }
+        return GhostWatchWhy::None;
+    }
+    if (ghosts > 0) {
+        w = GhostWatch();
+        return GhostWatchWhy::Ghosts;
+    }
+    if (!w.raceSeen) {
+        w.raceSeen = true;
+        w.raceMs = nowMs;
+        return GhostWatchWhy::RaceUp;
+    }
+    if (nowMs - w.raceMs > kGhostWatchRaceMs) {
+        w = GhostWatch();
+        return GhostWatchWhy::NoGhosts;
+    }
+    return GhostWatchWhy::None;
 }
 
 // A GBX file of a replay class (ESWC/Sunrise/Original: 0x2403F000 for race replays, 0x2407E000 for the others).

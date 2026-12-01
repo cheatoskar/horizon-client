@@ -1369,6 +1369,33 @@ static void testReplaySignatures() {
         CHECK(!gamectl::sigMatches(gamectl::sigOnOk(*r, 0), moved.data(), moved.size()));
         CHECK(gamectl::sigMatches(gamectl::sigRescan(*r, delta), rescan.data(), rescan.size()));
     }
+    // the play fiber's ChallengeType 7 branch (cmp [app+type], 7; jne; mov eax, [app+challenge]), dumped from the exes
+    struct TypeDump {
+        gamectl::Game game;
+        const char* bytes;
+    };
+    const TypeDump types[] = {
+        {gamectl::Game::Eswc, "83 be e8 02 00 00 07 0f 85 73 19 00 00 8b 86 1c 01 00 00"},
+        {gamectl::Game::Original, "83 be a0 02 00 00 07 0f 85 08 19 00 00 8b 86 0c 01 00 00"},
+        {gamectl::Game::Sunrise, "83 be a0 02 00 00 07 0f 85 08 19 00 00 8b 86 0c 01 00 00"},
+    };
+    for (const TypeDump& t : types) {
+        const gamectl::ReplaySpec* r = gamectl::findReplaySpec(t.game);
+        CHECK(r != nullptr);
+        if (!r) continue;
+        const auto b = hexBytes(t.bytes);
+        const gamectl::Sig s = gamectl::sigTypeCheck(*r);
+        CHECK(s.len == b.size() && gamectl::sigMatches(s, b.data(), b.size()));
+        auto other = b;
+        other[6] = 3; // a branch on another type
+        CHECK(!gamectl::sigMatches(s, other.data(), other.size()));
+        auto jump = b;
+        jump[9] ^= 0x40; // the jump distance is free (another build of the same code)
+        CHECK(gamectl::sigMatches(s, jump.data(), jump.size()));
+    }
+    CHECK(gamectl::kReplayChallengeType == 7);
+    CHECK(gamectl::findReplaySpec(gamectl::Game::Eswc)->raceGhosts == 0x6f0 && gamectl::findReplaySpec(gamectl::Game::Original)->raceGhosts == 0x420 &&
+          gamectl::findReplaySpec(gamectl::Game::Sunrise)->raceGhosts == 0x474);
     // TMNF/TMUF have no entry (the host hands the file to the game there), and the three differ where they must
     CHECK(gamectl::findReplaySpec(gamectl::Game::Tmnf) == nullptr && gamectl::findReplaySpec(gamectl::Game::Tmuf) == nullptr);
     CHECK(gamectl::findReplaySpec(gamectl::Game::Eswc)->playValue == 0x18 && gamectl::findReplaySpec(gamectl::Game::Sunrise)->playValue == 0x12);
@@ -1702,6 +1729,39 @@ static void testReplaySteps() {
     CHECK(replayStep(run, o, &why) == ReplayAction::GiveUp && why == ReplayWhy::DialogStuck && run.phase == ReplayPhase::Idle);
 }
 
+// After the press: the race's ghost count is watched and logged once (gamectl_replay.h ghostWatchStep)
+static void testGhostWatch() {
+    using namespace gamectl;
+    GhostWatch w;
+    CHECK(ghostWatchStep(w, 0, true, 1) == GhostWatchWhy::None); // not started
+    // menu while the map loads, then the race without ghosts (countdown), then the ghost
+    ghostWatchStart(w, 1000);
+    CHECK(ghostWatchStep(w, 1016, false, -1) == GhostWatchWhy::None);
+    CHECK(ghostWatchStep(w, 1500, true, 0) == GhostWatchWhy::RaceUp && w.active);
+    CHECK(ghostWatchStep(w, 1516, true, 0) == GhostWatchWhy::None);
+    CHECK(ghostWatchStep(w, 2000, true, 1) == GhostWatchWhy::Ghosts && !w.active);
+    CHECK(ghostWatchStep(w, 2016, true, 1) == GhostWatchWhy::None);
+    // ghosts already there at the first race frame
+    ghostWatchStart(w, 0);
+    CHECK(ghostWatchStep(w, 400, true, 2) == GhostWatchWhy::Ghosts && !w.active);
+    // the race runs without a ghost (what my test 2026-12-01 had): one line after kGhostWatchRaceMs
+    ghostWatchStart(w, 0);
+    CHECK(ghostWatchStep(w, 500, true, 0) == GhostWatchWhy::RaceUp);
+    CHECK(ghostWatchStep(w, 500 + kGhostWatchRaceMs, true, 0) == GhostWatchWhy::None);
+    CHECK(ghostWatchStep(w, 501 + kGhostWatchRaceMs, true, 0) == GhostWatchWhy::NoGhosts && !w.active);
+    // an unreadable count counts as none
+    ghostWatchStart(w, 0);
+    CHECK(ghostWatchStep(w, 10, true, -1) == GhostWatchWhy::RaceUp);
+    // the race is left before a ghost was seen
+    ghostWatchStart(w, 0);
+    CHECK(ghostWatchStep(w, 500, true, 0) == GhostWatchWhy::RaceUp);
+    CHECK(ghostWatchStep(w, 900, false, -1) == GhostWatchWhy::Left && !w.active);
+    // no race at all
+    ghostWatchStart(w, 0);
+    CHECK(ghostWatchStep(w, kGhostWatchMs, false, -1) == GhostWatchWhy::None);
+    CHECK(ghostWatchStep(w, kGhostWatchMs + 1, false, -1) == GhostWatchWhy::NoRace && !w.active);
+}
+
 static void testPickNewChallenge() {
     int objs[16] = {};
     std::map<void*, int> gold;
@@ -1875,6 +1935,7 @@ int main() {
     testPickNewChallenge();
     testReplaySignatures();
     testReplaySteps();
+    testGhostWatch();
     testGhostTables();
     testListTables();
     testGhostDecisions();

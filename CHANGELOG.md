@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **ESWC, Sunrise, Original: race the record without the ghost (my test 2026-12-01, ESWC).** The race against the TMX replay started, but no ghost drove. The game decides at Play by `ChallengeType`: 7, which the main menu's Replays button sets, races the replay's map with the replay's ghosts; any other type loads the map of the last Play Track again and races it alone. `playReplayFile` skips that button and had set 3 (solo). It now sets 7 like the button (put back if `MenuReplay_OnOk` does not start the viewer); the play fiber's branch on 7 is checked against the exe's bytes like the other addresses. New log lines after the press: the ChallengeType and the merged replay's ghost count at Play, then "race up ... RaceGhosts n" and "the race has the replay's ghost(s)" or "NO ghost in the race" (read only). Unit tests `testReplaySignatures` (type 7 branch, three exes) and `testGhostWatch`. Not run in a game yet.
+
 ## 0.4.0 (2026-11-29)
 
 - **United Forever under TMLoader is recognised (ABI 1.11).** TMLoader runs TMNF's exe for United too, so everything treated my TMUF as Nations and searched TMNF-X. The host now looks at the game's install (the other environments' packs, `Packs\Island.pak` and friends; also TMLoader's install path) and says Nations or United in `HorizonGameInfo.variant` (with `install_folder`); the game id stays TMNF there, since it names the code that runs. TMX Browser, WR Hunter, TMX Upload and the Legacy Randomizer use TMUF-X in United. WR Hunter looks a map's records up on TMUF-X first, then on TMNF-X (the two sites list different maps). One log line says which game it found.

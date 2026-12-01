@@ -63,8 +63,10 @@ Result playMapFile(const wchar_t* path);
 
 // ESWC, Sunrise, Original: starts "play against" a replay (*.Replay.Gbx of that game) the way the Replays menu does it:
 // the file is copied into GameData\Tracks\Replays\Downloaded\_Horizon\, the game rescans its replay list, the info
-// of the copy is selected and MenuReplay_OnOk is called (menu result 4); the following frames (tick()) wait for the
-// game's "view replay" dialog and press its Play button, the race starts after that. Ok only means started. Main menu
+// of the copy is selected, ChallengeType is set to 7 (what the main menu's Replays button sets; the race then has the
+// replay's map and ghosts) and MenuReplay_OnOk is called (menu result 4); the following frames (tick()) wait for the
+// game's "view replay" dialog and press its Play button, the race starts after that; tick() then logs whether the race
+// got the replay's ghosts (gamectl: replay: ...). Ok only means started. Main menu
 // only (WrongState in a race, the editor or online, and while a menu button press or a dialog is pending),
 // NotSupported on TMNF/TMUF (the host hands the file to the game there) and on an exe whose code does not match.
 // NotFound: the game did not list the copy (not a replay of this game). The log (gamectl: replay: ...) tells where it stopped.
