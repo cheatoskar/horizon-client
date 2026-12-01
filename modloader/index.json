@@ -21,6 +21,18 @@
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.0/Horizon-Client-0.4.0-TMLoader.zip",
           "hash_sha256": "b0143db854661761312d0f65210c6c99afbf90113fca271e42349b0d1b856f72",
           "changelog": "Horizon Client 0.4.0: United Forever recognised under TMLoader (TMUF-X in every module), TMX Browser site switch and search by ID or link, WR Hunter run widgets (Checkpoints, Respawns, No respawns), respawn events on TMNF/TMUF, CPU profile in Horizon Performance, no quit hang. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.0"
+        },
+        "0.4.1": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.1/Horizon-Client-0.4.1-TMLoader.zip",
+          "hash_sha256": "04e446c1753bbe2cea1ec6e9aef60d21d91533335ce1f4d6526a594812164b4a",
+          "changelog": "Horizon Client 0.4.1: race the record with its ghost on ESWC, Sunrise and Original; WR Hunter 0.2.1 fetches the record replay from the site the TMX top list came from and says why a download failed. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.1"
         }
       }
     }
