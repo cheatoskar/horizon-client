@@ -1,7 +1,7 @@
 {
   "id": "wr-hunter",
   "name": "WR Hunter",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "dll": "wr-hunter.dll",
   "games": [
     "eswc",
