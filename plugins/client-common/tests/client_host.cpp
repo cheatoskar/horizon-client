@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -707,6 +708,73 @@ uintptr_t moveCarHigh() {
     world.vehicle = reinterpret_cast<uintptr_t>(p);
     linkCar();
     return world.vehicle;
+}
+
+std::vector<uintptr_t> g_replayGhosts;
+
+void setReplay(const std::vector<std::vector<FakeInput>>& ghosts, bool editor, int followed) {
+    clearReplay();
+    g_replayGhosts.clear();
+    const uintptr_t clip = obj(0x140), ctx = alloc(0x40), cams = alloc(0x20);
+    put32(clip + 0x18, static_cast<uint32_t>(ctx));
+    put32(ctx + 0x28, static_cast<uint32_t>(cams));
+    put32(cams + 0x14, followed >= 0 ? 100u + static_cast<uint32_t>(followed) : 0xffffffffu);
+    const uintptr_t blocks = alloc(4 * (ghosts.size() + 1));
+    put32(clip + 0x98, static_cast<uint32_t>(ghosts.size()));
+    put32(clip + 0x9c, static_cast<uint32_t>(blocks));
+    for (size_t i = 0; i < ghosts.size(); i++) {
+        const uintptr_t block = obj(0x40), ghost = obj(0x200), mobil = obj(0x40);
+        put32(blocks + i * 4, static_cast<uint32_t>(block));
+        put32(block + 0x30, static_cast<uint32_t>(ghost));
+        put32(ghost + 0x90, static_cast<uint32_t>(mobil));
+        put32(mobil + 0x18, 100u + static_cast<uint32_t>(i));
+        g_replayGhosts.push_back(ghost);
+        const std::vector<FakeInput>& ev = ghosts[i];
+        if (ev.empty()) continue;
+        // the action names of this store, as CMwIds
+        std::vector<std::string> names;
+        for (const FakeInput& e : ev)
+            if (std::find(names.begin(), names.end(), e.name) == names.end()) names.push_back(e.name);
+        const uintptr_t ids = alloc(4 * names.size());
+        for (size_t k = 0; k < names.size(); k++) put32(ids + k * 4, idOf(names[k].c_str()));
+        // the ring: capacity n + 2, head at its last slot, so the events wrap around its end
+        const uint32_t n = static_cast<uint32_t>(ev.size()), cap = n + 2, head = cap - 1;
+        const uintptr_t items = alloc(8u * cap);
+        for (uint32_t k = 0; k < n; k++) {
+            const FakeInput& e = ev[n - 1 - k]; // logical k = 0 is the newest
+            const uint32_t action = static_cast<uint32_t>(std::find(names.begin(), names.end(), e.name) - names.begin());
+            const uintptr_t slot = items + ((head + k) % cap) * 8u;
+            put32(slot, e.time);
+            put32(slot + 4, (static_cast<uint32_t>(e.value) & 0xffffffu) | (action << 24));
+        }
+        const uintptr_t store = ghost + 0x110;
+        put32(store, n);
+        put32(store + 4, static_cast<uint32_t>(items));
+        put32(store + 8, cap);
+        put32(store + 0xc, head);
+        put32(store + 0x2c, static_cast<uint32_t>(names.size()));
+        put32(store + 0x30, static_cast<uint32_t>(ids));
+    }
+    if (editor) {
+        const uintptr_t tracker = obj(0x200);
+        put32(tracker + 0xb4, static_cast<uint32_t>(clip));
+        put32(world.app + 0x414, static_cast<uint32_t>(tracker));
+    } else {
+        const uintptr_t viewer = obj(0x80);
+        put32(viewer + 0x30, static_cast<uint32_t>(clip));
+        put32(world.app + 0x1c8, static_cast<uint32_t>(viewer));
+    }
+    setReplayTime(0);
+}
+
+void setReplayTime(int ms) {
+    for (uintptr_t g : g_replayGhosts) put32(g + 0x14, static_cast<uint32_t>(ms));
+}
+
+void clearReplay() {
+    if (!world.app) return;
+    put32(world.app + 0x1c8, 0);
+    put32(world.app + 0x414, 0);
 }
 
 // The registry head the plugins' reflect module finds for an unknown exe: the registration code's pattern

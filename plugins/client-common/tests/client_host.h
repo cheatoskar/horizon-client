@@ -73,6 +73,18 @@ void setTargetInfo(bool on);   // race.TMTargetPlayerInfo set (false: solo befor
 void setReflection(bool on);
 // Moves the car to a page at the top of the address space (above 2 GB when the exe is large address aware); returns it.
 uintptr_t moveCarHigh();
+// A replay that plays (TMNF/TMUF), laid out as in the game (client-common/replayinput.h): the app's clip viewer
+// (+0x1c8) or, with editor, the replay editor in the app's Editor slot (+0x414); its clip player with one ghost block
+// per entry of `ghosts`; each ghost with its CInputEventsStore at +0x110 (a ring buffer that wraps, newest first) and
+// its time at +0x14; the game cameras follow ghost `followed` (-1: none). Event times as stored (race time + 100000).
+struct FakeInput {
+    uint32_t time;
+    const char* name;
+    int32_t value;
+};
+void setReplay(const std::vector<std::vector<FakeInput>>& ghosts, bool editor, int followed);
+void setReplayTime(int ms);   // every ghost's time (ms of its race)
+void clearReplay();
 
 // ---- events to the plugin
 HorizonMapInfo mapInfo(const char* name, const char* uid, int authorTime);

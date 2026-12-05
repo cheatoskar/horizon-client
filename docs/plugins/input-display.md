@@ -14,6 +14,8 @@ One panel, **Inputs** (HUD: starts popped out and kept open, see `plugin-abi.md`
 
 Analog values are shown as they are (a pad stick or a pedal shows in between). An input counts as analog once it held a value in between for six frames in a row; until then it is on/off (keyboard, pad buttons) and is drawn steady: it stays on for 100 ms after it went off, so a value that drops to 0 for a frame does not make it flash. Outside a race nothing is drawn while the menu is closed; with the menu open the widget shows its shape dimmed with "Waiting for race". If the car's values cannot be read it says "No data".
 
+**Replays (TMNF, TMUF, since 0.3.0).** While a replay plays (Replays > View, the replay after a finish, the replay editor, a video being shot) the widget shows the inputs of the car on screen, in time with the replay: forward, paused, slower and backwards in the replay editor too. With several ghosts it takes the one the game camera follows (otherwise the replay's own driver, otherwise the first ghost with inputs). A run of my own goes first: as long as I drive and have not finished, my car is shown. "Now" in the menu says "From replay" and the replay's time. A replay without input events (some old replays) says "No inputs in replay". The speed shows "-" there, gear and RPM stay off. ESWC, Sunrise and Original: not in replays (their replays keep the inputs in another form; not done).
+
 ## Settings
 
 On the plugin's page, before the tabs:
@@ -42,6 +44,23 @@ Settings saved by 0.1 (any of the keys above set): the old defaults Bars and Gra
 
 Every value is checked before it is shown: steer within -1 to 1, gas and brake within 0 to 1, no NaN; gear 0 to 7; RPM 0 to 20000; speed below 2000. A value that fails the check is treated as not available. The player's car is found through the race object (`HORIZON_ENGINE_RACE`) and the local player's mobil.
 
+### Replays (TMNF, TMUF)
+
+A replay drives no car: the game moves the ghost from its recorded positions, and the car's input fields stay empty. The ghost in memory (`CGameCtnGhost`) still has the recorded input events, the same ones as chunk 0x03092019 of the `.Replay.Gbx` (what TMInterface's replay inputs come from), and the clip that plays it writes the ghost's current time every frame. Static RE of TMNF's exe (Ghidra, with its map symbols); the code bytes at each place are the same in TMUF's exe (checked by pattern), the class members come by reflection name where they have one (`client-common/replayinput.h`):
+
+| What | Where |
+|---|---|
+| The replay watched from the menu, after a finish, or shot as video | `CTrackMania` +0x1c8: the `CGameCtnMediaClipViewer` (no member; `CTrackMania::UpdateGame` and `SwitchToEndRaceReplay` store it there, TMNF 0x0049da2c); its `ClipPlayer` |
+| The replay editor | `CTrackMania.Editor` when it is a `CGameCtnMediaTracker`; its `MediaClipPlayer` |
+| The ghosts of the clip | clip player +0x98 and +0xa4, {count, items} of `CGameCtnMediaBlockGhost` (`TracksUpdate`, TMNF 0x00693e20); each block's `Ghost` |
+| The ghost's time now | ghost +0x14 (ms): `CGameCtnMediaBlockGhost::Update` (TMNF 0x00734fa0) writes clip time - (block start - `StartOffset`) there every frame and restores the ghost's state at it; 0 is the race start, like the ghost's samples |
+| Which ghost the camera shows | clip player +0x18 -> +0x28 (camera set) -> +0x14, the followed mobil's id; ghost +0x90 its `CGameMobil`, `GameMobilId` (as TMVS finds the replay car) |
+| The inputs | ghost `EventsDuration` + 4 (+0x110): `CInputEventsStore` (`CInputEventsStore::Archive`, TMNF 0x008f6b10). A ring {count, items, capacity, head}, 8 bytes per event {time, value (24 bits) with the action's index in the top byte}, the newest at `items[head]`; the action names are `CMwId`s at +0x2c, resolved with the engine's id table (the same as the map UID) |
+
+Times are stored as race time + 100000 (the `_FakeIsRaceRunning` press; TMInterface's scripted runs are 0xffff ms later, the press tells). Checked on my replays: `#08WolfTraxx70K` (27.74, analog steering, 791 events) and `[FUA] Mini 50` TAS (16.53, keys): start press at 100000, `_FakeFinishLine` at 100000 + race time.
+
+The car's values from the events follow the game's own rule (`CTrackManiaControlPlayerInput::UpdateVehicleStateFromInputs`, TMNF 0x004fe500, as rebuilt in TMNF-C): of the keys and the analog axis the newer one counts; analog steering is -value / 65536 (`Steer` +65536 is full left), turned once more when the replay has `_FakeDontInverseAxis`; analog gas (`Gas`) counts as full gas from 0.3 and full brake from -0.3, as in the game (so gas and brake are on/off in replays). `AccelerateReal`/`BrakeReal` are pressed while the value's high half is 1.
+
 ## What it never does
 
 No writes to game memory, no change to your input, no hooks, no code patches, no game function calls. Reads are guarded, a bad address gives "-" and not a crash. This is also the Competition Patch rule on Forever. It does not use the TM Horizon bridge and sends nothing anywhere.
@@ -55,3 +74,4 @@ Only the settings above, in `horizon\settings\input-display.json`. No data folde
 - The Forever car offsets (steer, gas, brake, gear, RPM, and the fallback speed offset) come from TMInterface's layout and are only checked for plausibility in my tests against fake game memory. I have not confirmed them in the real game yet. If they are wrong the panel says it cannot read the car (the plausibility check rejects most garbage, but not all of it).
 - ESWC, Sunrise and Original have no speed, gear or RPM here, only steer, gas and brake. The values exist in the engine only as getters, and the plugin does not call game code.
 - The RPM arc is scaled to a fixed 11000 RPM.
+- Replays: the addresses above come from static analysis and my fake-memory tests; not run in the game yet. The steering sign (`Steer` +65536 = left) follows ForeverValidator and TMNF-C (measured against the game there), not my own capture. Replays only on TMNF/TMUF. No speed in replays (the ghost has no speed field the plugin reads).

@@ -2,7 +2,9 @@
 // from the fake world (by the default offsets, like when reflection has no member), speed/gear/RPM where the
 // game has them, garbage refused, no race, every style drawn. The plugin never writes: the test checks the
 // fake car's memory is unchanged afterwards. TMNF/TMUF once more with the engine reflection as in the game (the car's
-// classes without a name) and the car above 2 GB.
+// classes without a name) and the car above 2 GB. TMNF/TMUF with a replay playing (watched, end of race, replay editor):
+// the ghost's recorded inputs at the replay's time, the followed ghost, my own run first; and the timeline with the
+// game's input rule on its own (client-common/replayinput).
 //   input_display_fakehost.exe <input-display.dll> [games]
 #include <windows.h>
 
@@ -13,6 +15,7 @@
 
 #include "client_host.h"
 #include "imgui.h"
+#include "replayinput.h"
 
 namespace {
 int g_fail = 0;
@@ -162,6 +165,155 @@ void runForeverReflection(uint32_t game, const char* name) {
     g_shutdown();
     chost::setReflection(false);
 }
+// ---- watched replays (TMNF/TMUF): the ghost's recorded inputs at the time the replay shows
+using chost::FakeInput;
+
+// Events as my replays store them (names and markers as in "[FUA] Mini 50": Steer at +-65536 and in between,
+// Accelerate/Brake as keys, start press at 100000, finish 16.53), times as stored.
+const std::vector<FakeInput> kTas = {{100000, "_FakeIsRaceRunning", 1}, {100010, "Accelerate", 1}, {101290, "Steer", 65536},
+                                     {101590, "Steer", 29371},           {101630, "Steer", 0},         {101900, "Steer", -65536},
+                                     {105770, "Brake", 1},               {106570, "Brake", 0},         {106650, "Accelerate", 0},
+                                     {106860, "Accelerate", 1},          {116530, "_FakeFinishLine", 1}};
+
+std::vector<ck::RawInput> raw(const std::vector<FakeInput>& in) {
+    std::vector<ck::RawInput> r;
+    for (const FakeInput& e : in) r.push_back({e.time, static_cast<uint32_t>(e.value) & 0xffffffu, e.name});
+    return r;
+}
+std::string at(const ck::InputTimeline& t, int ms) {
+    float s = 0, g = 0, b = 0;
+    const bool ok = ck::inputsAt(t, ms, &s, &g, &b);
+    char out[96];
+    snprintf(out, sizeof(out), "%s steer=%.2f gas=%.2f brake=%.2f", ok ? "ok" : "none", s, g, b);
+    return out;
+}
+
+// The timeline and the game's rule, without the plugin.
+void testTimeline() {
+    printf("===== replay inputs: timeline and the game's input rule\n");
+    const ck::InputTimeline t = ck::makeTimeline(raw(kTas));
+    check(t.events.size() == kTas.size() && t.events[1].timeMs == 10 && t.finishMs == 16530 && t.analogSteer && !t.invertAxis,
+          "race times from the start marker, finish 16.53");
+    check(at(t, 0) == "ok steer=0.00 gas=0.00 brake=0.00", "at the start nothing is pressed yet: " + at(t, 0));
+    check(at(t, 500) == "ok steer=0.00 gas=1.00 brake=0.00", "gas from 10 ms: " + at(t, 500));
+    check(at(t, 1300) == "ok steer=-1.00 gas=1.00 brake=0.00", "Steer +65536 is full left (-1): " + at(t, 1300));
+    check(at(t, 1600) == "ok steer=-0.45 gas=1.00 brake=0.00", "analog steer as it is (29371 -> -0.45): " + at(t, 1600));
+    check(at(t, 2000) == "ok steer=1.00 gas=1.00 brake=0.00", "Steer -65536 is full right: " + at(t, 2000));
+    check(at(t, 6000) == "ok steer=1.00 gas=1.00 brake=1.00", "brake with gas held: " + at(t, 6000));
+    check(at(t, 6700) == "ok steer=1.00 gas=0.00 brake=0.00", "both released: " + at(t, 6700));
+    check(at(t, 7000) == "ok steer=1.00 gas=1.00 brake=0.00", "gas again: " + at(t, 7000));
+    check(at(t, -500) == "ok steer=0.00 gas=0.00 brake=0.00", "before the start: nothing");
+    check(at(ck::InputTimeline(), 100).find("none") == 0, "no events: no inputs");
+    // TMInterface's scripted runs: the clock 0xffff later, the marker on a x5 ms
+    const ck::InputTimeline s = ck::makeTimeline(raw({{165535, "_FakeIsRaceRunning", 1}, {165545, "Accelerate", 1}, {166545, "SteerLeft", 1}}));
+    check(at(s, 1100) == "ok steer=-1.00 gas=1.00 brake=0.00", "TMInterface clock offset taken from the start marker: " + at(s, 1100));
+    // the newer of keys and axis wins
+    const ck::InputTimeline m = ck::makeTimeline(raw({{100000, "_FakeIsRaceRunning", 1},
+                                                      {100100, "SteerLeft", 1},
+                                                      {100200, "Steer", -32768},
+                                                      {100300, "SteerLeft", 0},
+                                                      {100400, "Gas", 32768},
+                                                      {100500, "Gas", -32768},
+                                                      {100600, "Gas", 13107},
+                                                      {100700, "Brake", 1}}));
+    check(at(m, 150) == "ok steer=-1.00 gas=0.00 brake=0.00", "steer key: " + at(m, 150));
+    check(at(m, 250) == "ok steer=0.50 gas=0.00 brake=0.00", "the newer analog steer wins over the held key: " + at(m, 250));
+    check(at(m, 350) == "ok steer=0.00 gas=0.00 brake=0.00", "key released after it: the key's state (off) wins: " + at(m, 350));
+    check(at(m, 450) == "ok steer=0.00 gas=1.00 brake=0.00", "analog gas 0.5 is full gas (game: from 0.3): " + at(m, 450));
+    check(at(m, 550) == "ok steer=0.00 gas=0.00 brake=1.00", "analog gas -0.5 is full brake: " + at(m, 550));
+    check(at(m, 650) == "ok steer=0.00 gas=0.00 brake=0.00", "analog gas 0.2 is nothing: " + at(m, 650));
+    check(at(m, 750) == "ok steer=0.00 gas=0.00 brake=1.00", "brake key after the axis: " + at(m, 750));
+    const ck::InputTimeline inv =
+        ck::makeTimeline(raw({{100000, "_FakeDontInverseAxis", 1}, {100000, "_FakeIsRaceRunning", 1}, {100100, "Steer", 65536}}));
+    check(inv.invertAxis && at(inv, 200) == "ok steer=1.00 gas=0.00 brake=0.00", "_FakeDontInverseAxis turns the steering: " + at(inv, 200));
+    const ck::InputTimeline real =
+        ck::makeTimeline(raw({{100000, "_FakeIsRaceRunning", 1}, {100100, "AccelerateReal", 0x10000}, {100200, "AccelerateReal", 0}}));
+    check(at(real, 150) == "ok steer=0.00 gas=1.00 brake=0.00" && at(real, 250) == "ok steer=0.00 gas=0.00 brake=0.00", "AccelerateReal pedal");
+}
+
+std::string stateAfter(int ms) {
+    chost::setReplayTime(ms);
+    frame();
+    return state();
+}
+
+// The plugin with a replay playing in the fake game (TMNF/TMUF).
+void runReplay(uint32_t game, const char* name) {
+    printf("===== input-display, game %s, a watched replay\n", name);
+    char exe[MAX_PATH];
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string root = exe;
+    root.resize(root.find_last_of('\\') + 1);
+    root += std::string("inp-") + name + "-replay\\";
+    chost::setup(game, root, "input-display");
+    chost::buildWorld(true, "UidOfTheTestMap000000000aB", L"Test");
+    const HorizonHostApi api = chost::api();
+    check(g_init(&api) == 0, "Init returns 0");
+    chost::clearRace(); // Replays > View: no race
+    frame();
+    check(state().find("car=0 race=0") == 0 && state().find("replay=0") != std::string::npos, "menu, no replay: nothing");
+    chost::setReplay({kTas}, false, 0);
+    std::string s = stateAfter(1300);
+    check(s.find("car=1") == 0 && s.find("replay=1 rt=1300 editor=0") != std::string::npos && s.find("steer=-1.00 gas=1.00") != std::string::npos,
+          "watched replay: the ghost's inputs at its time: " + s);
+    check(chost::logs.find("replay inputs: id table found") != std::string::npos, "the id table is found for the action names");
+    s = stateAfter(6000);
+    check(s.find("steer=1.00 gas=1.00 brake=1.00") != std::string::npos, "later in the replay: " + s);
+    s = stateAfter(1300); // the replay editor's clock goes back too
+    check(s.find("steer=-1.00 gas=1.00 brake=0.00") != std::string::npos, "back in time: " + s);
+    s = stateAfter(0);
+    check(s.find("car=1") == 0 && s.find("steer=0.00 gas=0.00 brake=0.00") != std::string::npos, "at the start: shown, nothing pressed: " + s);
+    {
+        char v[256] = {};
+        stateAfter(1300);
+        g_hook("view", v, sizeof(v));
+        check(strstr(v, "steer=-1.00 gas=1.00") != nullptr, std::string("drawn: ") + v);
+    }
+    // two ghosts: the one the cameras follow
+    const std::vector<FakeInput> right = {{100000, "_FakeIsRaceRunning", 1}, {100100, "SteerRight", 1}};
+    chost::setReplay({kTas, right}, false, 1);
+    s = stateAfter(1300);
+    check(s.find("steer=1.00 gas=0.00") != std::string::npos, "the followed ghost (2nd of 2): " + s);
+    chost::setReplay({kTas, right}, false, 0);
+    s = stateAfter(1300);
+    check(s.find("steer=-1.00 gas=1.00") != std::string::npos, "the followed ghost (1st of 2): " + s);
+    chost::setReplay({{}, right}, false, -1);
+    s = stateAfter(1300);
+    check(s.find("steer=1.00") != std::string::npos, "no followed car: the first ghost with inputs: " + s);
+    // a ghost without inputs (older replays): said so
+    chost::setReplay({{}}, false, 0);
+    s = stateAfter(1300);
+    check(s.find("car=0") == 0 && s.find("replay=1") != std::string::npos, "a replay without inputs shows nothing: " + s);
+    // the replay editor
+    chost::setReplay({kTas}, true, 0);
+    s = stateAfter(2000);
+    check(s.find("car=1") == 0 && s.find("editor=1") != std::string::npos && s.find("steer=1.00 gas=1.00") != std::string::npos,
+          "replay editor: " + s);
+    // my own run goes first; the end-of-race replay plays over a finished race
+    chost::setReplay({kTas}, false, 0);
+    chost::setRun(1, 3000, {});
+    chost::setCar(0.2f, 0.0f, 1.0f, 100, 2, 3000.0f);
+    s = stateAfter(1300);
+    check(s.find("car=1 race=1") == 0 && s.find("steer=0.20") != std::string::npos && s.find("replay=0") != std::string::npos,
+          "driving: my car, not the replay: " + s);
+    chost::setRun(2, 16530, {16530});
+    s = stateAfter(1300);
+    check(s.find("replay=1") != std::string::npos && s.find("steer=-1.00 gas=1.00") != std::string::npos, "finished, its replay plays: " + s);
+    // nothing written: the ghost and its input store as they were
+    std::vector<unsigned char> before(0x200);
+    const uintptr_t viewer = *reinterpret_cast<const uint32_t*>(chost::world.app + 0x1c8);
+    const uintptr_t clip = *reinterpret_cast<const uint32_t*>(viewer + 0x30);
+    const uintptr_t block = **reinterpret_cast<const uint32_t* const*>(clip + 0x9c);
+    const uintptr_t ghost = *reinterpret_cast<const uint32_t*>(block + 0x30);
+    memcpy(before.data(), reinterpret_cast<const void*>(ghost), before.size());
+    for (int i = 0; i < 5; i++) frame();
+    check(memcmp(before.data(), reinterpret_cast<const void*>(ghost), before.size()) == 0, "the ghost's memory is untouched");
+    chost::clearReplay();
+    chost::clearRace();
+    s = stateAfter(1300);
+    check(s.find("car=0") == 0 && s.find("replay=0") != std::string::npos, "replay over: nothing: " + s);
+    g_shutdown();
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -203,8 +355,12 @@ int main(int argc, char** argv) {
         const uint32_t game = g == "eswc" ? HORIZON_GAME_ESWC : g == "sunrise" ? HORIZON_GAME_SUNRISE : g == "original" ? HORIZON_GAME_ORIGINAL
                               : g == "tmuf" ? HORIZON_GAME_TMUF : HORIZON_GAME_TMNF;
         runGame(game, g.c_str());
-        if (game & HORIZON_GAME_FOREVER) runForeverReflection(game, g.c_str());
+        if (game & HORIZON_GAME_FOREVER) {
+            runForeverReflection(game, g.c_str());
+            runReplay(game, g.c_str());
+        }
     }
+    testTimeline();
     printf("input_display_fakehost: %s (%d failed)\n", g_fail ? "FAILED" : "all passed", g_fail);
     ImGui::DestroyContext();
     return g_fail;
