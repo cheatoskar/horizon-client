@@ -589,6 +589,39 @@ bool mouseAtTop() {
     return p.y <= 2 && p.y >= -2 && p.x >= 0 && p.x < rc.right;
 }
 
+// TMNF/TMUF draw their own pointer from the DirectInput mouse and put the Windows pointer back themselves: one
+// SetCursorPos call in TmForever.exe (0x8faeb7, the middle of the game window's rectangle). Horizon's pointer and
+// its menu follow the Windows pointer, so with the menu open the pointer was pulled away from where it was moved
+// (2026-12-06: "the mouse moves as if by itself"). While Horizon shows its own pointer, the exe's SetCursorPos does
+// nothing; it works again as soon as Horizon's pointer is gone. Only the exe's import (not other mods'), and not
+// with Competition Patch (it owns the input).
+using SetCursorPosFn = BOOL(WINAPI*)(int, int);
+SetCursorPosFn g_origSetCursorPos = nullptr;
+volatile LONG g_cursorHeld = 0;       // Horizon shows its pointer: the game's SetCursorPos waits
+volatile LONG g_cursorHeldLogged = 0; // the first held call is logged once
+
+BOOL WINAPI setCursorPosDetour(int x, int y) {
+    if (InterlockedCompareExchange(&g_cursorHeld, 0, 0)) {
+        if (!InterlockedExchange(&g_cursorHeldLogged, 1))
+            HLOG("input: the game moved the Windows pointer to %d,%d while Horizon showed its own: held back (logged once)", x, y);
+        return TRUE;
+    }
+    return g_origSetCursorPos ? g_origSetCursorPos(x, y) : SetCursorPos(x, y);
+}
+
+void cursorGateInstall() {
+    static bool s_done = false;
+    if (s_done || inputHandsOff()) return;
+    s_done = true;
+    void* orig = nullptr;
+    if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig)) {
+        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
+        HLOG("input: the game's SetCursorPos waits while Horizon shows its pointer");
+    }
+}
+
+void setCursorHeld(bool on) { InterlockedExchange(&g_cursorHeld, on && !inputHandsOff() ? 1 : 0); }
+
 // States Dear ImGui's DX9 backend does not set, so the game's values stayed in force for the menu. TM Original left
 // texture coordinate generation / a texture transform set while it loaded a map (the intro camera), and the menu read
 // its font texture at wrong coordinates: see-through panels and stretched glyph strokes. Set here; the caller keeps
@@ -862,6 +895,7 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
         const GameAdapter::InputBlock block = game().directInputBlock();
         if (block == GameAdapter::InputBlock::KeyboardOnly) dinputInstall(true);
         else if (block == GameAdapter::InputBlock::None) HLOG("input: DirectInput not touched on this game (Competition Patch rule)");
+        cursorGateInstall();
         HLOG("overlay: ready on window %p (%ldx%ld, UI scale %.2f of %.2f x %d%%, menu %d%% of the screen); menu key %s, layout key %s",
              static_cast<void*>(window), rc.right - rc.left, rc.bottom - rc.top, scale, g_baseScale, g_contentPct, menuSizePct(),
              hotkeyText(g_menuHotkey).c_str(), hotkeyText(g_layoutHotkey).c_str());
@@ -909,6 +943,7 @@ void overlayFrame(void* device) {
     if (g_uiOff) {
         // the UI is off after repeated errors; game work and plugin events above keep running
         dinputSetBlocked(false, false);
+        setCursorHeld(false);
         return;
     }
     ImGui::SetCurrentContext(g_ctx);
@@ -943,6 +978,7 @@ void overlayFrame(void* device) {
 
     if (captureActive()) {
         dinputSetBlocked(false, false);
+        setCursorHeld(false);
         g_barShown = false;
         g_panelsShown = false;
         g_pluginWinShown = false;
@@ -963,6 +999,8 @@ void overlayFrame(void* device) {
     const GameAdapter::InputBlock block = game().directInputBlock();
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
     dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block == GameAdapter::InputBlock::Full && (g_menu || g_layout));
+    // the game's SetCursorPos waits while Horizon's pointer is drawn (MouseDrawCursor below)
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || g_pluginWinShown));
     if (!need) {
         panelsBeginFrame();
         g_panelsShown = false;
@@ -1069,6 +1107,7 @@ void overlayAfterFault(bool giveUp) {
     g_barShown = g_panelsShown = g_pluginWinShown = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
+    setCursorHeld(false);
     if (giveUp) g_uiOff = true;
     if (g_ctx) {
         ImGui::SetCurrentContext(g_ctx);
@@ -1096,7 +1135,8 @@ extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestOverlayFault(int ac
     if (action == 1) g_testFault = true;
     if (action == 2) setMenuOpen(true, "test program");
     if (action == 3) setMenuOpen(false, "test program");
-    return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0);
+    return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0) |
+           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0);
 }
 
 // ---- for mods that are not plugins (TMVS): stable C exports, see docs/plugin-abi.md -------------

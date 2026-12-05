@@ -312,10 +312,25 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     check(g_gameDown[VK_RETURN] + g_gameUp[VK_RETURN] + g_gameChar['\r'] == 0, "keys: menu open, Enter does not reach the game");
     check(g_gameDown[VK_BACK] + g_gameUp[VK_BACK] + g_gameChar['\b'] == 0, "keys: menu open, Backspace does not reach the game");
     check(g_gameDown['A'] + g_gameUp['A'] + g_gameChar['a'] == 0, "keys: menu open, letters do not reach the game");
+    // the game's own SetCursorPos (TMNF/TMUF put the Windows pointer back to the middle of the window) waits while
+    // Horizon shows its pointer: this program is the "game", its import of SetCursorPos is the one the host patched
+    POINT home = {}, now = {};
+    GetCursorPos(&home);
+    check(has(hostLog(dir), "the game's SetCursorPos waits while Horizon shows its pointer"), "pointer: the exe's SetCursorPos import patched");
+    check((overlay(0) & 16) != 0, "pointer: menu open, the game's SetCursorPos held");
+    SetCursorPos(home.x + 41, home.y + 27);
+    GetCursorPos(&now);
+    check(now.x == home.x && now.y == home.y, "pointer: menu open, the game does not move the Windows pointer");
     // menu closed: the game gets its keys
     overlay(3);
     frames(3);
     check((overlay(0) & 5) == 0, "keys: menu closed, game input not held");
+    check((overlay(0) & 16) == 0, "pointer: menu closed, the game's SetCursorPos not held");
+    SetCursorPos(home.x + 41, home.y + 27);
+    GetCursorPos(&now);
+    if (now.x == home.x + 41 && now.y == home.y + 27) check(true, "pointer: menu closed, the game moves the Windows pointer again");
+    else printf("SKIP  pointer: this desktop does not move the pointer (menu closed)\n");
+    SetCursorPos(home.x, home.y);
     reset();
     press(VK_RETURN, L'\r');
     release(VK_RETURN);

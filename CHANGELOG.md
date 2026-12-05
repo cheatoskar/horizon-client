@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **TMNF/TMUF: the pointer in the Horizon menu no longer moves by itself (not run in a game yet).** The game draws its own pointer from the DirectInput mouse and puts the Windows pointer back to the middle of its window itself (its only `SetCursorPos` call, TmForever.exe 0x8faeb7). Horizon's menu, bar and module windows follow the Windows pointer, so it was pulled away while I moved it. While Horizon shows its own pointer, the game's `SetCursorPos` now does nothing (only the exe's import, not other mods'; not with Competition Patch); the log says once `input: the game moved the Windows pointer ... held back`. Test: host test "keys" moves the pointer through the test program's own import with the menu open and closed.
+
 ## 0.4.1 (2026-12-01)
 
 - **ESWC, Sunrise, Original: race the record with its ghost (tested in my game on ESWC, 2026-12-01).** Before, the race against the TMX replay started, but no ghost drove. The game decides at Play by `ChallengeType`: 7, which the main menu's Replays button sets, races the replay's map with the replay's ghosts; any other type loads the map of the last Play Track again and races it alone. `playReplayFile` skips that button and had set 3 (solo). It now sets 7 like the button (put back if `MenuReplay_OnOk` does not start the viewer); the play fiber's branch on 7 is checked against the exe's bytes like the other addresses. New log lines after the press: the ChallengeType and the merged replay's ghost count at Play, then "race up ... RaceGhosts n" and "the race has the replay's ghost(s)" or "NO ghost in the race" (read only). Unit tests `testReplaySignatures` (type 7 branch, three exes) and `testGhostWatch`. Sunrise and Original: exe check only, not run in a game yet.
