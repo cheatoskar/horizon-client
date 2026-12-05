@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <new>
 
 namespace ck {
 
@@ -15,12 +16,19 @@ void take(int* slot, OffsetFn fn, const char* cls, const char* member, int add, 
 constexpr uint32_t kMaxEvents = 500000;  // a 24 h run of analog steering is far below
 constexpr uint32_t kMaxActions = 64;
 constexpr uint32_t kRaceStart = 100000;  // stored time of race time 0 (the _FakeIsRaceRunning press)
+
+// The last event of a kind at or before t (nullptr: none).
+const KindEvent* lastAt(const std::vector<KindEvent>& v, int t) {
+    auto it = std::upper_bound(v.begin(), v.end(), t, [](int x, const KindEvent& e) { return x < e.timeMs; });
+    return it == v.begin() ? nullptr : &*(it - 1);
+}
 } // namespace
 
 ReplayLayout replayLayout(OffsetFn fn, std::string* log) {
     ReplayLayout L;
     std::string missing;
     take(&L.appEditor, fn, "CTrackMania", "Editor", 0, &missing);
+    take(&L.viewerStatus, fn, "CGameCtnMediaClipViewer", "ViewerStatus", 0, &missing);
     take(&L.viewerPlayer, fn, "CGameCtnMediaClipViewer", "ClipPlayer", 0, &missing);
     take(&L.trackerPlayer, fn, "CGameCtnMediaTracker", "MediaClipPlayer", 0, &missing);
     take(&L.playerLocalGhost, fn, "CGameCtnMediaClipPlayer", "LocalPlayerGhost", 0, &missing);
@@ -34,69 +42,87 @@ ReplayLayout replayLayout(OffsetFn fn, std::string* log) {
 InputKind inputKind(const std::string& n) {
     if (n == "Accelerate") return InputKind::Accelerate;
     if (n == "Brake") return InputKind::Brake;
-    if (n == "AccelerateReal") return InputKind::AccelerateReal;
-    if (n == "BrakeReal") return InputKind::BrakeReal;
     if (n == "Gas") return InputKind::Gas;
     if (n == "Steer") return InputKind::Steer;
     if (n == "SteerLeft") return InputKind::SteerLeft;
     if (n == "SteerRight") return InputKind::SteerRight;
     if (n == "_FakeIsRaceRunning") return InputKind::RaceRunning;
     if (n == "_FakeFinishLine") return InputKind::FinishLine;
-    if (n == "_FakeDontInverseAxis") return InputKind::DontInverseAxis;
     return InputKind::Other;
 }
 
-InputTimeline makeTimeline(const std::vector<RawInput>& raw) {
-    InputTimeline t;
-    uint32_t base = kRaceStart;
-    for (const RawInput& r : raw) {
-        if (inputKind(r.name) == InputKind::RaceRunning && (r.value & 0xffffffu) != 0) {
-            base = r.time; // TMInterface's scripted runs: 0xffff later than 100000
+bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>& actionKinds, InputTimeline* out) {
+    *out = InputTimeline();
+    auto kindOf = [&](uint32_t word) {
+        const uint32_t a = word >> 24;
+        return a < actionKinds.size() ? actionKinds[a] : InputKind::Other;
+    };
+    // the start: the first press of the start marker (TMInterface's scripted runs: 0xffff later than 100000)
+    uint32_t base = kRaceStart, baseTime = 0xffffffffu;
+    for (const RawEvent& r : raw)
+        if (kindOf(r.word) == InputKind::RaceRunning && (r.word & 0xffffffu) != 0 && r.time < baseTime) baseTime = r.time;
+    if (baseTime != 0xffffffffu) base = baseTime;
+    try {
+        size_t n[static_cast<int>(InputKind::Count)] = {};
+        for (const RawEvent& r : raw) n[static_cast<int>(kindOf(r.word))]++;
+        for (int k = 1; k < static_cast<int>(InputKind::Count); k++) out->kinds[k].reserve(n[k]);
+        for (const RawEvent& r : raw) {
+            const InputKind k = kindOf(r.word);
+            if (k == InputKind::Other) continue;
+            KindEvent e;
+            const int64_t ms = static_cast<int64_t>(r.time) - static_cast<int64_t>(base);
+            e.timeMs = static_cast<int>(std::max<int64_t>(-86400000, std::min<int64_t>(86400000, ms)));
+            e.value = static_cast<int32_t>((r.word & 0xffffffu) << 8) >> 8;
+            if (k == InputKind::Steer) out->analogSteer = true;
+            if (k == InputKind::Gas) out->analogGas = true;
+            out->kinds[static_cast<int>(k)].push_back(e);
+            out->count++;
+        }
+    } catch (...) { // std::bad_alloc in a 32-bit game: no inputs rather than an exception across the plugin ABI
+        *out = InputTimeline();
+        return false;
+    }
+    for (std::vector<KindEvent>& v : out->kinds)
+        std::stable_sort(v.begin(), v.end(), [](const KindEvent& a, const KindEvent& b) { return a.timeMs < b.timeMs; });
+    for (const KindEvent& e : out->of(InputKind::FinishLine))
+        if (e.value != 0) {
+            out->finishMs = e.timeMs;
             break;
         }
-    }
-    t.events.reserve(raw.size());
-    for (const RawInput& r : raw) {
-        InputEvent e;
-        e.kind = inputKind(r.name);
-        const int64_t ms = static_cast<int64_t>(r.time) - static_cast<int64_t>(base);
-        e.timeMs = static_cast<int>(std::max<int64_t>(-86400000, std::min<int64_t>(86400000, ms)));
-        e.value = static_cast<int32_t>((r.value & 0xffffffu) << 8) >> 8;
-        if (e.kind == InputKind::DontInverseAxis) t.invertAxis = true;
-        if (e.kind == InputKind::Steer) t.analogSteer = true;
-        if (e.kind == InputKind::Gas) t.analogGas = true;
-        if (e.kind == InputKind::FinishLine && t.finishMs < 0 && e.value != 0) t.finishMs = e.timeMs;
-        if (e.kind != InputKind::Other) t.events.push_back(e);
-    }
-    std::stable_sort(t.events.begin(), t.events.end(), [](const InputEvent& a, const InputEvent& b) { return a.timeMs < b.timeMs; });
-    return t;
+    return true;
 }
 
 bool inputsAt(const InputTimeline& t, int timeMs, float* steer, float* gas, float* brake) {
     *steer = *gas = *brake = 0.0f;
-    if (t.events.empty()) return false;
+    if (t.empty()) return false;
+    if (timeMs < 0) return true; // before the start: nothing pressed
     bool accel = false, brk = false, left = false, right = false;
     int accelT = -1, brakeT = -1, gasT = -1, leftT = -1, rightT = -1, steerT = -1;
     float gasA = 0.0f, steerA = 0.0f; // the engine's analog values (before its own negation of the steering)
-    const float axis = t.invertAxis ? -1.0f : 1.0f;
-    for (const InputEvent& e : t.events) {
-        if (e.timeMs > timeMs) break;
-        const bool on = e.value != 0;
-        // the "Real" pedals: pressed while the high half of the value is 1 (TMNF-C wr_replay, gbxtools)
-        const bool realOn = ((static_cast<uint32_t>(e.value) >> 16) & 0xffu) == 1u;
-        switch (e.kind) {
-        case InputKind::Accelerate: accel = on; accelT = e.timeMs; break;
-        case InputKind::AccelerateReal: accel = realOn; accelT = e.timeMs; break;
-        case InputKind::Brake: brk = on; brakeT = e.timeMs; break;
-        case InputKind::BrakeReal: brk = realOn; brakeT = e.timeMs; break;
-        case InputKind::Gas: gasA = axis * static_cast<float>(e.value) / 65536.0f; gasT = e.timeMs; break;
-        case InputKind::Steer: steerA = axis * static_cast<float>(e.value) / 65536.0f; steerT = e.timeMs; break;
-        case InputKind::SteerLeft: left = on; leftT = e.timeMs; break;
-        case InputKind::SteerRight: right = on; rightT = e.timeMs; break;
-        default: break;
-        }
+    if (const KindEvent* e = lastAt(t.of(InputKind::Accelerate), timeMs)) {
+        accel = e->value != 0;
+        accelT = e->timeMs;
     }
-    if (timeMs < 0) return true; // before the start: nothing pressed
+    if (const KindEvent* e = lastAt(t.of(InputKind::Brake), timeMs)) {
+        brk = e->value != 0;
+        brakeT = e->timeMs;
+    }
+    if (const KindEvent* e = lastAt(t.of(InputKind::Gas), timeMs)) {
+        gasA = static_cast<float>(e->value) / 65536.0f;
+        gasT = e->timeMs;
+    }
+    if (const KindEvent* e = lastAt(t.of(InputKind::Steer), timeMs)) {
+        steerA = static_cast<float>(e->value) / 65536.0f;
+        steerT = e->timeMs;
+    }
+    if (const KindEvent* e = lastAt(t.of(InputKind::SteerLeft), timeMs)) {
+        left = e->value != 0;
+        leftT = e->timeMs;
+    }
+    if (const KindEvent* e = lastAt(t.of(InputKind::SteerRight), timeMs)) {
+        right = e->value != 0;
+        rightT = e->timeMs;
+    }
     // gas and brake: the newer of the keys and the analog axis wins (a tie goes to a moved axis with no key down)
     int latest = std::max(accelT, brakeT), ev = gasT;
     if (ev == latest && !accel && !brk && std::fabs(gasA) > 0.01f) ev = latest + 1;
@@ -126,28 +152,26 @@ bool readGhostInputs(Mem& m, const IdTable& ids, uintptr_t store, InputTimeline*
     if (!m.get(store, &count) || !m.get(store + 4, &items) || !m.get(store + 8, &cap) || !m.get(store + 0xc, &head)) return false;
     if (count == 0 || count > kMaxEvents || cap < count || cap > 4 * kMaxEvents || head >= cap || items <= 0x10000u) return false;
     if (!m.get(store + 0x2c, &nIds) || nIds == 0 || nIds > kMaxActions || !m.get(store + 0x30, &idItems) || idItems <= 0x10000u) return false;
-    std::vector<uint32_t> idv(nIds);
-    if (!m.read(idItems, idv.data(), nIds * 4u)) return false;
-    std::vector<std::string> names(nIds);
-    bool known = false;
-    for (uint32_t i = 0; i < nIds; i++) {
-        names[i] = idName(m, ids, idv[i]);
-        known = known || inputKind(names[i]) != InputKind::Other;
+    try {
+        uint32_t idv[kMaxActions] = {};
+        if (!m.read(idItems, idv, nIds * 4u)) return false;
+        std::vector<InputKind> kinds(nIds);
+        bool known = false;
+        for (uint32_t i = 0; i < nIds; i++) {
+            kinds[i] = inputKind(idName(m, ids, idv[i]));
+            known = known || kinds[i] != InputKind::Other;
+        }
+        if (!known) return false;
+        // the ring: logical element k at items[(head + k) % cap], k = 0 the newest (order does not matter here)
+        std::vector<RawEvent> buf(count);
+        const uint32_t first = std::min(count, cap - head);
+        if (!m.read(items + head * 8u, buf.data(), first * 8u)) return false;
+        if (first < count && !m.read(items, buf.data() + first, (count - first) * 8u)) return false;
+        if (!makeTimeline(buf, kinds, out)) return false;
+    } catch (...) {
+        *out = InputTimeline();
+        return false;
     }
-    if (!known) return false;
-    // the ring: logical element k at items[(head + k) % cap], k = 0 the newest
-    std::vector<uint32_t> buf(static_cast<size_t>(count) * 2);
-    const uint32_t first = std::min(count, cap - head);
-    if (!m.read(items + head * 8u, buf.data(), first * 8u)) return false;
-    if (first < count && !m.read(items, buf.data() + first * 2u, (count - first) * 8u)) return false;
-    std::vector<RawInput> raw;
-    raw.reserve(count);
-    for (uint32_t k = count; k-- > 0;) {
-        const uint32_t time = buf[k * 2], word = buf[k * 2 + 1];
-        const uint32_t action = word >> 24;
-        raw.push_back({time, word & 0xffffffu, action < nIds ? names[action] : std::string()});
-    }
-    *out = makeTimeline(raw);
     return !out->empty();
 }
 
@@ -158,12 +182,18 @@ bool ReplayWatcher::ghostWithInputs(Mem& m, uintptr_t ghost) {
 }
 
 uintptr_t ReplayWatcher::pickGhost(Mem& m, uintptr_t clip) {
-    // the car the game cameras follow
-    uintptr_t ctx = 0, cams = 0;
-    uint32_t followed = 0;
-    const bool haveFollowed = m.ptr(clip, L_.playerContext, &ctx) && m.ptr(ctx, L_.contextCameras, &cams) &&
-                              m.get(cams + static_cast<uintptr_t>(L_.camerasFollowed), &followed) && followed != 0xffffffffu;
-    uintptr_t firstInputs = 0, firstAny = 0;
+    // only ghosts that are blocks of the clip: their time (+0x14) is the one the clip writes
+    uintptr_t followed = 0;
+    {
+        uintptr_t ctx = 0, cams = 0;
+        uint32_t id = 0;
+        if (m.ptr(clip, L_.playerContext, &ctx) && m.ptr(ctx, L_.contextCameras, &cams) &&
+            m.get(cams + static_cast<uintptr_t>(L_.camerasFollowed), &id) && id != 0xffffffffu)
+            followed = id;
+    }
+    uintptr_t local = 0;
+    if (!m.ptr(clip, L_.playerLocalGhost, &local)) local = 0;
+    uintptr_t firstInputs = 0, firstAny = 0, localBlock = 0;
     for (int list : {L_.playerBlocks1, L_.playerBlocks2}) {
         uint32_t n = 0;
         uintptr_t items = 0;
@@ -175,55 +205,95 @@ uintptr_t ReplayWatcher::pickGhost(Mem& m, uintptr_t clip) {
                 !m.ptr(block, L_.blockGhost, &ghost) || !m.isKind(ghost, "CGameCtnGhost"))
                 continue;
             const bool inputs = ghostWithInputs(m, ghost);
-            if (haveFollowed && inputs && m.ptr(ghost, L_.ghostMobil, &mobil) && m.get(mobil + static_cast<uintptr_t>(L_.mobilId), &id) &&
+            if (followed && inputs && m.ptr(ghost, L_.ghostMobil, &mobil) && m.get(mobil + static_cast<uintptr_t>(L_.mobilId), &id) &&
                 id == followed)
                 return ghost;
             if (!firstAny) firstAny = ghost;
             if (inputs && !firstInputs) firstInputs = ghost;
+            if (inputs && ghost == local) localBlock = ghost;
         }
     }
-    uintptr_t local = 0;
-    if (m.ptr(clip, L_.playerLocalGhost, &local) && m.isKind(local, "CGameCtnGhost") && ghostWithInputs(m, local)) return local;
+    if (localBlock) return localBlock; // the replay's own driver, when it is one of the clip's ghosts
     return firstInputs ? firstInputs : firstAny;
 }
 
 void ReplayWatcher::poll(Mem& m, const IdTable& ids, uintptr_t app) {
+    try {
+        pollImpl(m, ids, app);
+    } catch (...) {
+        watching_ = playing_ = editor_ = false;
+        ghost_ = 0;
+        timeMs_ = -1;
+        car_ = Car();
+        timeline_ = InputTimeline();
+        cachedOk_ = false;
+        cachedGhost_ = 0;
+    }
+}
+
+void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     watching_ = false;
+    playing_ = false;
     editor_ = false;
-    clip_ = 0;
     ghost_ = 0;
     timeMs_ = -1;
     car_ = Car();
-    if (!app) return;
-    uintptr_t viewer = 0, clip = 0, ed = 0;
-    if (m.ptr(app, L_.appViewer, &viewer) && m.isKind(viewer, "CGameCtnMediaClipViewer")) m.ptr(viewer, L_.viewerPlayer, &clip);
-    if (!clip && m.ptr(app, L_.appEditor, &ed) && m.isKind(ed, "CGameCtnMediaTracker") && m.ptr(ed, L_.trackerPlayer, &clip)) editor_ = true;
-    if (clip && !m.isKind(clip, "CGameCtnMediaClipPlayer")) clip = 0;
-    if (!clip) {
-        editor_ = false;
+    if (!app) {
+        liveClip_ = 0;
         return;
     }
-    clip_ = clip;
-    const uintptr_t ghost = pickGhost(m, clip);
-    if (!ghost) return;
-    ghost_ = ghost;
+    uintptr_t viewer = 0, clip = 0, ed = 0;
+    int32_t status = 0;
+    if (m.ptr(app, L_.appViewer, &viewer) && m.isKind(viewer, "CGameCtnMediaClipViewer") &&
+        m.get(viewer + static_cast<uintptr_t>(L_.viewerStatus), &status) && status != 0)
+        m.ptr(viewer, L_.viewerPlayer, &clip);
+    if (!clip && m.ptr(app, L_.appEditor, &ed) && m.isKind(ed, "CGameCtnMediaTracker") && m.ptr(ed, L_.trackerPlayer, &clip)) editor_ = true;
+    if (clip && !m.isKind(clip, "CGameCtnMediaClipPlayer")) clip = 0;
+    const uintptr_t ghost = clip ? pickGhost(m, clip) : 0;
     int32_t t = 0;
-    if (!m.get(ghost + static_cast<uintptr_t>(L_.ghostTime), &t) || t < -600000 || t > 86400000) return;
+    if (!ghost || !m.get(ghost + static_cast<uintptr_t>(L_.ghostTime), &t) || t < -600000 || t > 86400000) {
+        // no clip, or a clip without a ghost (an intro, the map editor's MediaTracker): nothing to show
+        editor_ = false;
+        liveClip_ = 0;
+        return;
+    }
+    // the viewer: only once the time moved, and not after it stood still for a while (the clip's time, read from the
+    // ghost it moves: another ghost of the same clip, the camera switched, has the same time)
+    if (clip != liveClip_) {
+        liveClip_ = clip;
+        moved_ = false;
+        stillPolls_ = 0;
+    } else if (t != liveTime_) {
+        moved_ = true;
+        stillPolls_ = 0;
+    } else if (stillPolls_ < kStillPolls) {
+        stillPolls_++;
+    }
+    liveTime_ = t;
+    if (!editor_ && (!moved_ || stillPolls_ >= kStillPolls)) return;
+    playing_ = true;
+    ghost_ = ghost;
     timeMs_ = t;
     if (!ids.ok()) {
         cachedGhost_ = 0; // read once the names can be resolved
         return;
     }
     const uintptr_t store = ghost + static_cast<uintptr_t>(L_.ghostInputs);
-    uint32_t count = 0, items = 0;
+    uint32_t count = 0, items = 0, head = 0;
     m.get(store, &count);
     m.get(store + 4, &items);
-    if (ghost != cachedGhost_ || items != cachedItems_ || count != cachedCount_) {
+    m.get(store + 0xc, &head);
+    const bool changed = ghost != cachedGhost_ || items != cachedItems_ || count != cachedCount_ || head != cachedHead_;
+    if (changed || (!cachedOk_ && --retryIn_ <= 0)) {
         cachedGhost_ = ghost;
         cachedItems_ = items;
         cachedCount_ = count;
+        cachedHead_ = head;
         cachedOk_ = readGhostInputs(m, ids, store, &timeline_);
-        if (!cachedOk_) timeline_ = InputTimeline();
+        if (!cachedOk_) {
+            timeline_ = InputTimeline();
+            retryIn_ = kRetryPolls;
+        }
     }
     if (!cachedOk_) return;
     float s = 0, g = 0, b = 0;

@@ -460,10 +460,13 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_idsTried = false;
     g_fromReplay = false;
     g_replay.reset();
-    if (g_forever) {
+    if (g_forever && reflect) {
         std::string rmissing;
         g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
         host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", rmissing.c_str());
+    } else if (g_forever) {
+        // without the class names every readable object would pass as a clip viewer or ghost: no replay inputs
+        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: off (no engine reflection)");
     }
     if (ck::abiAtLeast(host, 2) && host->register_panel) {
         HorizonPanelDef d = {};
@@ -500,14 +503,16 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     g_fromReplay = false;
     if (g_replay) {
         const uintptr_t app = reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP));
-        if (app && !g_idsTried) {
+        g_replay->poll(g_mem, g_ids, app);
+        // the id table (the action names) is searched in the exe once, when a replay first plays; read next frame
+        if (g_replay->playing() && !g_idsTried) {
             g_idsTried = true;
             const HorizonGameInfo* gi = g_host->game_info ? g_host->game_info() : nullptr;
             const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
             const bool found = size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids);
             g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay inputs: id table %s", found ? "found" : "not found (replays show no inputs)");
+            if (found) g_replay->poll(g_mem, g_ids, app); // the names known now: this frame's inputs
         }
-        g_replay->poll(g_mem, g_ids, app);
         const bool myRun = g_car.ok && g_reader->run().state != 2;
         if (g_replay->playing() && !myRun) {
             g_fromReplay = true;

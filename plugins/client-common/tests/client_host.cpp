@@ -761,6 +761,7 @@ void setReplay(const std::vector<std::vector<FakeInput>>& ghosts, bool editor, i
         put32(world.app + 0x414, static_cast<uint32_t>(tracker));
     } else {
         const uintptr_t viewer = obj(0x80);
+        put32(viewer + 0x28, 1); // ViewerStatus: playing (0 once done)
         put32(viewer + 0x30, static_cast<uint32_t>(clip));
         put32(world.app + 0x1c8, static_cast<uint32_t>(viewer));
     }

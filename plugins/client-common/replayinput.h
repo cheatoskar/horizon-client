@@ -8,7 +8,10 @@
 //
 // - CTrackMania +0x1c8: the clip viewer of a replay watched from the Replays menu, the end-of-race replay, a
 //   video being shot (CGameCtnMediaClipViewer; CTrackMania::UpdateGame and SwitchToEndRaceReplay store it, TMNF
-//   0x0049da2c, TMUF the same offset). Its ClipPlayer (reflection) is a CGameCtnMediaClipPlayer.
+//   0x0049da2c, TMUF the same offset). Its ClipPlayer (reflection) is a CGameCtnMediaClipPlayer. UpdateGame
+//   waits while the viewer's ViewerStatus (+0x28) is not 0, then releases it and writes 0 to +0x1c8 (TMNF
+//   0x0049a0f2, 0x0049a248, 0x0049c185; CmdBenchReplay 0x004fec41). It is only used here while ViewerStatus is
+//   not 0 and the ghost's time moves (see ReplayWatcher), so a viewer left set shows nothing.
 // - CTrackMania.Editor when it is the replay editor (CGameCtnMediaTracker): its MediaClipPlayer.
 // - The clip player's ghost blocks: CFastBuffer {count, items} at +0x98 and +0xa4 (TracksUpdate, TMNF 0x00693e20);
 //   each CGameCtnMediaBlockGhost has its ghost at +0x30 (reflection Ghost). The block's Update (TMNF 0x00734fa0)
@@ -23,8 +26,10 @@
 //
 // The car's controls from the events follow the game's own rule (CTrackManiaControlPlayerInput::
 // UpdateVehicleStateFromInputs, TMNF 0x004fe500): the newer of digital and analog wins; analog steer is
-// -value/65536 (again negated with _FakeDontInverseAxis); analog gas counts as full gas from 0.3, full brake
-// from -0.3.
+// -value/65536; analog gas counts as full gas from 0.3, full brake from -0.3. Only the action names the exe knows
+// count (TMNF/TMUF: _FakeIsRaceRunning, _FakeFinishLine, Horn, Gas, Accelerate, Brake, Steer, SteerRight,
+// SteerLeft). Names of later games in a replay (_FakeDontInverseAxis, AccelerateReal, BrakeReal) are in neither
+// exe; the game ignores them, and so does this.
 #pragma once
 
 #include <cstdint>
@@ -39,6 +44,7 @@ namespace ck {
 struct ReplayLayout {
     int appViewer = 0x1c8;       // CTrackMania: the clip viewer (no member)
     int appEditor = 0x414;       // CTrackMania.Editor
+    int viewerStatus = 0x28;     // CGameCtnMediaClipViewer.ViewerStatus (0: done, the app releases the viewer)
     int viewerPlayer = 0x30;     // CGameCtnMediaClipViewer.ClipPlayer
     int trackerPlayer = 0xb4;    // CGameCtnMediaTracker.MediaClipPlayer
     int playerContext = 0x18;    // CGameCtnMediaClipPlayer: its context (no member)
@@ -54,66 +60,84 @@ struct ReplayLayout {
 };
 ReplayLayout replayLayout(OffsetFn offsetOf, std::string* log);
 
-enum class InputKind : uint8_t {
-    Other, Accelerate, Brake, AccelerateReal, BrakeReal, Gas, Steer, SteerLeft, SteerRight, RaceRunning, FinishLine, DontInverseAxis
-};
+enum class InputKind : uint8_t { Other, Accelerate, Brake, Gas, Steer, SteerLeft, SteerRight, RaceRunning, FinishLine, Count };
 InputKind inputKind(const std::string& name);
 
-struct InputEvent {
-    int timeMs = 0;              // race time (ms)
-    InputKind kind = InputKind::Other;
-    int32_t value = 0;           // the 24-bit value, sign extended
+// One event as the game stores it: time (race time + 100000), the value's 24 bits and the action's index in the top byte.
+struct RawEvent {
+    uint32_t time;
+    uint32_t word;
+};
+
+struct KindEvent {
+    int timeMs;                  // race time (ms)
+    int32_t value;               // the 24-bit value, sign extended
 };
 
 struct InputTimeline {
-    std::vector<InputEvent> events; // oldest first
-    bool invertAxis = false;        // _FakeDontInverseAxis present
+    // per kind, oldest first (Other is not kept)
+    std::vector<KindEvent> kinds[static_cast<int>(InputKind::Count)];
+    size_t count = 0;            // events kept
     bool analogSteer = false, analogGas = false;
     int finishMs = -1;
-    bool empty() const { return events.empty(); }
+    bool empty() const { return count == 0; }
+    const std::vector<KindEvent>& of(InputKind k) const { return kinds[static_cast<int>(k)]; }
 };
 
-// Raw events (time as stored, value 24 bits, name) to a timeline: race times from the start marker.
-struct RawInput {
-    uint32_t time;
-    uint32_t value;              // low 24 bits
-    std::string name;
-};
-InputTimeline makeTimeline(const std::vector<RawInput>& raw);
+// Raw events (any order) and the kind of each action index to a timeline: race times from the start marker (its
+// first press), else from 100000. False when memory ran out (the timeline is then empty). Never throws.
+bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>& actionKinds, InputTimeline* out);
 
 // The controls at a race time (game rule above). False before the start (t < 0) or without events.
+// A binary search in each kind's list, not a walk over all events.
 bool inputsAt(const InputTimeline& t, int timeMs, float* steer, float* gas, float* brake);
 
-// The inputs of a ghost in memory (its CInputEventsStore). False: no store, no events, or it does not look like one.
+// The inputs of a ghost in memory (its CInputEventsStore). False: no store, no events, it does not look like one,
+// or memory ran out. Never throws.
 bool readGhostInputs(Mem& m, const IdTable& ids, uintptr_t store, InputTimeline* out);
 
 // Each frame: is a replay played (viewer or replay editor), which ghost, its time, its inputs then.
+// Only with the engine reflection: without it every readable object passes isKind.
 class ReplayWatcher {
 public:
     explicit ReplayWatcher(const ReplayLayout& L) : L_(L) {}
-    // app: HORIZON_ENGINE_APP. ids: the engine's id table (names of the input actions).
+    // app: HORIZON_ENGINE_APP. ids: the engine's id table (names of the input actions; not ok(): no inputs yet).
+    // Never throws.
     void poll(Mem& m, const IdTable& ids, uintptr_t app);
     bool watching() const { return watching_; }   // a replay plays and its ghost has inputs
-    bool playing() const { return clip_ != 0; }   // a replay plays (with or without inputs)
+    bool playing() const { return playing_; }     // a replay with a ghost plays (with or without inputs)
     bool editor() const { return editor_; }       // in the replay editor
     int timeMs() const { return timeMs_; }        // the ghost's race time shown
     const Car& car() const { return car_; }
     const InputTimeline& timeline() const { return timeline_; }
     uintptr_t ghost() const { return ghost_; }
 
+    // The viewer counts as playing once its ghost's time moved, and no longer after it stood still this many polls
+    // in a row (a viewer the game did not release, a paused game). The replay editor may stand still.
+    static constexpr int kStillPolls = 180;
+    // After a failed read of the inputs, read again after this many polls.
+    static constexpr int kRetryPolls = 60;
+
 private:
+    void pollImpl(Mem& m, const IdTable& ids, uintptr_t app);
     uintptr_t pickGhost(Mem& m, uintptr_t clip);
     bool ghostWithInputs(Mem& m, uintptr_t ghost);
     ReplayLayout L_;
-    bool watching_ = false, editor_ = false;
-    uintptr_t clip_ = 0, ghost_ = 0;
+    bool watching_ = false, playing_ = false, editor_ = false;
+    uintptr_t ghost_ = 0;
     int timeMs_ = -1;
     Car car_;
     InputTimeline timeline_;
-    // the timeline read for: ghost, its items buffer and count (read again when one changes)
+    // liveness of the viewer: the clip and its ghost's time at the last poll, moved since first seen, polls without a move
+    uintptr_t liveClip_ = 0;
+    int liveTime_ = 0;
+    bool moved_ = false;
+    int stillPolls_ = 0;
+    // the timeline read for: ghost, its store's items, count and head (read again when one changes)
     uintptr_t cachedGhost_ = 0, cachedItems_ = 0;
-    uint32_t cachedCount_ = 0;
+    uint32_t cachedCount_ = 0, cachedHead_ = 0;
     bool cachedOk_ = false;
+    int retryIn_ = 0;
 };
 
 } // namespace ck
