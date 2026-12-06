@@ -8,10 +8,12 @@
 //
 // - CTrackMania +0x1c8: the clip viewer of a replay watched from the Replays menu, the end-of-race replay, a
 //   video being shot (CGameCtnMediaClipViewer; CTrackMania::UpdateGame and SwitchToEndRaceReplay store it, TMNF
-//   0x0049da2c, TMUF the same offset). Its ClipPlayer (reflection) is a CGameCtnMediaClipPlayer. UpdateGame
-//   waits while the viewer's ViewerStatus (+0x28) is not 0, then releases it and writes 0 to +0x1c8 (TMNF
-//   0x0049a0f2, 0x0049a248, 0x0049c185; CmdBenchReplay 0x004fec41). It is only used here while ViewerStatus is
-//   not 0 and the ghost's time moves (see ReplayWatcher), so a viewer left set shows nothing.
+//   0x0049da2c, TMUF the same offset). Its ClipPlayer (reflection) is a CGameCtnMediaClipPlayer. ViewerStatus
+//   (+0x28) is 0 while the replay plays: UpdateGame stays in its state while it is 0 (0x0049a0cc, 0x0049a1ad ->
+//   state 0xb5f) and releases the viewer once it is not 0 (0x0049a0f2, 0x0049a248, 0x0049c185; CmdBenchReplay
+//   0x004fec41); the viewer's SetViewerStatus (0x00673750) stops the clip first when it writes a value that is
+//   not 0. (0.3.0 read it the other way round and never showed a watched replay.) It is only used here while
+//   ViewerStatus is 0 and the ghost's time moves (see ReplayWatcher), so a viewer left set shows nothing.
 // - CTrackMania.Editor when it is the replay editor (CGameCtnMediaTracker): its MediaClipPlayer.
 // - The clip player's ghost blocks: CFastBuffer {count, items} at +0x98 and +0xa4 (TracksUpdate, TMNF 0x00693e20);
 //   each CGameCtnMediaBlockGhost has its ghost at +0x30 (reflection Ghost). The block's Update (TMNF 0x00734fa0)
@@ -44,7 +46,7 @@ namespace ck {
 struct ReplayLayout {
     int appViewer = 0x1c8;       // CTrackMania: the clip viewer (no member)
     int appEditor = 0x414;       // CTrackMania.Editor
-    int viewerStatus = 0x28;     // CGameCtnMediaClipViewer.ViewerStatus (0: done, the app releases the viewer)
+    int viewerStatus = 0x28;     // CGameCtnMediaClipViewer.ViewerStatus (0: plays; not 0: done, the app releases the viewer)
     int viewerPlayer = 0x30;     // CGameCtnMediaClipViewer.ClipPlayer
     int trackerPlayer = 0xb4;    // CGameCtnMediaTracker.MediaClipPlayer
     int playerContext = 0x18;    // CGameCtnMediaClipPlayer: its context (no member)
@@ -111,6 +113,13 @@ public:
     const Car& car() const { return car_; }
     const InputTimeline& timeline() const { return timeline_; }
     uintptr_t ghost() const { return ghost_; }
+    // Where the search stopped this poll (for the plugin's log, one line per change): no clip, the viewer is done,
+    // a clip without a ghost, a ghost whose time has not moved (or stood still), a replay that plays.
+    enum class Stage { None, ViewerDone, NoGhost, Waiting, Playing };
+    Stage stage() const { return stage_; }
+    int viewerStatus() const { return status_; } // the viewer's ViewerStatus at the last poll (-1: no viewer)
+    uintptr_t seenGhost() const { return seenGhost_; } // Waiting/Playing: the ghost found and its time
+    int seenTime() const { return seenTime_; }
 
     // The viewer counts as playing once its ghost's time moved, and no longer after it stood still this many polls
     // in a row (a viewer the game did not release, a paused game). The replay editor may stand still.
@@ -123,6 +132,10 @@ private:
     uintptr_t pickGhost(Mem& m, uintptr_t clip);
     bool ghostWithInputs(Mem& m, uintptr_t ghost);
     ReplayLayout L_;
+    Stage stage_ = Stage::None;
+    int status_ = -1;
+    uintptr_t seenGhost_ = 0;
+    int seenTime_ = -1;
     bool watching_ = false, playing_ = false, editor_ = false;
     uintptr_t ghost_ = 0;
     int timeMs_ = -1;

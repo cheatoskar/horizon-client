@@ -308,6 +308,10 @@ void runReplay(uint32_t game, const char* name) {
     check(s.find("car=1") == 0 && s.find("replay=1 rt=1300 editor=0") != std::string::npos && s.find("steer=-1.00 gas=1.00") != std::string::npos,
           "watched replay: the ghost's inputs at its time: " + s);
     check(chost::logs.find("replay inputs: id table found") != std::string::npos, "the id table is found for the action names");
+    check(chost::logs.find("replay: ghost found (clip viewer, at 0.00 s), its time does not move") != std::string::npos,
+          "logged: the viewer's ghost found before its time moved");
+    check(chost::logs.find("replay: plays (clip viewer), ghost found at 1.30 s: its inputs shown (") != std::string::npos,
+          "logged: the replay plays, its inputs shown");
     s = stateAfter(6000);
     check(s.find("steer=1.00 gas=1.00 brake=1.00") != std::string::npos, "later in the replay: " + s);
     s = stateAfter(1300); // the replay editor's clock goes back too
@@ -363,15 +367,17 @@ void runReplay(uint32_t game, const char* name) {
     chost::clearRace();
     s = stateAfter(1300);
     check(s.find("car=0") == 0 && s.find("replay=0") != std::string::npos, "replay over: nothing: " + s);
-    // the viewer done (ViewerStatus 0) but not released yet: nothing
+    check(chost::logs.find("replay: none plays") != std::string::npos, "logged: the replay is over");
+    // the viewer done (ViewerStatus not 0, TMNF's SetViewerStatus) but not released yet: nothing
     play({kTas}, false, 0);
     s = stateAfter(1300);
-    check(s.find("replay=1") != std::string::npos, "viewer playing: " + s);
-    poke(viewerObj() + 0x28, 0);
-    s = stateAfter(1400);
-    check(s.find("car=0") == 0 && s.find("replay=0") != std::string::npos, "ViewerStatus 0: nothing: " + s);
-    // a viewer left set with its time standing still (a menu over it): nothing after a while, again once it moves
+    check(s.find("replay=1") != std::string::npos, "viewer playing (ViewerStatus 0): " + s);
     poke(viewerObj() + 0x28, 1);
+    s = stateAfter(1400);
+    check(s.find("car=0") == 0 && s.find("replay=0") != std::string::npos, "ViewerStatus 1 (done): nothing: " + s);
+    check(chost::logs.find("replay: the clip viewer is done (ViewerStatus 1): nothing shown") != std::string::npos, "logged: the viewer is done");
+    // a viewer left set with its time standing still (a menu over it): nothing after a while, again once it moves
+    poke(viewerObj() + 0x28, 0);
     s = stateAfter(1500);
     check(s.find("replay=0") != std::string::npos, "viewer back: not before its time moved: " + s);
     s = stateAfter(1550);
@@ -391,6 +397,7 @@ void runReplay(uint32_t game, const char* name) {
     play({}, true, -1);
     s = stateAfter(500);
     check(s.find("car=0") == 0 && s.find("replay=0") != std::string::npos, "clip without a ghost: nothing: " + s);
+    check(chost::logs.find("replay: a clip plays without a ghost") != std::string::npos, "logged: a clip without a ghost");
     // the replay's own driver (LocalPlayerGhost) only when it is one of the clip's ghosts
     play({kTas, right}, false, -1);
     poke(clipObj() + 0x60, static_cast<uint32_t>(ghostObj(1)));

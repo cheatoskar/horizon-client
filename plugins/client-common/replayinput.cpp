@@ -238,21 +238,30 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     ghost_ = 0;
     timeMs_ = -1;
     car_ = Car();
+    stage_ = Stage::None;
+    status_ = -1;
+    seenGhost_ = 0;
+    seenTime_ = -1;
     if (!app) {
         liveClip_ = 0;
         return;
     }
     uintptr_t viewer = 0, clip = 0, ed = 0;
     int32_t status = 0;
+    bool viewerDone = false;
     if (m.ptr(app, L_.appViewer, &viewer) && m.isKind(viewer, "CGameCtnMediaClipViewer") &&
-        m.get(viewer + static_cast<uintptr_t>(L_.viewerStatus), &status) && status != 0)
-        m.ptr(viewer, L_.viewerPlayer, &clip);
+        m.get(viewer + static_cast<uintptr_t>(L_.viewerStatus), &status)) {
+        status_ = status;
+        if (status == 0) m.ptr(viewer, L_.viewerPlayer, &clip); // 0: it plays
+        else viewerDone = true;
+    }
     if (!clip && m.ptr(app, L_.appEditor, &ed) && m.isKind(ed, "CGameCtnMediaTracker") && m.ptr(ed, L_.trackerPlayer, &clip)) editor_ = true;
     if (clip && !m.isKind(clip, "CGameCtnMediaClipPlayer")) clip = 0;
     const uintptr_t ghost = clip ? pickGhost(m, clip) : 0;
     int32_t t = 0;
     if (!ghost || !m.get(ghost + static_cast<uintptr_t>(L_.ghostTime), &t) || t < -600000 || t > 86400000) {
         // no clip, or a clip without a ghost (an intro, the map editor's MediaTracker): nothing to show
+        stage_ = clip ? Stage::NoGhost : (viewerDone ? Stage::ViewerDone : Stage::None);
         editor_ = false;
         liveClip_ = 0;
         return;
@@ -270,7 +279,11 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
         stillPolls_++;
     }
     liveTime_ = t;
+    seenGhost_ = ghost;
+    seenTime_ = t;
+    stage_ = Stage::Waiting;
     if (!editor_ && (!moved_ || stillPolls_ >= kStillPolls)) return;
+    stage_ = Stage::Playing;
     playing_ = true;
     ghost_ = ghost;
     timeMs_ = t;

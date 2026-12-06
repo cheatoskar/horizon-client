@@ -40,6 +40,44 @@ std::unique_ptr<ck::ReplayWatcher> g_replay; // TMNF/TMUF: a watched replay's in
 ck::IdTable g_ids;                            // the engine's id names (the replay's input action names)
 bool g_idsTried = false;
 bool g_fromReplay = false;                    // what is shown comes from a watched replay
+// the replay search as last logged (one line per change: a replay found, its ghost found or lost, its end)
+ck::ReplayWatcher::Stage g_loggedStage = ck::ReplayWatcher::Stage::None;
+uintptr_t g_loggedGhost = 0;
+bool g_loggedInputs = false;
+
+void logReplayStage() {
+    using Stage = ck::ReplayWatcher::Stage;
+    const Stage st = g_replay->stage();
+    const uintptr_t ghost = g_replay->seenGhost();
+    const bool inputs = g_replay->watching();
+    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs) return;
+    g_loggedStage = st;
+    g_loggedGhost = ghost;
+    g_loggedInputs = inputs;
+    const char* from = g_replay->editor() ? "replay editor" : "clip viewer";
+    const double sec = g_replay->seenTime() / 1000.0;
+    switch (st) {
+    case Stage::None:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: none plays");
+        break;
+    case Stage::ViewerDone:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the clip viewer is done (ViewerStatus %d): nothing shown", g_replay->viewerStatus());
+        break;
+    case Stage::NoGhost:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
+        break;
+    case Stage::Waiting:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found (%s, at %.2f s), its time does not move: nothing shown until it does", from, sec);
+        break;
+    case Stage::Playing:
+        if (inputs)
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events)", from, sec,
+                        static_cast<unsigned>(g_replay->timeline().count));
+        else
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs read from it", from, sec);
+        break;
+    }
+}
 ck::Car g_car;  // as read (the "Now" values, the test hook)
 ck::Car g_view; // as drawn: digital inputs held steady (see Axis)
 bool g_inRace = false;
@@ -460,6 +498,9 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_idsTried = false;
     g_fromReplay = false;
     g_replay.reset();
+    g_loggedStage = ck::ReplayWatcher::Stage::None;
+    g_loggedGhost = 0;
+    g_loggedInputs = false;
     if (g_forever && reflect) {
         std::string rmissing;
         g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
@@ -513,6 +554,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
             g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay inputs: id table %s", found ? "found" : "not found (replays show no inputs)");
             if (found) g_replay->poll(g_mem, g_ids, app); // the names known now: this frame's inputs
         }
+        logReplayStage();
         const bool myRun = g_car.ok && g_reader->run().state != 2;
         if (g_replay->playing() && !myRun) {
             g_fromReplay = true;
