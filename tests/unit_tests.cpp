@@ -1,5 +1,7 @@
 // Unit tests for the host's pure logic: profile.json, plugin.json, hotkeys, settings, JSON writer.
 #include <windows.h>
+#include <shlobj.h>
+#pragma comment(lib, "shell32.lib")
 
 #include <atomic>
 #include <cmath>
@@ -19,6 +21,8 @@
 #include "common/util.h"
 #include "horizon_plugin.h"
 #include "host/game/forever_poll.h"
+#include "host/game/trackindex_core.h"
+#include "host/game/trackindex_sites.h"
 #include "host/bridge_logic.h"
 #include "host/exe_known.h"
 #include "host/keepbindings_sites.h"
@@ -438,6 +442,7 @@ static void testSharedSetup() {
     CHECK(!setup::pluginGameSpecific(0));
     CHECK(localPick("bridge.key", nullptr) && localPick("bridge.instance", nullptr) && localPick("bridge.enabled", nullptr));
     CHECK(localPick("setup.shared", nullptr) && localPick("OnlineFix", nullptr) && localPick("pwin.tmx-browser", nullptr));
+    CHECK(localPick("TrackIndex", nullptr)); // the index is per game install
     CHECK(localPick("plugin.eswc-autosave.enabled", nullptr) && localPick("panel.eswc-autosave.status", nullptr));
     CHECK(!localPick("plugin.scripts.enabled", nullptr) && !localPick("panel.scripts.w-clock-clock-d7a888", nullptr));
     CHECK(!localPick("ui.content_scale", nullptr) && !localPick("widgets.opacity", nullptr) && !localPick("hotkey.horizon.menu", nullptr));
@@ -1912,6 +1917,504 @@ static void testExitSafeThread() {
     CHECK(!joined.joinable());
 }
 
+// Fast track lists (host/game/trackindex*.h): header block size, the fid path from (fake) game memory, the index file
+// (hit, changed, reopen, torn end, other game code, second writer, compaction), the decision per read, the code table
+// against the TMLoader 2.12.0 exe on disk (relocated like Windows does), and real map/replay files copied read-only
+// from Documents\TrackMania\Tracks into a temp folder. HORIZON_BENCH_TRACKINDEX=1 adds timings (stat of every file
+// under Tracks, read-only; lookups in an index of 19 000 entries).
+namespace tidx_test {
+using namespace horizon::tindex;
+
+struct FakeMem final : Mem {
+    std::map<uintptr_t, uint32_t> words;
+    std::map<uintptr_t, std::wstring> texts;
+    bool read32(uintptr_t a, uint32_t* out) override {
+        auto it = words.find(a);
+        if (it == words.end()) return false;
+        *out = it->second;
+        return true;
+    }
+    bool readWide(uintptr_t a, uint32_t len, wchar_t* out) override {
+        auto it = texts.find(a);
+        if (it == texts.end() || it->second.size() < len) return false;
+        memcpy(out, it->second.data(), len * 2);
+        return true;
+    }
+    void name(uintptr_t at, uintptr_t textAt, const std::wstring& t) {
+        words[at] = static_cast<uint32_t>(t.size());
+        words[at + 4] = static_cast<uint32_t>(textAt);
+        texts[textAt] = t;
+    }
+};
+
+static std::wstring tempDir() {
+    wchar_t t[MAX_PATH];
+    GetTempPathW(MAX_PATH, t);
+    wchar_t d[MAX_PATH + 64];
+    swprintf(d, MAX_PATH + 64, L"%shorizon-tindex-test-%lu\\", t, GetCurrentProcessId());
+    CreateDirectoryW(d, nullptr);
+    return d;
+}
+
+static void removeTree(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            const std::wstring p = dir + fd.cFileName;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) removeTree(p + L"\\");
+            else {
+                SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(p.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
+static uint64_t fileSize(const std::wstring& p) {
+    Stat st;
+    return statPath(p.c_str(), &st) ? st.size : 0;
+}
+
+static void appendBytes(const std::wstring& p, const char* bytes, DWORD n) {
+    HANDLE h = CreateFileW(p.c_str(), FILE_APPEND_DATA, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD put = 0;
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, bytes, n, &put, nullptr);
+        CloseHandle(h);
+    }
+}
+
+static void testBlockAndPath() {
+    // block: two chunks, the second one stays on disk (bit 31): 4 + 2 * 8 + 10
+    uint8_t b[20] = {};
+    const uint32_t v[5] = {2, 0x03043002, 10, 0x03043007, 0x80000005};
+    memcpy(b, v, 20);
+    CHECK(blockSize(b, 20) == 30);
+    CHECK(blockSize(b, 19) == 0); // table not complete
+    uint32_t zero = 0;
+    CHECK(blockSize(reinterpret_cast<uint8_t*>(&zero), 4) == 0);
+    uint8_t big[12] = {};
+    const uint32_t bv[3] = {1, 0x03043002, kMaxBlock};
+    memcpy(big, bv, 12);
+    CHECK(blockSize(big, 12) == 0); // 12 + kMaxBlock > the limit
+
+    CHECK(lowerPath(L"C:/Users/X/Documents/TrackMania/Tracks/A.Challenge.Gbx") == L"c:\\users\\x\\documents\\trackmania\\tracks\\a.challenge.gbx");
+    CHECK(lowerPath(L"\u00c4RGER") == L"\u00e4rger");
+    const std::wstring folder = lowerPath(L"C:\\Docs\\TrackMania\\Tracks\\");
+    CHECK(indexable(lowerPath(L"C:\\Docs\\TrackMania\\Tracks\\Replays\\Autosaves\\x.Replay.Gbx"), folder));
+    CHECK(!indexable(lowerPath(L"C:\\Docs\\TrackMania\\Tracks\\x.txt"), folder));
+    CHECK(!indexable(lowerPath(L"C:\\Docs\\TrackMania\\Tracks2\\x.Gbx"), folder));
+    CHECK(!indexable(lowerPath(L"C:\\Games\\TmForever\\GameData\\x.Gbx"), folder));
+
+    // CSystemFidsDrive "C:\Docs\TrackMania\" <- folder "Tracks" <- folder "Replays\" <- file "a.Replay.Gbx"
+    FidLayout L;
+    L.vtFolder = 0x00f2ffb4;
+    L.vtDrive = 0x00f3067c;
+    FakeMem m;
+    const uintptr_t drive = 0x100000, tracks = 0x200000, replays = 0x300000, fid = 0x400000;
+    m.words[drive] = static_cast<uint32_t>(L.vtDrive);
+    m.name(drive + 0x40, 0x110000, L"C:\\Docs\\TrackMania\\");
+    m.words[tracks] = static_cast<uint32_t>(L.vtFolder);
+    m.words[tracks + 0x14] = drive;
+    m.name(tracks + 0x40, 0x210000, L"Tracks");
+    m.words[replays] = static_cast<uint32_t>(L.vtFolder);
+    m.words[replays + 0x14] = tracks;
+    m.name(replays + 0x40, 0x310000, L"Replays\\");
+    m.words[fid + 0x14] = replays;
+    m.name(fid + 0x74, 0x410000, L"a.Replay.Gbx");
+    std::wstring p;
+    CHECK(fidPath(m, L, fid, &p) && p == L"C:\\Docs\\TrackMania\\Tracks\\Replays\\a.Replay.Gbx");
+    // another kind of folder in the chain (a pack, a virtual folder): no path
+    m.words[tracks] = 0x00f00000;
+    CHECK(!fidPath(m, L, fid, &p));
+    // a loop that never reaches a drive
+    m.words[tracks] = static_cast<uint32_t>(L.vtFolder);
+    m.words[tracks + 0x14] = replays;
+    CHECK(!fidPath(m, L, fid, &p));
+    m.words[tracks + 0x14] = drive;
+    // a name with a 0 inside, an empty name, a relative drive
+    m.name(fid + 0x74, 0x410000, std::wstring(L"a\0b", 3));
+    CHECK(!fidPath(m, L, fid, &p));
+    m.name(fid + 0x74, 0x410000, L"");
+    CHECK(!fidPath(m, L, fid, &p));
+    m.name(fid + 0x74, 0x410000, L"a.Replay.Gbx");
+    m.name(drive + 0x40, 0x110000, L"TrackMania\\");
+    CHECK(!fidPath(m, L, fid, &p));
+}
+
+static void testDecide() {
+    CHECK(decide(false, true, Store::Look::Hit) == Decide::PassNotIndexed);
+    CHECK(decide(true, false, Store::Look::Miss) == Decide::PassNotIndexed);
+    CHECK(decide(true, true, Store::Look::Hit) == Decide::Serve);
+    CHECK(decide(true, true, Store::Look::Miss) == Decide::ReadAndStore);
+    CHECK(decide(true, true, Store::Look::Changed) == Decide::ReadAndStore);
+    Stat a{100, 1000000000ull};
+    Stat b{100, 1000000000ull};
+    Stat c{101, 1000000000ull};
+    const uint64_t later = 1000000000ull + 30000000ull; // 3 s after the write
+    CHECK(storable(a, true, b, later, 0x03043000));
+    CHECK(!storable(a, true, c, later, 0x03043000));           // changed while the game read it
+    CHECK(!storable(a, false, b, later, 0x03043000));          // gone after the read
+    CHECK(!storable(a, true, b, 1000000000ull + 10000000ull, 0x03043000)); // written 1 s ago, may still be written
+    CHECK(!storable(a, true, b, later, 0xffffffffu));          // the game got no class id
+}
+
+static void testStore() {
+    const std::wstring dir = tempDir();
+    const std::wstring file = dir + L"headers.bin";
+    const std::wstring p1 = L"C:\\Docs\\TrackMania\\Tracks\\A.Challenge.Gbx", p2 = L"C:\\Docs\\TrackMania\\Tracks\\Replays\\b.Replay.Gbx";
+    const uint8_t d1[30] = {2, 0, 0, 0, 2, 0x30, 0x04, 0x03, 10, 0, 0, 0, 7, 0x30, 0x04, 0x03, 5, 0, 0, 0x80, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'};
+    const Stat s1{12345, 133000000000000000ull}, s2{678, 133000000000000001ull};
+    uint32_t cls = 0;
+    std::string data;
+    bool noData = true;
+    {
+        Store st;
+        std::string log;
+        CHECK(st.open(file, 0x4d431494u, &log) && log.empty());
+        CHECK(st.lookup(p1, s1, &cls, &data, &noData) == Store::Look::Miss);
+        CHECK(st.put(p1, s1, 0x03043000, d1, sizeof(d1)));
+        CHECK(st.put(p2, s2, 0x03093000, nullptr, kNoData));
+        CHECK(st.lookup(L"c:\\docs\\trackmania\\tracks\\a.challenge.gbx", s1, &cls, &data, &noData) == Store::Look::Hit); // any case
+        CHECK(cls == 0x03043000 && !noData && data == std::string(reinterpret_cast<const char*>(d1), sizeof(d1)));
+        CHECK(st.lookup(p2, s2, &cls, &data, &noData) == Store::Look::Hit && noData && cls == 0x03093000 && data.empty());
+        CHECK(st.lookup(p1, Stat{12345, s1.mtime + 1}, &cls, &data, &noData) == Store::Look::Changed);
+        CHECK(st.lookup(p1, Stat{12346, s1.mtime}, &cls, &data, &noData) == Store::Look::Changed);
+        CHECK(!st.put(p1, s1, 1, d1, kMaxBlock + 1)); // larger than any header block
+        // a second game on the same data folder gets no index (one writer only)
+        Store other;
+        std::string why;
+        CHECK(!other.open(file, 0x4d431494u, &why) && why.find("in use") != std::string::npos);
+    }
+    {
+        // reopen: both still there; then the file changed (a newer record for p1 wins)
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr) && st.count() == 2);
+        CHECK(st.lookup(p1, s1, &cls, &data, &noData) == Store::Look::Hit && data.size() == sizeof(d1));
+        const Stat s1b{12000, s1.mtime + 50000000ull};
+        CHECK(st.put(p1, s1b, 0x03043000, d1, 20));
+        CHECK(st.lookup(p1, s1, &cls, &data, &noData) == Store::Look::Changed);
+        CHECK(st.lookup(p1, s1b, &cls, &data, &noData) == Store::Look::Hit && data.size() == 20);
+        CHECK(st.deadBytes() > 0);
+    }
+    const uint64_t whole = fileSize(file);
+    appendBytes(file, "HZR1garbage-from-a-crash", 24); // a torn record at the end
+    {
+        Store st;
+        std::string log;
+        CHECK(st.open(file, 0x4d431494u, &log) && log.find("torn") != std::string::npos && st.count() == 2);
+        CHECK(fileSize(file) == whole);
+        CHECK(st.lookup(p1, Stat{12000, s1.mtime + 50000000ull}, &cls, &data, &noData) == Store::Look::Hit);
+        CHECK(st.lookup(p2, s2, &cls, &data, &noData) == Store::Look::Hit);
+    }
+    {
+        // one flipped byte inside the second record: the first stays, the rest is cut
+        HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        Record r;
+        std::vector<uint8_t> buf(static_cast<size_t>(whole));
+        DWORD got = 0;
+        ReadFile(h, buf.data(), static_cast<DWORD>(whole), &got, nullptr);
+        const uint32_t first = parseRecord(buf.data() + 16, buf.size() - 16, &r);
+        CHECK(first > 0 && r.path == p1);
+        buf[16 + first + 20] ^= 0x40;
+        SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+        WriteFile(h, buf.data(), got, &got, nullptr);
+        CloseHandle(h);
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr) && st.count() == 1);
+        CHECK(st.lookup(p1, s1, &cls, &data, &noData) == Store::Look::Hit);
+        CHECK(fileSize(file) == 16 + first);
+    }
+    {
+        // another game code (another exe): start empty
+        Store st;
+        std::string log;
+        CHECK(st.open(file, 0x12345678u, &log) && st.count() == 0 && log.find("another") != std::string::npos);
+    }
+    {
+        // replaced records are most of the file: rewritten without them on the next open
+        std::vector<uint8_t> blob(200 * 1024, 7);
+        blob[0] = 1;
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr));
+        for (int i = 0; i < 100; i++) st.put(p1, Stat{static_cast<uint64_t>(i), 1}, 0x03043000, blob.data(), static_cast<uint32_t>(blob.size()));
+        CHECK(st.put(p2, s2, 0x03093000, nullptr, kNoData));
+        CHECK(fileSize(file) > 16ull * 1024 * 1024);
+        st.close();
+        std::string log;
+        CHECK(st.open(file, 0x4d431494u, &log) && log.find("rewritten") != std::string::npos);
+        CHECK(fileSize(file) < 1024 * 1024 && st.count() == 2);
+        CHECK(st.lookup(p1, Stat{99, 1}, &cls, &data, &noData) == Store::Look::Hit && data.size() == blob.size());
+        CHECK(st.lookup(p2, s2, &cls, &data, &noData) == Store::Look::Hit);
+    }
+    removeTree(dir);
+}
+
+// The code table: relocating every listed dword by a delta is what Windows does with the 2.12.0 exe; one changed
+// byte (another build, another mod's jump) fails the site.
+static std::vector<uint8_t> mapImage(const std::wstring& exe, uintptr_t newBase, uintptr_t* linkBase) {
+    std::vector<uint8_t> f;
+    HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    f.resize(GetFileSize(h, nullptr));
+    DWORD got = 0;
+    ReadFile(h, f.data(), static_cast<DWORD>(f.size()), &got, nullptr);
+    CloseHandle(h);
+    if (got != f.size() || f.size() < 0x400) return {};
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(f.data());
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(f.data() + dos->e_lfanew);
+    *linkBase = nt->OptionalHeader.ImageBase;
+    std::vector<uint8_t> img(nt->OptionalHeader.SizeOfImage);
+    memcpy(img.data(), f.data(), nt->OptionalHeader.SizeOfHeaders);
+    const auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        const size_t n = sec[i].SizeOfRawData < sec[i].Misc.VirtualSize || !sec[i].Misc.VirtualSize ? sec[i].SizeOfRawData : sec[i].Misc.VirtualSize;
+        if (sec[i].VirtualAddress + n <= img.size() && sec[i].PointerToRawData + n <= f.size())
+            memcpy(img.data() + sec[i].VirtualAddress, f.data() + sec[i].PointerToRawData, n);
+    }
+    const auto& rd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    const uint32_t delta = static_cast<uint32_t>(newBase - *linkBase);
+    for (uint32_t off = rd.VirtualAddress; rd.Size && off < rd.VirtualAddress + rd.Size;) {
+        const auto* blk = reinterpret_cast<const IMAGE_BASE_RELOCATION*>(img.data() + off);
+        if (blk->SizeOfBlock < 8) break;
+        const auto* e = reinterpret_cast<const uint16_t*>(blk + 1);
+        for (uint32_t k = 0; k < (blk->SizeOfBlock - 8) / 2; k++)
+            if ((e[k] >> 12) == IMAGE_REL_BASED_HIGHLOW) {
+                uint32_t v;
+                memcpy(&v, img.data() + blk->VirtualAddress + (e[k] & 0xfff), 4);
+                v += delta;
+                memcpy(img.data() + blk->VirtualAddress + (e[k] & 0xfff), &v, 4);
+            }
+        off += blk->SizeOfBlock;
+    }
+    return img;
+}
+
+static void testSites() {
+    const Site* s = sites();
+    for (int i = 0; i < kSiteCount; i++) {
+        uint8_t mem[56];
+        memcpy(mem, s[i].bytes, s[i].len);
+        CHECK(siteMatches(s[i], mem, 0));
+        mem[s[i].len - 1] ^= 1;
+        CHECK(!siteMatches(s[i], mem, 0));
+    }
+    // a hooked function starts with push -1; push imm32 (7 bytes, no relative operand), the trampoline copies them
+    for (SiteId id : {kLoadHeaderUserData, kReplayRefresh, kChallengeRefresh, kFidCacheUpdate})
+        CHECK(s[id].bytes[0] == 0x6a && s[id].bytes[1] == 0xff && s[id].bytes[2] == 0x68 && s[id].relocs[0] == 3 && kHookLen == 7);
+    // the table against the exe TMLoader runs, mapped at another base like ASLR does
+    wchar_t local[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    const std::wstring exe = std::wstring(local) + L"\\TMLoader\\database\\TmForever\\products\\TmForever\\2.12.0\\TmForever.exe";
+    uintptr_t link = 0;
+    const uintptr_t base = 0x00ab0000;
+    std::vector<uint8_t> img = mapImage(exe, base, &link);
+    if (img.empty()) {
+        printf("note: %ls not found, the code table was not checked against the exe\n", exe.c_str());
+        return;
+    }
+    CHECK(link == 0x00400000);
+    const uintptr_t delta = base - link;
+    for (int i = 0; i < kSiteCount; i++) {
+        const bool ok = siteMatches(s[i], img.data() + (s[i].link - link), delta);
+        if (!ok) printf("  site %s differs in the 2.12.0 exe\n", s[i].name);
+        CHECK(ok);
+        if (s[i].nrelocs) CHECK(!siteMatches(s[i], img.data() + (s[i].link - link), delta + 0x10000)); // relocated dwords really move
+    }
+    // the data addresses: both method tables hold their GetFullName at +0x98, after relocation
+    uint32_t v = 0;
+    memcpy(&v, img.data() + (kVtFidsFolder + 0x98 - link), 4);
+    CHECK(v == 0x0042a6c0 + delta);
+    memcpy(&v, img.data() + (kVtFidsDrive + 0x98 - link), 4);
+    CHECK(v == 0x00431aa0 + delta);
+}
+
+// Real files: a few maps and replays copied (read only) out of Documents\TrackMania\Tracks into a temp folder. Their
+// GBX header chunk tables fit the block limits, the index keeps their header bytes, and a changed copy is a miss.
+static void findGbx(const std::wstring& dir, const wchar_t* suffix, std::vector<std::wstring>* out, size_t want, int depth) {
+    if (out->size() >= want || depth > 4) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> subs;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) subs.push_back(dir + fd.cFileName + L"\\");
+        else {
+            const size_t n = wcslen(fd.cFileName), sn = wcslen(suffix);
+            if (n > sn && !_wcsicmp(fd.cFileName + n - sn, suffix) && out->size() < want) out->push_back(dir + fd.cFileName);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    for (const auto& s : subs) findGbx(s, suffix, out, want, depth + 1);
+}
+
+// GBX header user data as it is in the file: "GBX", u16 version (6), 4 format bytes, u32 class id, u32 user data size,
+// u32 chunk count, the table, the data. Returns the chunk count and table (count + entries) in head.
+static bool gbxHead(const std::wstring& p, uint32_t* classId, uint32_t* userSize, std::vector<uint8_t>* head, std::vector<uint8_t>* user) {
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::vector<uint8_t> b(512 * 1024);
+    DWORD got = 0;
+    ReadFile(h, b.data(), static_cast<DWORD>(b.size()), &got, nullptr);
+    CloseHandle(h);
+    uint16_t ver = 0;
+    if (got < 21 || memcmp(b.data(), "GBX", 3)) return false;
+    memcpy(&ver, b.data() + 3, 2);
+    if (ver != 6) return false;
+    memcpy(classId, b.data() + 9, 4);
+    memcpy(userSize, b.data() + 13, 4);
+    if (*userSize < 4 || 17 + *userSize > got) return false;
+    user->assign(b.begin() + 17, b.begin() + 17 + *userSize);
+    uint32_t count = 0;
+    memcpy(&count, user->data(), 4);
+    if (count > kMaxChunks || 4 + 8ull * count > *userSize) return false;
+    head->assign(user->begin(), user->begin() + 4 + 8 * count);
+    return true;
+}
+
+static std::wstring documentsTracks() {
+    wchar_t docs[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, docs))) return L"";
+    return std::wstring(docs) + L"\\TrackMania\\Tracks\\";
+}
+
+static void testRealFiles() {
+    const std::wstring tracks = documentsTracks();
+    std::vector<std::wstring> src;
+    findGbx(tracks, L".Challenge.Gbx", &src, 4, 0);
+    const size_t maps = src.size();
+    findGbx(tracks, L".Replay.Gbx", &src, maps + 4, 0);
+    if (src.empty()) {
+        printf("note: no maps or replays under %ls, real-file checks skipped\n", tracks.c_str());
+        return;
+    }
+    const std::wstring dir = tempDir();
+    const std::wstring copies = dir + L"Tracks\\";
+    CreateDirectoryW(copies.c_str(), nullptr);
+    Store st;
+    CHECK(st.open(dir + L"headers.bin", 0x4d431494u, nullptr));
+    std::vector<std::wstring> paths;
+    int n = 0;
+    for (const auto& s : src) {
+        wchar_t name[32];
+        swprintf(name, 32, L"f%d%s", n++, s.size() > 11 && !_wcsicmp(s.c_str() + s.size() - 11, L".Replay.Gbx") ? L".Replay.Gbx" : L".Challenge.Gbx");
+        const std::wstring dst = copies + name;
+        if (!CopyFileW(s.c_str(), dst.c_str(), TRUE)) continue; // reads the source only
+        SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
+        uint32_t cls = 0, userSize = 0;
+        std::vector<uint8_t> head, user;
+        if (!gbxHead(dst, &cls, &userSize, &head, &user)) continue;
+        const uint32_t block = blockSize(head.data(), head.size());
+        CHECK(block > 0 && block <= userSize); // the chunks the game keeps fit the limits
+        const bool knownClass = cls == 0x03043000 || cls == 0x03093000 || cls == 0x24003000 || cls == 0x2403f000 ||
+                                cls == 0x2407e000; // the older ids of maps and replays
+        if (!knownClass) printf("  %ls: class %08x\n", s.c_str(), cls);
+        CHECK(knownClass);
+        Stat sa;
+        CHECK(statPath(dst.c_str(), &sa) && sa.size == fileSize(s));
+        CHECK(indexable(lowerPath(dst), lowerPath(copies)));
+        CHECK(st.put(dst, sa, cls, user.data(), static_cast<uint32_t>(user.size())));
+        paths.push_back(dst);
+    }
+    CHECK(!paths.empty());
+    st.close();
+    CHECK(st.open(dir + L"headers.bin", 0x4d431494u, nullptr) && st.count() == paths.size());
+    for (const auto& p : paths) {
+        Stat sa;
+        uint32_t cls = 0, userSize = 0, gotCls = 0;
+        std::vector<uint8_t> head, user;
+        std::string data;
+        bool noData = false;
+        CHECK(statPath(p.c_str(), &sa) && gbxHead(p, &cls, &userSize, &head, &user));
+        CHECK(st.lookup(p, sa, &gotCls, &data, &noData) == Store::Look::Hit && gotCls == cls &&
+              data == std::string(user.begin(), user.end()));
+    }
+    // a changed copy (one byte added, a new write time): the game reads it again
+    Sleep(20);
+    appendBytes(paths[0], "x", 1);
+    Stat changed;
+    uint32_t cls = 0;
+    std::string data;
+    bool noData = false;
+    CHECK(statPath(paths[0].c_str(), &changed) && st.lookup(paths[0], changed, &cls, &data, &noData) == Store::Look::Changed);
+    // a deleted copy: no stat, so the game decides (it drops the info)
+    DeleteFileW(paths.back().c_str());
+    Stat gone;
+    CHECK(!statPath(paths.back().c_str(), &gone));
+    st.close();
+    removeTree(dir);
+}
+
+static void benchTrackIndex() {
+    wchar_t on[8] = {};
+    if (!GetEnvironmentVariableW(L"HORIZON_BENCH_TRACKINDEX", on, 8) || on[0] != L'1') return;
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f);
+    // 1. stat of every .Gbx under Documents\TrackMania\Tracks (what a hit costs besides the index read)
+    std::vector<std::wstring> all;
+    const std::wstring tracks = documentsTracks();
+    findGbx(tracks, L".Gbx", &all, 100000, -10);
+    QueryPerformanceCounter(&a);
+    size_t ok = 0;
+    for (const auto& p : all) {
+        Stat s;
+        ok += statPath(p.c_str(), &s) ? 1 : 0;
+    }
+    QueryPerformanceCounter(&b);
+    const double statMs = 1000.0 * (b.QuadPart - a.QuadPart) / f.QuadPart;
+    printf("bench: stat of %zu files under %ls: %.0f ms (%.1f us a file), %zu ok\n", all.size(), tracks.c_str(), statMs,
+           all.empty() ? 0.0 : statMs * 1000.0 / all.size(), ok);
+    // 2. an index of 19 000 entries (11 KB each like a map with its thumbnail): open time and lookup time
+    const std::wstring dir = tempDir();
+    std::vector<uint8_t> blob(11 * 1024, 3);
+    blob[0] = 1;
+    {
+        Store st;
+        st.open(dir + L"headers.bin", 1, nullptr);
+        for (int i = 0; i < 19000; i++) {
+            wchar_t p[96];
+            swprintf(p, 96, L"C:\\Docs\\TrackMania\\Tracks\\Challenges\\Downloaded\\map%05d.Challenge.Gbx", i);
+            st.put(p, Stat{static_cast<uint64_t>(i), 7}, 0x03043000, blob.data(), static_cast<uint32_t>(blob.size()));
+        }
+    }
+    Store st;
+    QueryPerformanceCounter(&a);
+    st.open(dir + L"headers.bin", 1, nullptr);
+    QueryPerformanceCounter(&b);
+    printf("bench: open of an index with %zu entries (%.0f MB): %.0f ms\n", st.count(), st.fileBytes() / 1048576.0,
+           1000.0 * (b.QuadPart - a.QuadPart) / f.QuadPart);
+    QueryPerformanceCounter(&a);
+    size_t hits = 0;
+    for (int i = 0; i < 19000; i++) {
+        wchar_t p[96];
+        swprintf(p, 96, L"C:\\Docs\\TrackMania\\Tracks\\Challenges\\Downloaded\\map%05d.Challenge.Gbx", i);
+        uint32_t cls;
+        std::string data;
+        bool nd;
+        hits += st.lookup(p, Stat{static_cast<uint64_t>(i), 7}, &cls, &data, &nd) == Store::Look::Hit ? 1 : 0;
+    }
+    QueryPerformanceCounter(&b);
+    printf("bench: 19000 lookups with data: %.0f ms, %zu hits\n", 1000.0 * (b.QuadPart - a.QuadPart) / f.QuadPart, hits);
+    st.close();
+    removeTree(dir);
+}
+
+static void run() {
+    testBlockAndPath();
+    testDecide();
+    testStore();
+    testSites();
+    testRealFiles();
+    benchTrackIndex();
+}
+} // namespace tidx_test
+
 int main() {
     testForeverVariant();
     testProfile();
@@ -1946,6 +2449,7 @@ int main() {
     testThemes();
     testMenuLook();
     testClassicAndBackground();
+    tidx_test::run();
     printf("unit tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;
 }

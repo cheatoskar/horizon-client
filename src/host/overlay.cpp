@@ -4,6 +4,7 @@
 #include "host/host.h"
 
 #include <d3d9.h>
+#include <intrin.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -36,6 +37,12 @@ bool g_uiOff = false;      // the host's own frame threw three times: no Horizon
 bool g_testFault = false;  // tests\host_test.cpp: the next frame throws in host code
 bool g_backends = false;   // ImGui's DX9/Win32 backends set up on the game's device
 bool g_lost = false;       // between Reset before/after
+// Dear ImGui ran a frame at the last Present. When nothing of Horizon is on screen no ImGui frame runs: its
+// WantCaptureMouse and the bar's hover state are then those of the last frame drawn. Closed with the pointer over
+// the menu, that said "Horizon wants the mouse" for good, and every click of the game was swallowed (2026-12-06:
+// input-display and tmvs switched off, the menu closed, then no click reached the game). The window procedure
+// trusts them only while this is set; the input queued while no frame ran is dropped when frames start again.
+bool g_uiLive = false;
 HWND g_hwnd = nullptr;
 WNDPROC g_origProc = nullptr;
 bool g_menu = false;
@@ -170,6 +177,11 @@ bool keyboardCaptured() { return g_menu || g_layout || (g_pluginWinShown && ImGu
 KeyMsgGate g_keyGate; // the game's view of the window key messages (input_gate.h)
 
 bool isMouseMsg(UINT m) { return m >= WM_MOUSEFIRST && m <= WM_MOUSELAST; }
+// TMNF/TMUF: the pointer is Horizon's (the bar, the top edge, the menu): the game's window procedure gets no
+// WM_MOUSEMOVE. TmForever.exe takes its pointer position and its "the mouse moved in the last 5 s, show the pointer"
+// time from WM_MOUSEMOVE (window procedure 0x528cd0 -> 0x8fb490, read by 0x8fad50), so it moved its own pointer and
+// put the Windows one back under Horizon's. Set by overlayFrame (setCursorHeld).
+volatile LONG g_mouseMovesHeld = 0;
 int buttonOf(UINT m, bool& up) {
     up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
     if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK) return 0;
@@ -220,8 +232,10 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
         if (g_menu || g_layout) {
             if (isMouseMsg(msg)) take = true;
-        } else if (isMouseMsg(msg) && msg != WM_MOUSEMOVE && (ui::barHovered() || ImGui::GetIO().WantCaptureMouse)) {
-            take = true;
+        } else if (isMouseMsg(msg) && msg != WM_MOUSEMOVE && g_uiLive && (ui::barHovered() || ImGui::GetIO().WantCaptureMouse)) {
+            take = true; // over Horizon's bar or a window drawn at the last frame (no frame: nothing of Horizon to click)
+        } else if (msg == WM_MOUSEMOVE && InterlockedCompareExchange(&g_mouseMovesHeld, 0, 0)) {
+            take = true; // Horizon's pointer moved (ImGui has it above), the game's stays where it was
         }
         bool up = false;
         const int b = buttonOf(msg, up);
@@ -357,6 +371,8 @@ ui::Model buildModel() {
     m.menuHotkey = g_menuHotkey;
     m.menuKeySuggestions = {"Insert", "F2", "#", "+", "Ctrl+Tab"};
     m.onlineFix = (s.game.game & HORIZON_GAME_LEGACY) ? (hostSettingInt("OnlineFix", 1) ? 1 : 0) : -1;
+    m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? hostSettingInt("TrackIndex", 0) : -1;
+    m.trackIndexBlocked = s.competitionPatch;
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {
         ui::GroupView gv;
@@ -469,6 +485,10 @@ ui::Actions makeActions() {
     a.setOnlineFix = [](bool on) {
         hostSetSettingInt("OnlineFix", on ? 1 : 0);
         HLOG("menu: online login fix %s from the next start", on ? "on" : "off");
+    };
+    a.setTrackIndex = [](bool on) {
+        hostSetSettingInt("TrackIndex", on ? 1 : 0);
+        HLOG("menu: fast track lists %s from the next start", on ? "on" : "off");
     };
     a.drawPanelTab = [](const std::string& pluginId, const std::string& key) { panelDrawTab(pluginId, key); };
     a.setDnd = [](bool on) { toastsSetDnd(on); };
@@ -587,6 +607,104 @@ bool mouseAtTop() {
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     return p.y <= 2 && p.y >= -2 && p.x >= 0 && p.x < rc.right;
+}
+
+// Horizon's pointer (MouseDrawCursor) follows the Windows pointer. TmForever.exe hides the Windows pointer in a race
+// and puts it back to the middle of the game window (0x8fad50 -> SetCursorPos at 0x8faeb7): with Horizon's pointer
+// shown, every move was undone, so Horizon's pointer circled around the middle of the picture ("my normal pointer
+// moves wildly in the middle", 2026-12-06). While Horizon shows its pointer, nobody but Horizon moves the Windows
+// pointer: the gate sits in user32's own import of win32u!NtUserSetCursorPos, so it catches the exe's import, a
+// GetProcAddress lookup, d3d9.dll's SetCursorPosition and other mods alike (b68abd1 patched only the exe's import
+// and no call was ever held). Older Windows without that import: the exe's import, as before. The first call from
+// each module is logged (and the first held one), so the next log names whoever moves the pointer. Not with
+// Competition Patch (it owns the input).
+using SetCursorPosFn = BOOL(WINAPI*)(int, int);
+SetCursorPosFn g_origSetCursorPos = nullptr;
+volatile LONG g_cursorHeld = 0; // Horizon shows its pointer: SetCursorPos from other modules waits
+HMODULE g_selfModule = nullptr; // Horizon's own calls (Dear ImGui's WantSetMousePos) always pass
+void* volatile g_cursorCallers[8] = {};     // modules whose first SetCursorPos call was logged
+void* volatile g_cursorHeldCallers[8] = {}; // modules whose first held call was logged
+
+HMODULE moduleOf(const void* address) {
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(address), &m))
+        return nullptr;
+    return m;
+}
+
+// true the first time this module is put into the table (8 modules at most, then nothing more is logged)
+bool firstFrom(void* volatile* table, HMODULE m) {
+    void* key = m ? static_cast<void*>(m) : reinterpret_cast<void*>(1); // code outside a module
+    for (int i = 0; i < 8; i++) {
+        void* had = InterlockedCompareExchangePointer(&table[i], key, nullptr);
+        if (!had) return true;
+        if (had == key) return false;
+    }
+    return false;
+}
+
+BOOL WINAPI setCursorPosDetour(int x, int y) {
+    void* from = _ReturnAddress(); // user32!SetCursorPos only jumps through the slot: this is the caller
+    const HMODULE m = moduleOf(from);
+    const bool ours = m && m == g_selfModule;
+    const bool held = !ours && InterlockedCompareExchange(&g_cursorHeld, 0, 0) != 0;
+    if (!ours && firstFrom(held ? g_cursorHeldCallers : g_cursorCallers, m)) {
+        char where[160];
+        describeAddress(from, where, sizeof(where));
+        if (held)
+            HLOG("input: SetCursorPos(%d, %d) from %s while Horizon shows its pointer: held back (first held call from there)", x, y, where);
+        else
+            HLOG("input: SetCursorPos(%d, %d) from %s (first call from there)", x, y, where);
+    }
+    if (held) return TRUE;
+    return g_origSetCursorPos ? g_origSetCursorPos(x, y) : FALSE;
+}
+
+void cursorGateInstall() {
+    static bool s_done = false;
+    if (s_done || inputHandsOff()) return;
+    s_done = true;
+    g_selfModule = moduleOf(reinterpret_cast<const void*>(&setCursorPosDetour));
+    void* orig = nullptr;
+    if (patchImport(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserSetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
+        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
+        HLOG("input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)");
+    } else if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
+        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
+        HLOG("input: SetCursorPos waits while Horizon shows its pointer (only the exe's import: user32 has no win32u slot here)");
+    } else {
+        HWARN("input: SetCursorPos not gated (neither user32's win32u import nor the exe's import found)");
+    }
+}
+
+// The first ImGui frame after frames without one: nothing held from before (a button or key whose release came while
+// no frame ran, or was never seen), nothing queued in between, the pointer where it is now. Before ImGui's NewFrame.
+void resumeInput() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputMouse();
+    io.ClearInputKeys();
+    POINT p = {};
+    if (g_hwnd && GetCursorPos(&p) && ScreenToClient(g_hwnd, &p)) io.AddMousePosEvent(static_cast<float>(p.x), static_cast<float>(p.y));
+}
+
+// cursor: Horizon shows its pointer (other modules' SetCursorPos waits). moves: the game's window procedure gets no
+// WM_MOUSEMOVE (TMNF/TMUF, where the game draws its pointer from them). Both edges are logged with the pointer.
+void setCursorHeld(bool cursor, bool moves = false) {
+    const bool on = cursor && !inputHandsOff();
+    const LONG was = InterlockedExchange(&g_cursorHeld, on ? 1 : 0);
+    InterlockedExchange(&g_mouseMovesHeld, on && moves ? 1 : 0);
+    if ((was != 0) != on && g_hwnd) {
+        POINT p = {};
+        GetCursorPos(&p);
+        ScreenToClient(g_hwnd, &p);
+        if (on)
+            HLOG("input: Horizon's pointer in use at %ld,%ld of the window (others' SetCursorPos waits%s)", p.x, p.y,
+                 moves ? ", the game gets no pointer moves" : "");
+        else
+            HLOG("input: pointer back to the game at %ld,%ld of the window", p.x, p.y);
+    }
 }
 
 // States Dear ImGui's DX9 backend does not set, so the game's values stayed in force for the menu. TM Original left
@@ -858,10 +976,11 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
         ImGui_ImplWin32_Init(window);
         g_origProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&wndProc)));
         hotkeysDetectExternal();
-        // Forever: the keyboard hold-back only now, when Competition Patch is known (with it: nothing is hooked)
+        // Forever: the hold-back only now, when Competition Patch is known (with it: nothing is hooked)
         const GameAdapter::InputBlock block = game().directInputBlock();
-        if (block == GameAdapter::InputBlock::KeyboardOnly) dinputInstall(true);
+        if (block == GameAdapter::InputBlock::Late) dinputInstall();
         else if (block == GameAdapter::InputBlock::None) HLOG("input: DirectInput not touched on this game (Competition Patch rule)");
+        cursorGateInstall();
         HLOG("overlay: ready on window %p (%ldx%ld, UI scale %.2f of %.2f x %d%%, menu %d%% of the screen); menu key %s, layout key %s",
              static_cast<void*>(window), rc.right - rc.left, rc.bottom - rc.top, scale, g_baseScale, g_contentPct, menuSizePct(),
              hotkeyText(g_menuHotkey).c_str(), hotkeyText(g_layoutHotkey).c_str());
@@ -905,10 +1024,15 @@ void overlayFrame(void* device) {
     // Competition Patch loaded after the start (checked at most once a second): from now on the host treats it as
     // loaded (no input touched, solo-only plugins pause while a run goes)
     if (inputHandsOff() && !state().competitionPatch) state().competitionPatch = true;
-    if (!g_backends || g_lost || !g_ctx) return;
+    if (!g_backends || g_lost || !g_ctx) {
+        g_uiLive = false;
+        return;
+    }
     if (g_uiOff) {
         // the UI is off after repeated errors; game work and plugin events above keep running
+        g_uiLive = false;
         dinputSetBlocked(false, false);
+        setCursorHeld(false);
         return;
     }
     ImGui::SetCurrentContext(g_ctx);
@@ -942,7 +1066,9 @@ void overlayFrame(void* device) {
     pluginsPrePresent(dev);
 
     if (captureActive()) {
+        g_uiLive = false;
         dinputSetBlocked(false, false);
+        setCursorHeld(false);
         g_barShown = false;
         g_panelsShown = false;
         g_pluginWinShown = false;
@@ -958,18 +1084,31 @@ void overlayFrame(void* device) {
         if (up->running && up->enabled && up->drawOverlay) anyOverlay = true;
     const bool toasts = !pluginCapture && toastsVisible();
     const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts;
-    // the game's DirectInput: keyboard while Horizon has it, mouse while the menu or layout mode is on (what the
-    // game allows: legacy both, Forever the keyboard only, nothing with Competition Patch)
+    // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
+    // the pointer is Horizon's: the menu, layout mode, the bar from the frame the pointer touches the top edge (the
+    // bar slides in from then on), the pointer over a module window. TMNF/TMUF draw their own pointer from the
+    // mouse's movement: it moved under Horizon's, and clicks in the menu reached the game (2026-12-06).
     const GameAdapter::InputBlock block = game().directInputBlock();
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
-    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block == GameAdapter::InputBlock::Full && (g_menu || g_layout));
+    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
+    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
+    // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); TMNF/TMUF also get no
+    // WM_MOUSEMOVE while the pointer is Horizon's
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown),
+                  block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {
+        // no ImGui frame: what the window procedure handed it meanwhile would pile up and play back when the next
+        // frame runs (clicks in the game that close the menu the moment it opens again)
+        g_uiLive = false;
+        ImGui::GetIO().ClearEventsQueue();
         panelsBeginFrame();
         g_panelsShown = false;
         hostConfigSave(false);
         pluginsSaveSettings(false);
         return;
     }
+    if (!g_uiLive) resumeInput();
+    g_uiLive = true;
     ImGui_ImplDX9_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -1069,6 +1208,7 @@ void overlayAfterFault(bool giveUp) {
     g_barShown = g_panelsShown = g_pluginWinShown = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
+    setCursorHeld(false);
     if (giveUp) g_uiOff = true;
     if (g_ctx) {
         ImGui::SetCurrentContext(g_ctx);
@@ -1089,14 +1229,16 @@ void overlayAfterFault(bool giveUp) {
 
 // Test program only (tests\host_test.cpp). action 1: the next frame throws in host code; 2: open the menu;
 // 3: close the menu; 0: state. Returns bits 1 = menu open, 2 = layout mode, 4 = game input held back,
-// 8 = Horizon UI off. -1 in a game.
+// 8 = Horizon UI off, 16 = SetCursorPos held, 32 = the game's DirectInput mouse held, 64 = an ImGui frame ran at the
+// last Present. -1 in a game.
 extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestOverlayFault(int action) {
     using namespace horizon;
     if (state().loader != LoaderKind::Test) return -1;
     if (action == 1) g_testFault = true;
     if (action == 2) setMenuOpen(true, "test program");
     if (action == 3) setMenuOpen(false, "test program");
-    return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0);
+    return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0) |
+           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0) | (dinputMouseBlocked() ? 32 : 0) | (g_uiLive ? 64 : 0);
 }
 
 // ---- for mods that are not plugins (TMVS): stable C exports, see docs/plugin-abi.md -------------

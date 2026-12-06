@@ -66,7 +66,7 @@ bool pluginGameSpecific(uint32_t manifestGames) {
 }
 
 bool isLocalHostKey(const std::string& key, GameSpecificFn gameSpecific, void* user) {
-    if (startsWith(key, "bridge.") || startsWith(key, "setup.") || startsWith(key, "pwin.") || key == "OnlineFix") return true;
+    if (startsWith(key, "bridge.") || startsWith(key, "setup.") || startsWith(key, "pwin.") || key == "OnlineFix" || key == "TrackIndex") return true;
     const std::string id = pluginOfKey(key);
     return !id.empty() && gameSpecific && gameSpecific(id, user);
 }

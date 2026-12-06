@@ -1333,6 +1333,15 @@ void drawGeneral(const Model& model, const Actions& actions) {
             hRowEnd();
         }
 
+        // ---- fast track lists (TMNF/TMUF): the track and replay lists load from an index of headers (trackindex.cpp)
+        if (model.trackIndex >= 0) {
+            hSection("Track lists");
+            hRowBegin("Fast track lists", model.trackIndexBlocked ? "Off with Competition Patch" : "Faster start and Reload, next start");
+            if (hSwitch("##trackindex", model.trackIndex != 0, !model.trackIndexBlocked) && actions.setTrackIndex)
+                actions.setTrackIndex(model.trackIndex == 0);
+            hRowEnd();
+        }
+
         // ---- menu key
         hSection("Menu key");
         {

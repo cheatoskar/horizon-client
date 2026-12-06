@@ -268,8 +268,11 @@ static void testWidgets(HMODULE host, IDirect3DDevice9* dev, D3DPRESENT_PARAMETE
 }
 
 // The "game's" window procedure (under the host's): counts the key messages that reach it.
-static int g_gameDown[256], g_gameUp[256], g_gameChar[256];
+static int g_gameDown[256], g_gameUp[256], g_gameChar[256], g_gameMoves, g_gameClickDown, g_gameClickUp;
 static LRESULT CALLBACK gameWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_MOUSEMOVE) g_gameMoves++;
+    if (msg == WM_LBUTTONDOWN) g_gameClickDown++;
+    if (msg == WM_LBUTTONUP) g_gameClickUp++;
     if (w < 256) {
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) g_gameDown[w]++;
         if (msg == WM_KEYUP || msg == WM_SYSKEYUP) g_gameUp[w]++;
@@ -312,10 +315,81 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     check(g_gameDown[VK_RETURN] + g_gameUp[VK_RETURN] + g_gameChar['\r'] == 0, "keys: menu open, Enter does not reach the game");
     check(g_gameDown[VK_BACK] + g_gameUp[VK_BACK] + g_gameChar['\b'] == 0, "keys: menu open, Backspace does not reach the game");
     check(g_gameDown['A'] + g_gameUp['A'] + g_gameChar['a'] == 0, "keys: menu open, letters do not reach the game");
+    // SetCursorPos from anyone but Horizon (TMNF/TMUF put the Windows pointer back to the middle of the window) waits
+    // while Horizon shows its pointer: the gate is in user32 itself, this program's calls are "the game's"
+    POINT home = {}, now = {};
+    GetCursorPos(&home);
+    check(has(hostLog(dir), "SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)"),
+          "pointer: SetCursorPos gated in user32 (every caller, not only the exe's import)");
+    check((overlay(0) & 16) != 0, "pointer: menu open, the game's SetCursorPos held");
+    check((overlay(0) & 32) != 0, "pointer: menu open, the game's DirectInput mouse held back");
+    SetCursorPos(home.x + 41, home.y + 27);
+    GetCursorPos(&now);
+    check(now.x == home.x && now.y == home.y, "pointer: menu open, the game does not move the Windows pointer");
+    check(has(hostLog(dir), "while Horizon shows its pointer: held back (first held call from there)") && has(hostLog(dir), "from host_test.exe+"),
+          "pointer: the held call is logged with the module that made it");
+    g_gameMoves = 0;
+    SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(100, 100));
+    check(g_gameMoves == 0, "pointer: menu open, WM_MOUSEMOVE does not reach the game");
     // menu closed: the game gets its keys
     overlay(3);
     frames(3);
     check((overlay(0) & 5) == 0, "keys: menu closed, game input not held");
+    check((overlay(0) & 16) == 0, "pointer: menu closed, the game's SetCursorPos not held");
+    check((overlay(0) & 32) == 0, "pointer: menu closed, the game's DirectInput mouse back");
+    g_gameMoves = 0;
+    SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(100, 100));
+    check(g_gameMoves == 1, "pointer: menu closed, WM_MOUSEMOVE reaches the game");
+    SetCursorPos(home.x + 41, home.y + 27);
+    GetCursorPos(&now);
+    const bool movable = now.x == home.x + 41 && now.y == home.y + 27;
+    if (movable) check(true, "pointer: menu closed, the game moves the Windows pointer again");
+    else printf("SKIP  pointer: this desktop does not move the pointer (menu closed)\n");
+    // the bar: the pointer touches the top edge (menu closed) -> from the next frame the mouse is Horizon's, before
+    // the bar has slid in; moved away -> the game's again. SetCursorPos through GetProcAddress (past any import) is
+    // held as well while the bar is shown; the pointer is then moved like a real mouse (SendInput).
+    using SetPosFn = BOOL(WINAPI*)(int, int);
+    auto realSetPos = reinterpret_cast<SetPosFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetCursorPos"));
+    auto mouseTo = [](int x, int y) {
+        const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        INPUT in = {};
+        in.type = INPUT_MOUSE;
+        in.mi.dx = static_cast<LONG>(((x - vx) * 65535LL + vw / 2) / (vw > 1 ? vw - 1 : 1));
+        in.mi.dy = static_cast<LONG>(((y - vy) * 65535LL + vh / 2) / (vh > 1 ? vh - 1 : 1));
+        in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        SendInput(1, &in, sizeof(in));
+        Sleep(30);
+    };
+    POINT topEdge = {200, 0};
+    ClientToScreen(hwnd, &topEdge);
+    SetForegroundWindow(hwnd);
+    if (realSetPos) realSetPos(topEdge.x, topEdge.y);
+    frames(1);
+    GetCursorPos(&now);
+    if (movable && GetForegroundWindow() == hwnd && now.x == topEdge.x && now.y == topEdge.y) {
+        check((overlay(0) & 32) != 0, "pointer: at the top edge (the bar), the game's DirectInput mouse held back from the first frame");
+        frames(3);
+        check((overlay(0) & 48) == 48, "pointer: the bar shown, mouse and SetCursorPos held");
+        realSetPos(topEdge.x + 40, topEdge.y + 300); // what TMNF does in a race: put the pointer back
+        GetCursorPos(&now);
+        check(now.x == topEdge.x && now.y == topEdge.y, "pointer: the bar shown, SetCursorPos by GetProcAddress does not move the pointer");
+        g_gameMoves = 0;
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(200, 0));
+        check(g_gameMoves == 0, "pointer: the bar shown, WM_MOUSEMOVE does not reach the game");
+        mouseTo(topEdge.x, topEdge.y + 300); // well below the bar, like the player's mouse
+        for (int i = 0; i < 400 && (overlay(0) & 48) != 0; i++) { // the bar lingers, then slides out
+            frames(1);
+            Sleep(10);
+        }
+        check((overlay(0) & 48) == 0, "pointer: away from the bar (it slid out), the game's mouse and SetCursorPos back");
+        g_gameMoves = 0;
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(200, 300));
+        check(g_gameMoves >= 1, "pointer: away from the bar, WM_MOUSEMOVE reaches the game again");
+    } else {
+        printf("SKIP  pointer: the bar (this window is not in front or the pointer does not move)\n");
+    }
+    if (realSetPos) realSetPos(home.x, home.y);
     reset();
     press(VK_RETURN, L'\r');
     release(VK_RETURN);
@@ -338,6 +412,44 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     frames(3);
     release(VK_UP);
     check(g_gameDown[VK_UP] == 0 && g_gameUp[VK_UP] == 1, "keys: release after the menu closed is forwarded");
+    // 2026-12-06 (TMUF): the modules with a window or an overlay switched off in the menu, the menu closed with the
+    // pointer over it. Then nothing of Horizon is on screen and no ImGui frame runs: its "the mouse is over a window"
+    // of the last frame drawn swallowed every click of the game, and the clicks queued meanwhile closed the menu the
+    // moment it opened again.
+    using SetFn = int(__cdecl*)(const char*, int);
+    auto setEnabled = reinterpret_cast<SetFn>(GetProcAddress(host, "HorizonHost_TestSetPluginEnabled"));
+    check(setEnabled != nullptr, "clicks: test export HorizonHost_TestSetPluginEnabled");
+    if (setEnabled) {
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        const LPARAM mid = MAKELPARAM(rc.right / 2, rc.bottom / 2); // on the menu
+        overlay(2);
+        frames(3);
+        setEnabled("sample", 0); // its clock window and overlay go
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, mid);
+        frames(3);
+        overlay(3);
+        for (int i = 0; i < 500 && (overlay(0) & 64) != 0; i++) { // a toast may still fade out
+            frames(1);
+            Sleep(10);
+        }
+        check((overlay(0) & 64) == 0, "clicks: menu closed, nothing of Horizon on screen: no ImGui frame runs");
+        g_gameClickDown = g_gameClickUp = 0;
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mid);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, mid);
+        check(g_gameClickDown == 1 && g_gameClickUp == 1, "clicks: menu closed over the pointer, no frame running: clicks reach the game");
+        frames(3);
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mid);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, mid);
+        press(VK_ESCAPE, 0);
+        release(VK_ESCAPE);
+        check(g_gameClickDown == 2 && g_gameClickUp == 2, "clicks: a second click reaches the game");
+        overlay(2);
+        frames(6);
+        check((overlay(0) & 65) == 65, "clicks: the game's clicks and Esc from before do not close the menu opened again");
+        setEnabled("sample", 1);
+        frames(3);
+    }
     overlay(2); // as the other runs: the menu open for what follows
     frames(3);
     if (g_cpPath.empty()) return;
@@ -371,6 +483,7 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     frames(2);
     check(slotModule(9) == dinput && slotModule(10) == dinput, "cp late: DirectInput slots restored to dinput8.dll");
     check((overlay(0) & 5) == 1, "cp late: menu still open, nothing held back");
+    check((overlay(0) & 48) == 0, "cp late: menu still open, the mouse and SetCursorPos not held");
     const std::string l = hostLog(dir);
     check(countOf(l, "input: Competition Patch is loaded: Horizon leaves the game's input alone, DirectInput slots restored") == 1,
           "cp late: logged once");

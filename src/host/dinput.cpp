@@ -1,7 +1,10 @@
 // Keeps the game's DirectInput keyboard and mouse reads empty while the Horizon menu is open, and the keyboard
 // also while a text field of a free plugin window has it (Enter and Backspace there must not respawn the car).
-// Legacy games: keyboard and mouse, installed at start. Forever (host 0.3.2): keyboard only, installed when the
-// game's device exists and only if Competition Patch is not loaded (it owns the input then: nothing is hooked).
+// The mouse while Horizon shows its own pointer (menu, layout mode, the bar or the pointer at the top edge, the
+// pointer over a module window). Legacy games: installed at start. Forever: installed when the game's device exists
+// and only if Competition Patch is not loaded (it owns the input then: nothing is hooked). Until 2026-12-06 Forever
+// kept its DirectInput mouse: its own pointer (drawn from the mouse's movement) then moved under Horizon's, and
+// clicks in the menu reached the game under it.
 //
 // How: our own DirectInput8 object (system dinput8.dll by full path) makes a keyboard and a mouse
 // device; their method tables (shared with the game's devices of the same interface) get our
@@ -40,7 +43,6 @@ Table g_tables[4];
 LONG g_tableCount = 0;
 volatile LONG g_blockedKeys = 0;  // keyboard reads held back
 volatile LONG g_blockedMouse = 0; // mouse reads held back (never in keyboard-only mode)
-bool g_keyboardOnly = false;      // Forever: the mouse device is passed through untouched
 bool g_installed = false;
 volatile LONG g_holdDik = -1;
 
@@ -132,7 +134,7 @@ HRESULT STDMETHODCALLTYPE getStateDetour(IDirectInputDevice8W* dev, DWORD size, 
     const HRESULT hr = t->state(dev, size, data);
     if (FAILED(hr) || !data) return hr;
     const int kind = kindOf(dev, t);
-    if (kind == 3 || (kind == 2 && g_keyboardOnly)) return hr;
+    if (kind == 3) return hr;
     const bool blocked = (kind == 1 ? g_blockedKeys : g_blockedMouse) != 0;
     if (!blocked && kind == 1 && g_holdDik >= 0 && size == 256) static_cast<BYTE*>(data)[g_holdDik] = 0;
     g_gate.filterState(kind == 1 ? InputGate::kKeyboard : InputGate::kMouse, blocked, static_cast<BYTE*>(data), size);
@@ -146,7 +148,7 @@ HRESULT STDMETHODCALLTYPE getDataDetour(IDirectInputDevice8W* dev, DWORD objSize
     const HRESULT hr = t->data(dev, objSize, data, inOut, flags);
     if (FAILED(hr) || !inOut) return hr;
     const int kind = kindOf(dev, t);
-    if (kind == 3 || (kind == 2 && g_keyboardOnly)) return hr;
+    if (kind == 3) return hr;
     const int gateKind = kind == 1 ? InputGate::kKeyboard : InputGate::kMouse;
     const bool blocked = (kind == 1 ? g_blockedKeys : g_blockedMouse) != 0;
     if (!data || (flags & DIGDD_PEEK)) {
@@ -207,10 +209,9 @@ DWORD WINAPI releaseWatch(LPVOID) {
 
 } // namespace
 
-void dinputInstall(bool keyboardOnly) {
+void dinputInstall() {
     if (g_installed || inputHandsOff()) return;
     g_installed = true;
-    g_keyboardOnly = keyboardOnly;
     wchar_t path[MAX_PATH];
     const UINT n = GetSystemDirectoryW(path, MAX_PATH);
     if (n == 0 || n > MAX_PATH - 16) return;
@@ -235,7 +236,7 @@ void dinputInstall(bool keyboardOnly) {
         }
         di->Release();
     }
-    HLOG("input: the game's DirectInput %s is held back while Horizon has it", keyboardOnly ? "keyboard" : "keyboard and mouse");
+    HLOG("input: the game's DirectInput keyboard and mouse are held back while Horizon has them");
     HANDLE th = CreateThread(nullptr, 0, &releaseWatch, nullptr, 0, nullptr);
     if (th) CloseHandle(th);
 }
@@ -246,7 +247,6 @@ bool inputHandsOff() {
 }
 
 void dinputSetBlocked(bool keyboard, bool mouse) {
-    if (g_keyboardOnly) mouse = false;
     if (g_cp.seen()) keyboard = mouse = false;
     const LONG k = keyboard ? 1 : 0, m = mouse ? 1 : 0;
     const LONG oldK = InterlockedExchange(&g_blockedKeys, k);
@@ -259,6 +259,7 @@ void dinputSetBlocked(bool keyboard, bool mouse) {
 }
 
 bool dinputBlocked() { return g_blockedKeys != 0 || g_blockedMouse != 0; }
+bool dinputMouseBlocked() { return g_blockedMouse != 0; }
 
 void dinputHoldUntilReleased(int vk) {
     if (g_cp.seen()) return;
