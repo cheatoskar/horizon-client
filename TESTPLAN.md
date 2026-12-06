@@ -207,6 +207,13 @@ Im Log suchen: `[legacy-randomizer] widgets of scripts w-clock-clock- hidden for
 4. Im Rennen die Maus bewegen, bis der Spielzeiger zu sehen ist, dann an den oberen Rand (Leiste) und dort Kreise fahren: es gibt nur einen Zeiger, er bleibt oben an der Leiste und folgt der Maus; nichts kreist in der Bildmitte. Dasselbe im Hauptmenü und im Editor.
 5. Im Log: beim Start `input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)`. An der Leiste `input: Horizon's pointer in use at x,y of the window ... the game gets no pointer moves` und beim Verlassen `pointer back to the game at x,y`. Steht dazwischen `SetCursorPos(..) from <Modul>+0x... while Horizon shows its pointer: held back`, hat dieses Modul den Zeiger zur Mitte gezogen und wird jetzt gestoppt. Kreist der Zeiger trotzdem: Log und ein kurzes Video schicken.
 
+### Klicks nach dem Ausschalten aller Module mit Fenster (alle Spiele, Branch `cursor-hold`)
+
+1. TMUF, Solo-Rennen oder Hauptmenü: Ins, im Menü Input Display und TMVS (und jedes andere Modul mit Widget) ausschalten. Den Zeiger auf dem Menü lassen und mit Ins schließen.
+2. Im Spiel klicken: Menüs des Spiels und der Editor reagieren auf Klicks.
+3. Ins wieder öffnen: Das Menü bleibt offen, auch nach mehreren Klicks im Spiel vorher. Mit Esc schließen, nochmal öffnen: bleibt offen.
+4. Im Log nach dem Öffnen kein `menu: closed (the menu)` ohne meinen Klick.
+
 ## Entfernen
 
 `Horizon-Uninstall.cmd` im Spielordner (macht aus `dinput8.chain.dll` wieder `dinput8.dll`), danach den Ordner `horizon` löschen. Oder einfach die Testkopie löschen.

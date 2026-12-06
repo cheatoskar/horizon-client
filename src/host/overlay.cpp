@@ -37,6 +37,12 @@ bool g_uiOff = false;      // the host's own frame threw three times: no Horizon
 bool g_testFault = false;  // tests\host_test.cpp: the next frame throws in host code
 bool g_backends = false;   // ImGui's DX9/Win32 backends set up on the game's device
 bool g_lost = false;       // between Reset before/after
+// Dear ImGui ran a frame at the last Present. When nothing of Horizon is on screen no ImGui frame runs: its
+// WantCaptureMouse and the bar's hover state are then those of the last frame drawn. Closed with the pointer over
+// the menu, that said "Horizon wants the mouse" for good, and every click of the game was swallowed (2026-12-06:
+// input-display and tmvs switched off, the menu closed, then no click reached the game). The window procedure
+// trusts them only while this is set; the input queued while no frame ran is dropped when frames start again.
+bool g_uiLive = false;
 HWND g_hwnd = nullptr;
 WNDPROC g_origProc = nullptr;
 bool g_menu = false;
@@ -226,8 +232,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
         if (g_menu || g_layout) {
             if (isMouseMsg(msg)) take = true;
-        } else if (isMouseMsg(msg) && msg != WM_MOUSEMOVE && (ui::barHovered() || ImGui::GetIO().WantCaptureMouse)) {
-            take = true;
+        } else if (isMouseMsg(msg) && msg != WM_MOUSEMOVE && g_uiLive && (ui::barHovered() || ImGui::GetIO().WantCaptureMouse)) {
+            take = true; // over Horizon's bar or a window drawn at the last frame (no frame: nothing of Horizon to click)
         } else if (msg == WM_MOUSEMOVE && InterlockedCompareExchange(&g_mouseMovesHeld, 0, 0)) {
             take = true; // Horizon's pointer moved (ImGui has it above), the game's stays where it was
         }
@@ -666,6 +672,17 @@ void cursorGateInstall() {
     }
 }
 
+// The first ImGui frame after frames without one: nothing held from before (a button or key whose release came while
+// no frame ran, or was never seen), nothing queued in between, the pointer where it is now. Before ImGui's NewFrame.
+void resumeInput() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputMouse();
+    io.ClearInputKeys();
+    POINT p = {};
+    if (g_hwnd && GetCursorPos(&p) && ScreenToClient(g_hwnd, &p)) io.AddMousePosEvent(static_cast<float>(p.x), static_cast<float>(p.y));
+}
+
 // cursor: Horizon shows its pointer (other modules' SetCursorPos waits). moves: the game's window procedure gets no
 // WM_MOUSEMOVE (TMNF/TMUF, where the game draws its pointer from them). Both edges are logged with the pointer.
 void setCursorHeld(bool cursor, bool moves = false) {
@@ -1001,9 +1018,13 @@ void overlayFrame(void* device) {
     // Competition Patch loaded after the start (checked at most once a second): from now on the host treats it as
     // loaded (no input touched, solo-only plugins pause while a run goes)
     if (inputHandsOff() && !state().competitionPatch) state().competitionPatch = true;
-    if (!g_backends || g_lost || !g_ctx) return;
+    if (!g_backends || g_lost || !g_ctx) {
+        g_uiLive = false;
+        return;
+    }
     if (g_uiOff) {
         // the UI is off after repeated errors; game work and plugin events above keep running
+        g_uiLive = false;
         dinputSetBlocked(false, false);
         setCursorHeld(false);
         return;
@@ -1039,6 +1060,7 @@ void overlayFrame(void* device) {
     pluginsPrePresent(dev);
 
     if (captureActive()) {
+        g_uiLive = false;
         dinputSetBlocked(false, false);
         setCursorHeld(false);
         g_barShown = false;
@@ -1069,12 +1091,18 @@ void overlayFrame(void* device) {
     setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown),
                   block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {
+        // no ImGui frame: what the window procedure handed it meanwhile would pile up and play back when the next
+        // frame runs (clicks in the game that close the menu the moment it opens again)
+        g_uiLive = false;
+        ImGui::GetIO().ClearEventsQueue();
         panelsBeginFrame();
         g_panelsShown = false;
         hostConfigSave(false);
         pluginsSaveSettings(false);
         return;
     }
+    if (!g_uiLive) resumeInput();
+    g_uiLive = true;
     ImGui_ImplDX9_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -1195,7 +1223,8 @@ void overlayAfterFault(bool giveUp) {
 
 // Test program only (tests\host_test.cpp). action 1: the next frame throws in host code; 2: open the menu;
 // 3: close the menu; 0: state. Returns bits 1 = menu open, 2 = layout mode, 4 = game input held back,
-// 8 = Horizon UI off. -1 in a game.
+// 8 = Horizon UI off, 16 = SetCursorPos held, 32 = the game's DirectInput mouse held, 64 = an ImGui frame ran at the
+// last Present. -1 in a game.
 extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestOverlayFault(int action) {
     using namespace horizon;
     if (state().loader != LoaderKind::Test) return -1;
@@ -1203,7 +1232,7 @@ extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestOverlayFault(int ac
     if (action == 2) setMenuOpen(true, "test program");
     if (action == 3) setMenuOpen(false, "test program");
     return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0) |
-           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0) | (dinputMouseBlocked() ? 32 : 0);
+           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0) | (dinputMouseBlocked() ? 32 : 0) | (g_uiLive ? 64 : 0);
 }
 
 // ---- for mods that are not plugins (TMVS): stable C exports, see docs/plugin-abi.md -------------

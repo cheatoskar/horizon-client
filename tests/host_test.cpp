@@ -268,9 +268,11 @@ static void testWidgets(HMODULE host, IDirect3DDevice9* dev, D3DPRESENT_PARAMETE
 }
 
 // The "game's" window procedure (under the host's): counts the key messages that reach it.
-static int g_gameDown[256], g_gameUp[256], g_gameChar[256], g_gameMoves;
+static int g_gameDown[256], g_gameUp[256], g_gameChar[256], g_gameMoves, g_gameClickDown, g_gameClickUp;
 static LRESULT CALLBACK gameWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_MOUSEMOVE) g_gameMoves++;
+    if (msg == WM_LBUTTONDOWN) g_gameClickDown++;
+    if (msg == WM_LBUTTONUP) g_gameClickUp++;
     if (w < 256) {
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) g_gameDown[w]++;
         if (msg == WM_KEYUP || msg == WM_SYSKEYUP) g_gameUp[w]++;
@@ -410,6 +412,44 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     frames(3);
     release(VK_UP);
     check(g_gameDown[VK_UP] == 0 && g_gameUp[VK_UP] == 1, "keys: release after the menu closed is forwarded");
+    // 2026-12-06 (TMUF): the modules with a window or an overlay switched off in the menu, the menu closed with the
+    // pointer over it. Then nothing of Horizon is on screen and no ImGui frame runs: its "the mouse is over a window"
+    // of the last frame drawn swallowed every click of the game, and the clicks queued meanwhile closed the menu the
+    // moment it opened again.
+    using SetFn = int(__cdecl*)(const char*, int);
+    auto setEnabled = reinterpret_cast<SetFn>(GetProcAddress(host, "HorizonHost_TestSetPluginEnabled"));
+    check(setEnabled != nullptr, "clicks: test export HorizonHost_TestSetPluginEnabled");
+    if (setEnabled) {
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        const LPARAM mid = MAKELPARAM(rc.right / 2, rc.bottom / 2); // on the menu
+        overlay(2);
+        frames(3);
+        setEnabled("sample", 0); // its clock window and overlay go
+        SendMessageW(hwnd, WM_MOUSEMOVE, 0, mid);
+        frames(3);
+        overlay(3);
+        for (int i = 0; i < 500 && (overlay(0) & 64) != 0; i++) { // a toast may still fade out
+            frames(1);
+            Sleep(10);
+        }
+        check((overlay(0) & 64) == 0, "clicks: menu closed, nothing of Horizon on screen: no ImGui frame runs");
+        g_gameClickDown = g_gameClickUp = 0;
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mid);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, mid);
+        check(g_gameClickDown == 1 && g_gameClickUp == 1, "clicks: menu closed over the pointer, no frame running: clicks reach the game");
+        frames(3);
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mid);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, mid);
+        press(VK_ESCAPE, 0);
+        release(VK_ESCAPE);
+        check(g_gameClickDown == 2 && g_gameClickUp == 2, "clicks: a second click reaches the game");
+        overlay(2);
+        frames(6);
+        check((overlay(0) & 65) == 65, "clicks: the game's clicks and Esc from before do not close the menu opened again");
+        setEnabled("sample", 1);
+        frames(3);
+    }
     overlay(2); // as the other runs: the menu open for what follows
     frames(3);
     if (g_cpPath.empty()) return;
