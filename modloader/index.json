@@ -33,6 +33,18 @@
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.1/Horizon-Client-0.4.1-TMLoader.zip",
           "hash_sha256": "04e446c1753bbe2cea1ec6e9aef60d21d91533335ce1f4d6526a594812164b4a",
           "changelog": "Horizon Client 0.4.1: race the record with its ghost on ESWC, Sunrise and Original; WR Hunter 0.2.1 fetches the record replay from the site the TMX top list came from and says why a download failed. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.1"
+        },
+        "0.4.2": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.2/Horizon-Client-0.4.2-TMLoader.zip",
+          "hash_sha256": "1f8a931baa8750b9590fb3ed30ef75a34c1747ef22c007f65c6beff0bf3a20d5",
+          "changelog": "Horizon Client 0.4.2: fast track lists (Refresh and the start reuse an index, on by default, off in Horizon > General), Input Display 0.3.0 shows a watched replay's inputs, the Horizon pointer no longer jumps on Forever, clicks work again after the menu closes. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.2"
         }
       }
     }
