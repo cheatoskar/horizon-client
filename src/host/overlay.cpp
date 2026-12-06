@@ -4,6 +4,7 @@
 #include "host/host.h"
 
 #include <d3d9.h>
+#include <intrin.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -170,6 +171,11 @@ bool keyboardCaptured() { return g_menu || g_layout || (g_pluginWinShown && ImGu
 KeyMsgGate g_keyGate; // the game's view of the window key messages (input_gate.h)
 
 bool isMouseMsg(UINT m) { return m >= WM_MOUSEFIRST && m <= WM_MOUSELAST; }
+// TMNF/TMUF: the pointer is Horizon's (the bar, the top edge, the menu): the game's window procedure gets no
+// WM_MOUSEMOVE. TmForever.exe takes its pointer position and its "the mouse moved in the last 5 s, show the pointer"
+// time from WM_MOUSEMOVE (window procedure 0x528cd0 -> 0x8fb490, read by 0x8fad50), so it moved its own pointer and
+// put the Windows one back under Horizon's. Set by overlayFrame (setCursorHeld).
+volatile LONG g_mouseMovesHeld = 0;
 int buttonOf(UINT m, bool& up) {
     up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
     if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK) return 0;
@@ -222,6 +228,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (isMouseMsg(msg)) take = true;
         } else if (isMouseMsg(msg) && msg != WM_MOUSEMOVE && (ui::barHovered() || ImGui::GetIO().WantCaptureMouse)) {
             take = true;
+        } else if (msg == WM_MOUSEMOVE && InterlockedCompareExchange(&g_mouseMovesHeld, 0, 0)) {
+            take = true; // Horizon's pointer moved (ImGui has it above), the game's stays where it was
         }
         bool up = false;
         const int b = buttonOf(msg, up);
@@ -589,38 +597,92 @@ bool mouseAtTop() {
     return p.y <= 2 && p.y >= -2 && p.x >= 0 && p.x < rc.right;
 }
 
-// TMNF/TMUF draw their own pointer from the DirectInput mouse and put the Windows pointer back themselves: one
-// SetCursorPos call in TmForever.exe (0x8faeb7, the middle of the game window's rectangle). Horizon's pointer and
-// its menu follow the Windows pointer, so with the menu open the pointer was pulled away from where it was moved
-// (2026-12-06: "the mouse moves as if by itself"). While Horizon shows its own pointer, the exe's SetCursorPos does
-// nothing; it works again as soon as Horizon's pointer is gone. Only the exe's import (not other mods'), and not
-// with Competition Patch (it owns the input).
+// Horizon's pointer (MouseDrawCursor) follows the Windows pointer. TmForever.exe hides the Windows pointer in a race
+// and puts it back to the middle of the game window (0x8fad50 -> SetCursorPos at 0x8faeb7): with Horizon's pointer
+// shown, every move was undone, so Horizon's pointer circled around the middle of the picture ("my normal pointer
+// moves wildly in the middle", 2026-12-06). While Horizon shows its pointer, nobody but Horizon moves the Windows
+// pointer: the gate sits in user32's own import of win32u!NtUserSetCursorPos, so it catches the exe's import, a
+// GetProcAddress lookup, d3d9.dll's SetCursorPosition and other mods alike (b68abd1 patched only the exe's import
+// and no call was ever held). Older Windows without that import: the exe's import, as before. The first call from
+// each module is logged (and the first held one), so the next log names whoever moves the pointer. Not with
+// Competition Patch (it owns the input).
 using SetCursorPosFn = BOOL(WINAPI*)(int, int);
 SetCursorPosFn g_origSetCursorPos = nullptr;
-volatile LONG g_cursorHeld = 0;       // Horizon shows its pointer: the game's SetCursorPos waits
-volatile LONG g_cursorHeldLogged = 0; // the first held call is logged once
+volatile LONG g_cursorHeld = 0; // Horizon shows its pointer: SetCursorPos from other modules waits
+HMODULE g_selfModule = nullptr; // Horizon's own calls (Dear ImGui's WantSetMousePos) always pass
+void* volatile g_cursorCallers[8] = {};     // modules whose first SetCursorPos call was logged
+void* volatile g_cursorHeldCallers[8] = {}; // modules whose first held call was logged
+
+HMODULE moduleOf(const void* address) {
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(address), &m))
+        return nullptr;
+    return m;
+}
+
+// true the first time this module is put into the table (8 modules at most, then nothing more is logged)
+bool firstFrom(void* volatile* table, HMODULE m) {
+    void* key = m ? static_cast<void*>(m) : reinterpret_cast<void*>(1); // code outside a module
+    for (int i = 0; i < 8; i++) {
+        void* had = InterlockedCompareExchangePointer(&table[i], key, nullptr);
+        if (!had) return true;
+        if (had == key) return false;
+    }
+    return false;
+}
 
 BOOL WINAPI setCursorPosDetour(int x, int y) {
-    if (InterlockedCompareExchange(&g_cursorHeld, 0, 0)) {
-        if (!InterlockedExchange(&g_cursorHeldLogged, 1))
-            HLOG("input: the game moved the Windows pointer to %d,%d while Horizon showed its own: held back (logged once)", x, y);
-        return TRUE;
+    void* from = _ReturnAddress(); // user32!SetCursorPos only jumps through the slot: this is the caller
+    const HMODULE m = moduleOf(from);
+    const bool ours = m && m == g_selfModule;
+    const bool held = !ours && InterlockedCompareExchange(&g_cursorHeld, 0, 0) != 0;
+    if (!ours && firstFrom(held ? g_cursorHeldCallers : g_cursorCallers, m)) {
+        char where[160];
+        describeAddress(from, where, sizeof(where));
+        if (held)
+            HLOG("input: SetCursorPos(%d, %d) from %s while Horizon shows its pointer: held back (first held call from there)", x, y, where);
+        else
+            HLOG("input: SetCursorPos(%d, %d) from %s (first call from there)", x, y, where);
     }
-    return g_origSetCursorPos ? g_origSetCursorPos(x, y) : SetCursorPos(x, y);
+    if (held) return TRUE;
+    return g_origSetCursorPos ? g_origSetCursorPos(x, y) : FALSE;
 }
 
 void cursorGateInstall() {
     static bool s_done = false;
     if (s_done || inputHandsOff()) return;
     s_done = true;
+    g_selfModule = moduleOf(reinterpret_cast<const void*>(&setCursorPosDetour));
     void* orig = nullptr;
-    if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig)) {
+    if (patchImport(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserSetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
         g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
-        HLOG("input: the game's SetCursorPos waits while Horizon shows its pointer");
+        HLOG("input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)");
+    } else if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
+        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
+        HLOG("input: SetCursorPos waits while Horizon shows its pointer (only the exe's import: user32 has no win32u slot here)");
+    } else {
+        HWARN("input: SetCursorPos not gated (neither user32's win32u import nor the exe's import found)");
     }
 }
 
-void setCursorHeld(bool on) { InterlockedExchange(&g_cursorHeld, on && !inputHandsOff() ? 1 : 0); }
+// cursor: Horizon shows its pointer (other modules' SetCursorPos waits). moves: the game's window procedure gets no
+// WM_MOUSEMOVE (TMNF/TMUF, where the game draws its pointer from them). Both edges are logged with the pointer.
+void setCursorHeld(bool cursor, bool moves = false) {
+    const bool on = cursor && !inputHandsOff();
+    const LONG was = InterlockedExchange(&g_cursorHeld, on ? 1 : 0);
+    InterlockedExchange(&g_mouseMovesHeld, on && moves ? 1 : 0);
+    if ((was != 0) != on && g_hwnd) {
+        POINT p = {};
+        GetCursorPos(&p);
+        ScreenToClient(g_hwnd, &p);
+        if (on)
+            HLOG("input: Horizon's pointer in use at %ld,%ld of the window (others' SetCursorPos waits%s)", p.x, p.y,
+                 moves ? ", the game gets no pointer moves" : "");
+        else
+            HLOG("input: pointer back to the game at %ld,%ld of the window", p.x, p.y);
+    }
+}
 
 // States Dear ImGui's DX9 backend does not set, so the game's values stayed in force for the menu. TM Original left
 // texture coordinate generation / a texture transform set while it loaded a map (the intro camera), and the menu read
@@ -1002,8 +1064,10 @@ void overlayFrame(void* device) {
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
     const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
     dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
-    // the game's SetCursorPos waits while Horizon's pointer is drawn (MouseDrawCursor below)
-    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown));
+    // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); TMNF/TMUF also get no
+    // WM_MOUSEMOVE while the pointer is Horizon's
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown),
+                  block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {
         panelsBeginFrame();
         g_panelsShown = false;
