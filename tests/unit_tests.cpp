@@ -2405,7 +2405,24 @@ static void benchTrackIndex() {
     removeTree(dir);
 }
 
+// The setting (on by default since 0.4.2): a host.json without the key (new install, or one from 0.4.1) is on, a 0 I
+// set stays off, 2 measures, anything else is off. The host reads it as trackIndexSetting() does.
+static void testSettingDefault() {
+    auto mode = [](const char* json) {
+        horizon::SettingsFile f;
+        CHECK(f.loadText(json));
+        return modeFromSetting(f.getInt("TrackIndex", kSettingDefault));
+    };
+    CHECK(mode("{}") == 1);
+    CHECK(mode(R"({"OnlineFix":1,"bar":1})") == 1);
+    CHECK(mode(R"({"TrackIndex":0})") == 0);
+    CHECK(mode(R"({"TrackIndex":1})") == 1);
+    CHECK(mode(R"({"TrackIndex":2})") == 2);
+    CHECK(mode(R"({"TrackIndex":7})") == 0 && mode(R"({"TrackIndex":-1})") == 0);
+}
+
 static void run() {
+    testSettingDefault();
     testBlockAndPath();
     testDecide();
     testStore();

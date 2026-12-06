@@ -1,4 +1,4 @@
-// Track and replay header index for TMNF/TMUF ("Fast track lists", host setting TrackIndex; default 0 = off).
+// Track and replay header index for TMNF/TMUF ("Fast track lists", host setting TrackIndex; on by default since 0.4.2).
 //
 // What the game does (TMNF 2.11.26 = TMLoader 2.12.0 code, TmForever.map names, static analysis 2026-12-06):
 // - Every header the game needs from a file goes through CSystemFid::LoadHeaderUserData (0x4260b0): it frees the
@@ -28,8 +28,9 @@
 // (every hooked and called function is checked byte for byte first), or anything written under Documents\TrackMania
 // (only file sizes and times are read there). The index lives in <data>\track-index\headers.bin.
 //
-// Modes (host.json "TrackIndex"): 0 off (nothing hooked), 1 on, 2 measure only (the same hooks, but every read goes
-// to the game and nothing is stored: the log shows the game's own times for comparison).
+// Modes (host.json "TrackIndex", missing = 1, see tindex::modeFromSetting): 0 off (nothing hooked), 1 on, 2 measure
+// only (the same hooks, but every read goes to the game and nothing is stored: the log shows the game's own times for
+// comparison).
 #include "host/host.h"
 
 #include <cstdio>
@@ -417,9 +418,8 @@ void trackIndexStart() {
     g_started = true;
     const HostState& s = state();
     if (!(s.game.game & HORIZON_GAME_FOREVER)) return;
-    g_mode = hostSettingInt("TrackIndex", 0);
-    if (g_mode != 1 && g_mode != 2) {
-        g_mode = 0;
+    g_mode = trackIndexSetting();
+    if (g_mode == 0) {
         g_status = "off";
         HLOG("index: fast track lists off (host.json TrackIndex=0): nothing hooked");
         return;
@@ -522,5 +522,7 @@ std::string trackIndexStatus() {
 }
 
 int trackIndexMode() { return g_mode; }
+
+int trackIndexSetting() { return modeFromSetting(hostSettingInt("TrackIndex", kSettingDefault)); }
 
 } // namespace horizon

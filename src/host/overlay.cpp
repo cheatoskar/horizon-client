@@ -371,7 +371,7 @@ ui::Model buildModel() {
     m.menuHotkey = g_menuHotkey;
     m.menuKeySuggestions = {"Insert", "F2", "#", "+", "Ctrl+Tab"};
     m.onlineFix = (s.game.game & HORIZON_GAME_LEGACY) ? (hostSettingInt("OnlineFix", 1) ? 1 : 0) : -1;
-    m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? hostSettingInt("TrackIndex", 0) : -1;
+    m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? trackIndexSetting() : -1;
     m.trackIndexBlocked = s.competitionPatch;
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {

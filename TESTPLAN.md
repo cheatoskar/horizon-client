@@ -125,12 +125,12 @@ Der Benchmark per Hand geht auch: Seite „Benchmark“ → Label, Sekunden, „
 1. Hang log an. Im Spiel Replays → Refresh drücken, warten. `hangs.log` schicken (Dauer, gelesene MB, Funktion).
 2. In TM Horizon: Leistung → Reiter „Replays“ (Replay-Archiv): erst nur ansehen, was verschoben würde; wenn ok, archivieren, im Spiel wieder Refresh. Rückgängig geht mit „Letztes Archivieren rückgängig“.
 
-### D2. Schnelle Track-Listen (Host-Einstellung `TrackIndex`, TMNF über TMLoader, Branch `track-index`)
+### D2. Schnelle Track-Listen (Host-Einstellung `TrackIndex`, TMNF/TMUF über TMLoader, seit 0.4.2 Standard an)
 
-Worum es geht: Beim Start und bei „Refresh“ in der Replay- bzw. Track-Liste öffnet das Spiel heute jede Datei unter `Dokumente\TrackMania\Tracks\` neu. Mit der Einstellung holt der Host die Kopfdaten unveränderter Dateien aus einem eigenen Index (`...\products\Horizon Host\data\track-index\headers.bin`). Standard ist aus.
+Worum es geht: Beim Start und bei „Refresh“ in der Replay- bzw. Track-Liste öffnet das Spiel heute jede Datei unter `Dokumente\TrackMania\Tracks\` neu. Mit der Einstellung holt der Host die Kopfdaten unveränderter Dateien aus einem eigenen Index (`...\products\Horizon Host\data\track-index\headers.bin`). Standard ist an (seit 0.4.2): ohne Eintrag in `host.json` ist es an, `"TrackIndex": 0` schaltet es aus und bleibt aus. Der erste Start bzw. das erste Refresh nach dem Update füllt den Index und ist so langsam wie vorher. Getestet am 06.12.2026: 12090 von 12096 Replays aus dem Index, Refresh 4,9 s -> 2,3 s (warm).
 
 1. **Vergleichswert:** In `%LOCALAPPDATA%\TMLoader\database\TmForever\products\Horizon Host\settings\host.json` `"TrackIndex": 2` setzen (nur messen). Spiel starten, Replays → Refresh, dann Tracks öffnen. Im Log (`...\products\Horizon Host\logs\<neuestes>.log`) nach `index (measure only):` suchen: Zeile `replay list (RefreshFromDisk) N ms`.
-2. **An:** `"TrackIndex": 1` (oder Horizon › General › Track lists › Fast track lists, gilt ab dem nächsten Start). Spiel starten. Im Log: `index: fast track lists on for ...` und `index: ...headers.bin: N files known`.
+2. **An:** Eintrag `TrackIndex` löschen oder `"TrackIndex": 1` (Standard; Horizon › General › Track lists › Fast track lists, gilt ab dem nächsten Start). Spiel starten. Im Log: `index: fast track lists on for ...` und `index: ...headers.bin: N files known`.
 3. Replays → Refresh: das erste Mal so langsam wie vorher (der Index wird gefüllt, Zeile `... N new or changed and stored`). Noch einmal Refresh: Zeile `... B from the index (no file opened)` mit B fast gleich der Zahl der Replays, die Zeit deutlich kürzer.
 4. Liste prüfen: gleiche Anzahl Replays wie vorher, Namen, Zeiten und Spieler stimmen; ein Replay abspielen; eine Strecke spielen, Geister von PB/Medaillen erscheinen wie gewohnt.
 5. Neue Datei: ein Rennen fahren und ein Replay speichern, Refresh: das neue Replay ist da (Zeile `1 new or changed and stored`). Ein Replay in `Dokumente\TrackMania\Tracks\Replays` von Hand löschen, Refresh: es ist weg.

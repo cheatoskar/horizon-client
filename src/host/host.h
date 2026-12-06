@@ -11,8 +11,8 @@
 
 namespace horizon {
 
-constexpr const char* kHostVersion = "0.4.1";
-constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 1u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
+constexpr const char* kHostVersion = "0.4.2";
+constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 2u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
 
 enum class LoaderKind : uint32_t { Legacy = 1, TMLoader = 2, Test = 3 };
 
@@ -269,12 +269,13 @@ void onlineFixInstall(uintptr_t exeBase, uintptr_t iatSlot, uintptr_t iatConnect
 bool keepBindingsInstall(uintptr_t exeBase, bool original);
 
 // ------------------------------------------------------------------ fast track lists, TMNF (game/trackindex.cpp)
-// Host setting TrackIndex: 0 off (default, nothing hooked), 1 on, 2 measure only. Start: Forever adapter install
-// (reads the setting, opens the index in the background). Frame: game thread, hooks in on the first frame without
-// Competition Patch, out again when it shows up.
+// Host setting TrackIndex: 0 off (nothing hooked), 1 on (default since 0.4.2, also when the key is missing), 2 measure
+// only. Start: Forever adapter install (reads the setting, opens the index in the background). Frame: game thread,
+// hooks in on the first frame without Competition Patch, out again when it shows up.
 void trackIndexStart();
 void trackIndexFrame();
 int trackIndexMode();
+int trackIndexSetting(); // the saved setting as a mode (0, 1, 2), for this start or the next one
 std::string trackIndexStatus();
 
 } // namespace horizon

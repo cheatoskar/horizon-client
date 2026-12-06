@@ -21,6 +21,12 @@
 namespace horizon {
 namespace tindex {
 
+// ------------------------------------------------------------------ the setting
+// host.json "TrackIndex": 0 off, 1 on, 2 measure only. On by default since 0.4.2: a missing key (a new install, or a
+// host.json from 0.4.1 or older) means on; a 0 I set stays off; any other value counts as off.
+constexpr int kSettingDefault = 1;
+inline int modeFromSetting(int value) { return value == 1 || value == 2 ? value : 0; }
+
 // ------------------------------------------------------------------ small helpers
 
 struct Stat {

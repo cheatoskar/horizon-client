@@ -4,7 +4,7 @@
 
 One menu for all modules, a slim bar at the top screen edge, widgets you can move, hotkeys with conflict display, one log per start, and a small C plugin ABI so mods stop fighting over Direct3D and game hooks. It is the in-game part of the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher, but it works on its own.
 
-Version 0.4.1. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
+Version 0.4.2. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
@@ -161,7 +161,7 @@ Files: settings in `horizon\settings\`, a log per start in `horizon\logs\` (TMLo
 
 ## Safety rules
 
-- **Forever is read-only.** No game hooks, no memory writes; game events come from reading the game's objects once a frame. The only input change: while the menu (or a text field) has the keyboard, the game's DirectInput keyboard gets no key presses, so Enter or Backspace typed into the menu do not respawn the car; with Competition Patch loaded not even that. With Competition Patch loaded, game control and reflection writes stay off during a run.
+- **Forever is read-only, with one hook for fast track lists.** No memory writes; game events come from reading the game's objects once a frame. The one hook in the game's code (0.4.2, on by default): fast track lists take the header of an unchanged file under `Tracks\` from Horizon's index instead of opening the file again. Never with Competition Patch, only on the TMLoader exe whose code matches byte for byte, off with Horizon > General > Track lists > Fast track lists or `"TrackIndex": 0` in `host.json`. The only input change: while the menu (or a text field) has the keyboard, the game's DirectInput keyboard gets no key presses, so Enter or Backspace typed into the menu do not respawn the car; with Competition Patch loaded not even that. With Competition Patch loaded, game control and reflection writes stay off during a run.
 - **No validation changes.** No module touches timing, physics, inputs or the replay of a run. Autosave saves after the run with the game's own save code.
 - **TMX rules** for every module, online or not: no checkpoint or trigger display, no ideal or brake line, no disabling of camera or MediaTracker behaviour.
 - **Online gate.** Modules marked `solo-only` stop while the game is online; game control (start a map) works only from the main menu (on ESWC, Sunrise and Original also from a solo race) and never online.
