@@ -154,7 +154,7 @@ bool beforeRead(void* fid, Plan* p) {
     std::string data;
     bool noData = false;
     const Store::Look look = statOk ? g_store.lookup(path, st, &classId, &data, &noData) : Store::Look::Miss;
-    switch (decide(true, statOk, look)) {
+    switch (decide(true, statOk, look, noData)) {
     case Decide::PassNotIndexed: InterlockedIncrement(&g_c.notIndexed); return false;
     case Decide::ReadAndStore:
         p->store = true;
@@ -170,8 +170,7 @@ bool beforeRead(void* fid, Plan* p) {
     if (old > 1) g_free(reinterpret_cast<void*>(old));
     wr32(f + kFidHeader, 0);
     wr32(f + kFidClassId, classId);
-    if (noData) wr32(f + kFidHeader, 1);
-    else g_restore(fid, data.data(), static_cast<uint32_t>(data.size()));
+    g_restore(fid, data.data(), static_cast<uint32_t>(data.size())); // never a "no data" record (decide)
     InterlockedIncrement(&g_c.served);
     return true;
 }
@@ -183,14 +182,10 @@ void afterRead(void* fid, const Plan& p) {
     uint32_t classId = 0, block = 0;
     Stat after;
     const bool afterOk = statPath(p.path.c_str(), &after);
-    if (!rd32(f + kFidClassId, &classId) || !rd32(f + kFidHeader, &block) || block == 0 ||
+    // a block of 1 ("no header user data") is not stored: a read that failed once can leave it too (storableBlock)
+    if (!rd32(f + kFidClassId, &classId) || !rd32(f + kFidHeader, &block) || !storableBlock(block) ||
         !storable(p.before, afterOk, after, nowFiletime(), classId)) {
         InterlockedIncrement(&g_c.readKept);
-        return;
-    }
-    if (block == 1) {
-        if (g_store.put(p.path, p.before, classId, nullptr, kNoData)) InterlockedIncrement(&g_c.stored);
-        else InterlockedIncrement(&g_c.readKept);
         return;
     }
     uint8_t head[4 + 8 * kMaxChunks];
@@ -220,13 +215,8 @@ void __fastcall detLoadHeader(void* fid, void* /*edx*/, void* buffer) {
     }
     DepthGuard depth;
     InterlockedIncrement(&g_c.asked);
-    static bool waited = false;
-    if (!waited && g_mode == 1 && g_storeReady) {
-        // the first read while the index is still being read (host start): wait for it once, at most 10 s; it is
-        // cheaper than the file reads it saves. Later reads never wait.
-        waited = true;
-        WaitForSingleObject(g_storeReady, 10000);
-    }
+    // While the index file is still being read (host start, background thread), every read is the game's own
+    // (storeReady() in beforeRead): the game thread never waits for it.
     Plan plan;
     bool served = false;
     try {
@@ -396,9 +386,12 @@ void removeHooks() {
 
 bool cpLoaded() { return state().competitionPatch || GetModuleHandleW(L"TMCompPatch.dll") != nullptr; }
 
+bool fileExists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
 DWORD WINAPI openStoreThread(LPVOID) {
     std::string log;
-    g_storeOk = g_store.open(g_storeFile, 0x4d431494u /* TMNF 2.11.26 code */, &log);
+    // files deleted or moved since the last start are dropped here (and left out when the file is rewritten)
+    g_storeOk = g_store.open(g_storeFile, 0x4d431494u /* TMNF 2.11.26 code */, &log, &fileExists);
     g_storeLog = log;
     SetEvent(g_storeReady);
     return 0;
@@ -418,7 +411,12 @@ void trackIndexStart() {
     g_started = true;
     const HostState& s = state();
     if (!(s.game.game & HORIZON_GAME_FOREVER)) return;
-    g_mode = trackIndexSetting();
+    g_mode = modeForStart(trackIndexSetting(), s.safeMode);
+    if (s.safeMode) {
+        g_status = "off: safe mode";
+        HLOG("index: safe mode (Shift at the start): fast track lists off, nothing hooked");
+        return;
+    }
     if (g_mode == 0) {
         g_status = "off";
         HLOG("index: fast track lists off (host.json TrackIndex=0): nothing hooked");
@@ -499,6 +497,13 @@ void trackIndexFrame() {
                  g_storeLog.empty() ? "" : "; ", g_storeLog.c_str());
         else
             HWARN("index: %s: %s: every header is the game's read", utf8(g_storeFile).c_str(), g_storeLog.c_str());
+    }
+    static bool fullLogged = false;
+    if (g_mode == 1 && !fullLogged && g_store.full()) {
+        fullLogged = true;
+        HWARN("index: %s reached its size limit (%.0f MB): new and changed files are read by the game and not stored; "
+              "delete the file to start it again",
+              utf8(g_storeFile).c_str(), g_store.fileBytes() / 1048576.0);
     }
     const DWORD now = GetTickCount();
     if (now - g_lastCpCheck >= 1000) {

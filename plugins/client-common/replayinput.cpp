@@ -162,11 +162,13 @@ bool readGhostInputs(Mem& m, const IdTable& ids, uintptr_t store, InputTimeline*
             known = known || kinds[i] != InputKind::Other;
         }
         if (!known) return false;
-        // the ring: logical element k at items[(head + k) % cap], k = 0 the newest (order does not matter here)
+        // the ring: logical element k at items[(head + k) % cap], k = 0 the newest
         std::vector<RawEvent> buf(count);
         const uint32_t first = std::min(count, cap - head);
         if (!m.read(items + head * 8u, buf.data(), first * 8u)) return false;
         if (first < count && !m.read(items, buf.data() + first, (count - first) * 8u)) return false;
+        // oldest first for makeTimeline: events with the same time keep their order there, and the newest one wins
+        std::reverse(buf.begin(), buf.end());
         if (!makeTimeline(buf, kinds, out)) return false;
     } catch (...) {
         *out = InputTimeline();

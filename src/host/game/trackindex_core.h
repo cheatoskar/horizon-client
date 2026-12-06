@@ -13,6 +13,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -26,6 +27,8 @@ namespace tindex {
 // host.json from 0.4.1 or older) means on; a 0 I set stays off; any other value counts as off.
 constexpr int kSettingDefault = 1;
 inline int modeFromSetting(int value) { return value == 1 || value == 2 ? value : 0; }
+// The mode for this start: safe mode (Shift held at the start) keeps it off like every other change to the game.
+inline int modeForStart(int setting, bool safeMode) { return safeMode ? 0 : modeFromSetting(setting); }
 
 // ------------------------------------------------------------------ small helpers
 
@@ -260,6 +263,9 @@ inline uint32_t parseRecord(const uint8_t* buf, size_t avail, Record* out) {
     return total;
 }
 
+// Whether a file still exists (the host: GetFileAttributesW). Used once at open, on the background thread.
+using ExistsFn = bool (*)(const std::wstring& path);
+
 class Store {
 public:
     struct Meta {
@@ -274,9 +280,12 @@ public:
 
     // Opens (or makes) the file; reads every record; cuts a torn tail; rewrites the file without the replaced records
     // when they are most of it. codeId: the game code the bytes come from (another code = start empty).
-    bool open(const std::wstring& file, uint32_t codeId, std::string* log) {
+    // exists (optional): records of files that are gone (deleted, moved, renamed) are dropped and count as replaced,
+    // so the rewrite also leaves them out.
+    bool open(const std::wstring& file, uint32_t codeId, std::string* log, ExistsFn exists = nullptr) {
         AcquireSRWLockExclusive(&lock_);
-        const bool ok = openLocked(file, codeId, log, true);
+        full_ = false;
+        const bool ok = openLocked(file, codeId, log, true, exists);
         ReleaseSRWLockExclusive(&lock_);
         return ok;
     }
@@ -323,7 +332,8 @@ public:
         const uint64_t key = fnv1a64(lp.data(), lp.size() * 2);
         const std::string rec = makeRecord(path, st, classId, data, dataLen);
         AcquireSRWLockExclusive(&lock_);
-        bool ok = h_ != INVALID_HANDLE_VALUE && end_ + rec.size() < kMaxFile;
+        bool ok = h_ != INVALID_HANDLE_VALUE && end_ + rec.size() < maxBytes_;
+        if (h_ != INVALID_HANDLE_VALUE && !ok) full_ = true; // at the size limit: nothing more is stored this start
         if (ok) {
             ok = writeAt(end_, rec.data(), static_cast<uint32_t>(rec.size()));
             if (ok) {
@@ -349,6 +359,13 @@ public:
     }
     uint64_t fileBytes() const { return end_; }
     uint64_t deadBytes() const { return dead_; }
+    // A put failed because the file reached its size limit (reset at open).
+    bool full() const { return full_; }
+    // Tests: a smaller size limit and rewrite threshold than the real 512 MB / 16 MB.
+    void setLimits(uint64_t maxBytes, uint64_t rewriteMin) {
+        maxBytes_ = maxBytes;
+        rewriteMin_ = rewriteMin;
+    }
 
 private:
     bool readAt(uint64_t off, void* out, uint32_t n) {
@@ -372,7 +389,7 @@ private:
         *log += text;
     }
 
-    bool openLocked(const std::wstring& file, uint32_t codeId, std::string* log, bool mayCompact) {
+    bool openLocked(const std::wstring& file, uint32_t codeId, std::string* log, bool mayCompact, ExistsFn exists = nullptr) {
         if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
         map_.clear();
         end_ = dead_ = 0;
@@ -413,6 +430,7 @@ private:
         uint64_t off = 16;
         std::vector<uint8_t> buf;
         bool torn = false;
+        std::unordered_map<uint64_t, std::wstring> paths; // only with exists: the path of each live record
         while (off < fileLen) {
             const uint64_t left = fileLen - off;
             const size_t want = left < step + maxRecord ? static_cast<size_t>(left) : step + maxRecord;
@@ -439,6 +457,7 @@ private:
                 m.off = off + pos;
                 m.len = n;
                 map_[key] = m;
+                if (exists) paths[key] = r.path;
                 pos += n;
             }
             off += pos;
@@ -455,7 +474,28 @@ private:
             SetEndOfFile(h_);
             note(log, "a torn end of the index file was cut off");
         }
-        if (mayCompact && dead_ > 16ull * 1024 * 1024 && dead_ * 2 > end_) {
+        if (exists) {
+            size_t gone = 0;
+            for (auto it = map_.begin(); it != map_.end();) {
+                auto p = paths.find(it->first);
+                if (p != paths.end() && !exists(p->second)) {
+                    dead_ += it->second.len;
+                    it = map_.erase(it);
+                    ++gone;
+                } else {
+                    ++it;
+                }
+            }
+            if (gone) {
+                char text[96];
+                snprintf(text, sizeof(text), "%zu files no longer there dropped", gone);
+                note(log, text);
+            }
+        }
+        // rewrite without replaced and dropped records when they are most of the file, or when the file nears its limit
+        const bool most = dead_ > rewriteMin_ && dead_ * 2 > end_;
+        const bool nearFull = dead_ > 0 && end_ > maxBytes_ / 4 * 3;
+        if (mayCompact && (most || nearFull)) {
             if (compactLocked(file, codeId)) note(log, "index file rewritten without replaced records");
         }
         return true;
@@ -491,6 +531,9 @@ private:
     std::unordered_map<uint64_t, Meta> map_;
     uint64_t end_ = 0;
     uint64_t dead_ = 0;
+    uint64_t maxBytes_ = kMaxFile;
+    uint64_t rewriteMin_ = 16ull * 1024 * 1024;
+    bool full_ = false;
 };
 
 // ------------------------------------------------------------------ what to do with one header read
@@ -501,10 +544,17 @@ enum class Decide {
     Serve,          // known with this size and time: the game's bytes from the index, no file read
     ReadAndStore,   // new or changed: the game reads it, the result is stored
 };
-inline Decide decide(bool indexablePath, bool statOk, Store::Look look) {
+// noData: the record says "no header user data" (+0x68 = 1). That is also what a read that failed once (a virus
+// scanner or OneDrive holding the file) can leave, so such a record is never served: the game reads the file again.
+inline Decide decide(bool indexablePath, bool statOk, Store::Look look, bool noData = false) {
     if (!indexablePath || !statOk) return Decide::PassNotIndexed;
-    return look == Store::Look::Hit ? Decide::Serve : Decide::ReadAndStore;
+    return look == Store::Look::Hit && !noData ? Decide::Serve : Decide::ReadAndStore;
 }
+
+// Whether the game's result may be stored at all: only a real header block (+0x68 > 1). 0 is no read, 1 is "no header
+// user data", which a one-off failed read can also leave; it would stick, so it is not stored (the file is read again
+// next time, as without the index).
+inline bool storableBlock(uint32_t block) { return block > 1; }
 
 // Whether a header the game just read may be stored: the file did not change while it was read (same size and time
 // before and after), it is not brand new (a file written in the last 2 s may still be written), and the game got a

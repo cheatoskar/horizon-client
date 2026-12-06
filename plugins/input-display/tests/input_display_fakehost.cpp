@@ -252,6 +252,11 @@ void testTimeline() {
     check(big.count == many.size() && at(big, 999995) == "ok steer=-1.00 gas=0.00 brake=0.00" && at(big, 1000001) == "ok steer=1.00 gas=0.00 brake=0.00" &&
               at(big, 1000005) == "ok steer=-1.00 gas=0.00 brake=0.00" && at(big, 2000000) == "ok steer=1.00 gas=0.00 brake=0.00",
           "200000 events, binary search per kind: " + at(big, 999995) + " / " + at(big, 1000005));
+    // two events of one action in the same ms (released and pressed again): the newer one is in force
+    const ck::InputTimeline same = timeline({{100000, "_FakeIsRaceRunning", 1}, {100100, "Accelerate", 1}, {100500, "Accelerate", 0},
+                                             {100500, "Accelerate", 1}, {100700, "SteerLeft", 1}, {100700, "SteerLeft", 0}});
+    check(at(same, 600) == "ok steer=0.00 gas=1.00 brake=0.00" && at(same, 800) == "ok steer=0.00 gas=1.00 brake=0.00",
+          "same time: the newer event wins: " + at(same, 600) + " / " + at(same, 800));
 }
 
 std::string stateAfter(int ms) {
@@ -419,6 +424,10 @@ void runReplay(uint32_t game, const char* name) {
     poke(store + 0x2c, nIds);
     for (int i = 0; i < ck::ReplayWatcher::kRetryPolls + 2; i++) s = stateAfter(1301 + i);
     check(s.find("car=1") == 0 && s.find("steer=-1.00 gas=1.00") != std::string::npos, "read again after a failure: " + s);
+    // the game's ring holds the newest first: of two events in the same ms the newer one is in force
+    play({{{100000, "_FakeIsRaceRunning", 1}, {100100, "Accelerate", 1}, {100500, "Accelerate", 0}, {100500, "Accelerate", 1}}}, false, 0);
+    s = stateAfter(600);
+    check(s.find("car=1") == 0 && s.find("gas=1.00") != std::string::npos, "ring, same time: the newer event wins: " + s);
     chost::clearReplay();
     g_shutdown();
     chost::setReflection(false);

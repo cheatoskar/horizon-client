@@ -5,6 +5,7 @@
 
 #include <d3d9.h>
 #include <intrin.h>
+#include <psapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -177,10 +178,13 @@ bool keyboardCaptured() { return g_menu || g_layout || (g_pluginWinShown && ImGu
 KeyMsgGate g_keyGate; // the game's view of the window key messages (input_gate.h)
 
 bool isMouseMsg(UINT m) { return m >= WM_MOUSEFIRST && m <= WM_MOUSELAST; }
-// TMNF/TMUF: the pointer is Horizon's (the bar, the top edge, the menu): the game's window procedure gets no
-// WM_MOUSEMOVE. TmForever.exe takes its pointer position and its "the mouse moved in the last 5 s, show the pointer"
-// time from WM_MOUSEMOVE (window procedure 0x528cd0 -> 0x8fb490, read by 0x8fad50), so it moved its own pointer and
-// put the Windows one back under Horizon's. Set by overlayFrame (setCursorHeld).
+// The pointer is Horizon's (the bar, the top edge, the menu): the game's window procedure gets no WM_MOUSEMOVE. On
+// every game where the host holds the game's input (not with Competition Patch): the reason is TMNF/TMUF, where
+// TmForever.exe takes its pointer position and its "the mouse moved in the last 5 s, show the pointer" time from
+// WM_MOUSEMOVE (window procedure 0x528cd0 -> 0x8fb490, read by 0x8fad50), so it moved its own pointer and put the
+// Windows one back under Horizon's. On ESWC, Sunrise and Original they are withheld too: in those frames the game is
+// meant to get no mouse input at all (its DirectInput mouse is held as well), and the next move after the pointer is
+// the game's again reaches it as before. Set by overlayFrame (setCursorHeld).
 volatile LONG g_mouseMovesHeld = 0;
 int buttonOf(UINT m, bool& up) {
     up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
@@ -615,7 +619,8 @@ bool mouseAtTop() {
 // moves wildly in the middle", 2026-12-06). While Horizon shows its pointer, nobody but Horizon moves the Windows
 // pointer: the gate sits in user32's own import of win32u!NtUserSetCursorPos, so it catches the exe's import, a
 // GetProcAddress lookup, d3d9.dll's SetCursorPosition and other mods alike (b68abd1 patched only the exe's import
-// and no call was ever held). Older Windows without that import: the exe's import, as before. The first call from
+// and no call was ever held). Only when user32's code is what the detour expects (user32CursorSlot below); else, and
+// on older Windows without that import, the exe's own import, as before. The first call from
 // each module is logged (and the first held one), so the next log names whoever moves the pointer. Not with
 // Competition Patch (it owns the input).
 using SetCursorPosFn = BOOL(WINAPI*)(int, int);
@@ -661,20 +666,71 @@ BOOL WINAPI setCursorPosDetour(int x, int y) {
     return g_origSetCursorPos ? g_origSetCursorPos(x, y) : FALSE;
 }
 
+bool readCode(void* dst, const void* src, size_t n) {
+    __try {
+        memcpy(dst, src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The slot in user32 that user32!SetCursorPos jumps through, when the detour may go there (input_gate.h:
+// cursorJumpSlot, cursorStubTwoArgs); nullptr and the reason otherwise.
+void** user32CursorSlot(const char** why) {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll"), win32u = GetModuleHandleW(L"win32u.dll");
+    const void* entry = user32 ? reinterpret_cast<const void*>(GetProcAddress(user32, "SetCursorPos")) : nullptr;
+    const void* nt = win32u ? reinterpret_cast<const void*>(GetProcAddress(win32u, "NtUserSetCursorPos")) : nullptr;
+    if (!entry || !nt) {
+        *why = "no win32u!NtUserSetCursorPos";
+        return nullptr;
+    }
+    uint8_t code[6] = {};
+    const uintptr_t slot = readCode(code, entry, sizeof(code)) ? cursorJumpSlot(code, sizeof(code)) : 0;
+    MODULEINFO mi = {};
+    const uintptr_t lo = reinterpret_cast<uintptr_t>(user32);
+    if (!slot || !GetModuleInformation(GetCurrentProcess(), user32, &mi, sizeof(mi)) || slot < lo || slot + sizeof(void*) > lo + mi.SizeOfImage) {
+        *why = "user32!SetCursorPos is not a jump through its own import";
+        return nullptr;
+    }
+    void* inSlot = nullptr;
+    if (!readCode(&inSlot, reinterpret_cast<const void*>(slot), sizeof(inSlot)) || inSlot != nt) {
+        *why = "user32's slot does not hold win32u!NtUserSetCursorPos (another mod?)";
+        return nullptr;
+    }
+    uint8_t stub[32] = {};
+    if (!readCode(stub, nt, sizeof(stub)) || !cursorStubTwoArgs(stub, sizeof(stub))) {
+        *why = "win32u!NtUserSetCursorPos is not the known two-argument stub";
+        return nullptr;
+    }
+    return reinterpret_cast<void**>(slot);
+}
+
 void cursorGateInstall() {
     static bool s_done = false;
     if (s_done || inputHandsOff()) return;
     s_done = true;
     g_selfModule = moduleOf(reinterpret_cast<const void*>(&setCursorPosDetour));
+    // user32's slot only after its code is checked: the detour has SetCursorPos's arguments, a different stub on
+    // another Windows build would get them wrong and crash
+    const char* why = "";
+    void** slot = user32CursorSlot(&why);
+    if (slot) {
+        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(*slot); // before the slot points to the detour
+        if (writePointer(slot, reinterpret_cast<void*>(&setCursorPosDetour))) {
+            HLOG("input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)");
+            return;
+        }
+        why = "user32's slot cannot be written";
+    }
+    HLOG("input: pointer gate not in user32 (%s): the exe's own import instead", why);
     void* orig = nullptr;
-    if (patchImport(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserSetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
+    if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
         g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
-        HLOG("input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)");
-    } else if (patchImport(GetModuleHandleW(nullptr), "user32.dll", "SetCursorPos", reinterpret_cast<void*>(&setCursorPosDetour), &orig) && orig) {
-        g_origSetCursorPos = reinterpret_cast<SetCursorPosFn>(orig);
-        HLOG("input: SetCursorPos waits while Horizon shows its pointer (only the exe's import: user32 has no win32u slot here)");
+        HLOG("input: SetCursorPos waits while Horizon shows its pointer (only the exe's import)");
     } else {
-        HWARN("input: SetCursorPos not gated (neither user32's win32u import nor the exe's import found)");
+        g_origSetCursorPos = nullptr;
+        HWARN("input: SetCursorPos not gated (the exe has no SetCursorPos import either)");
     }
 }
 
@@ -690,7 +746,8 @@ void resumeInput() {
 }
 
 // cursor: Horizon shows its pointer (other modules' SetCursorPos waits). moves: the game's window procedure gets no
-// WM_MOUSEMOVE (TMNF/TMUF, where the game draws its pointer from them). Both edges are logged with the pointer.
+// WM_MOUSEMOVE (every game whose input the host holds; needed on TMNF/TMUF, see g_mouseMovesHeld). Both edges are
+// logged with the pointer.
 void setCursorHeld(bool cursor, bool moves = false) {
     const bool on = cursor && !inputHandsOff();
     const LONG was = InterlockedExchange(&g_cursorHeld, on ? 1 : 0);
@@ -1092,8 +1149,8 @@ void overlayFrame(void* device) {
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
     const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
     dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
-    // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); TMNF/TMUF also get no
-    // WM_MOUSEMOVE while the pointer is Horizon's
+    // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); the game also gets no
+    // WM_MOUSEMOVE while the pointer is Horizon's (every game whose input is held, see g_mouseMovesHeld)
     setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown),
                   block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {

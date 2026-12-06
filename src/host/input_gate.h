@@ -201,4 +201,37 @@ private:
     bool down_[256] = {};
 };
 
+// The pointer gate (overlay.cpp) sits in user32's import of win32u!NtUserSetCursorPos only when that is safe: the
+// detour has SetCursorPos's two arguments, so user32!SetCursorPos must be nothing but "jmp dword ptr [slot]" (FF 25
+// <slot>), the slot must hold win32u!NtUserSetCursorPos, and that must be a system call stub of two dwords ending in
+// "ret 8". On another Windows build any of this may differ (another argument list would shift the stack and crash):
+// then the exe's own import of user32!SetCursorPos is gated instead.
+// The slot address of "jmp dword ptr [slot]" at entry[0..n), 0 when the code is anything else.
+inline uintptr_t cursorJumpSlot(const uint8_t* entry, size_t n) {
+    if (!entry || n < 6 || entry[0] != 0xFF || entry[1] != 0x25) return 0;
+    uint32_t slot = 0;
+    memcpy(&slot, entry + 2, 4);
+    return static_cast<uintptr_t>(slot);
+}
+// True when stub[0..n) is one of the 32-bit system call stubs Windows uses, ending in "ret 8" (two dword arguments):
+//   mov eax, id; mov edx, imm; call edx | call [edx]; ret 8        (WoW64 on Windows 10/11, 32-bit Windows)
+//   mov eax, id; call dword ptr fs:[0C0h]; ret 8                   (WoW64 on Windows 8)
+//   mov eax, id; call rel32; ret 8                                 (32-bit Windows 8/10)
+// Anything else (another mod's jump at its start, another argument count) is false.
+inline bool cursorStubTwoArgs(const uint8_t* s, size_t n) {
+    if (!s || n < 10 || s[0] != 0xB8) return false; // mov eax, id
+    size_t i = 5;
+    if (s[i] == 0xBA) { // mov edx, imm32; call edx / call [edx]
+        if (n < i + 7 || s[i + 5] != 0xFF || (s[i + 6] != 0xD2 && s[i + 6] != 0x12)) return false;
+        i += 7;
+    } else if (s[i] == 0x64 && n >= i + 7 && s[i + 1] == 0xFF && s[i + 2] == 0x15) { // call fs:[imm32]
+        i += 7;
+    } else if (s[i] == 0xE8) { // call rel32
+        i += 5;
+    } else {
+        return false;
+    }
+    return n >= i + 3 && s[i] == 0xC2 && s[i + 1] == 0x08 && s[i + 2] == 0x00;
+}
+
 } // namespace horizon

@@ -86,8 +86,9 @@ struct InputTimeline {
     const std::vector<KindEvent>& of(InputKind k) const { return kinds[static_cast<int>(k)]; }
 };
 
-// Raw events (any order) and the kind of each action index to a timeline: race times from the start marker (its
-// first press), else from 100000. False when memory ran out (the timeline is then empty). Never throws.
+// Raw events, oldest first, and the kind of each action index to a timeline: race times from the start marker (its
+// first press), else from 100000. Events are sorted by time; events with the same time keep their order, so the
+// newest of them is the one in force. False when memory ran out (the timeline is then empty). Never throws.
 bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>& actionKinds, InputTimeline* out);
 
 // The controls at a race time (game rule above). False before the start (t < 0) or without events.

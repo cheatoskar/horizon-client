@@ -1294,6 +1294,35 @@ static void testCpWatch() {
 }
 
 // The window's key messages while Horizon has the keyboard (overlay.cpp wndProc).
+// The pointer gate goes into user32's slot only when SetCursorPos is "jmp [slot]" to a two-dword system call stub.
+static void testCursorSlotCheck() {
+    const uint8_t jmp[6] = {0xFF, 0x25, 0x78, 0x56, 0x34, 0x12};
+    CHECK(cursorJumpSlot(jmp, 6) == 0x12345678u);
+    const uint8_t prologue[6] = {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x51}; // a real function, not a jump
+    CHECK(cursorJumpSlot(prologue, 6) == 0 && cursorJumpSlot(jmp, 5) == 0);
+    const uint8_t wow64[15] = {0xB8, 0x2A, 0x10, 0x00, 0x00, 0xBA, 0x00, 0x90, 0x2B, 0x77, 0xFF, 0xD2, 0xC2, 0x08, 0x00};
+    const uint8_t win8[15] = {0xB8, 0x2A, 0x10, 0x00, 0x00, 0x64, 0xFF, 0x15, 0xC0, 0x00, 0x00, 0x00, 0xC2, 0x08, 0x00};
+    const uint8_t native[13] = {0xB8, 0x2A, 0x10, 0x00, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x00, 0xC2, 0x08, 0x00};
+    CHECK(cursorStubTwoArgs(wow64, sizeof(wow64)) && cursorStubTwoArgs(win8, sizeof(win8)) && cursorStubTwoArgs(native, sizeof(native)));
+    uint8_t three[15];
+    memcpy(three, wow64, sizeof(three));
+    three[13] = 0x0C; // ret 0Ch: three arguments
+    uint8_t hooked[15];
+    memcpy(hooked, wow64, sizeof(hooked));
+    hooked[0] = 0xE9; // another mod's jump
+    CHECK(!cursorStubTwoArgs(three, sizeof(three)) && !cursorStubTwoArgs(hooked, sizeof(hooked)) && !cursorStubTwoArgs(wow64, 12));
+    // this PC: user32!SetCursorPos jumps through user32's slot to win32u's stub (read only; Windows 10/11)
+    HMODULE user32 = LoadLibraryW(L"user32.dll"), win32u = GetModuleHandleW(L"win32u.dll");
+    const uint8_t* entry = user32 ? reinterpret_cast<const uint8_t*>(GetProcAddress(user32, "SetCursorPos")) : nullptr;
+    const uint8_t* nt = win32u ? reinterpret_cast<const uint8_t*>(GetProcAddress(win32u, "NtUserSetCursorPos")) : nullptr;
+    if (entry && nt) {
+        const uintptr_t slot = cursorJumpSlot(entry, 6);
+        CHECK(slot != 0 && *reinterpret_cast<void* const*>(slot) == nt && cursorStubTwoArgs(nt, 32));
+    } else {
+        printf("  skip: no win32u!NtUserSetCursorPos on this Windows\n");
+    }
+}
+
 static void testKeyMsgGate() {
     KeyMsgGate g;
     // menu open: Enter and Backspace (down, character, up) reach the game not at all
@@ -2052,6 +2081,9 @@ static void testDecide() {
     CHECK(decide(true, true, Store::Look::Hit) == Decide::Serve);
     CHECK(decide(true, true, Store::Look::Miss) == Decide::ReadAndStore);
     CHECK(decide(true, true, Store::Look::Changed) == Decide::ReadAndStore);
+    // a "no header data" record is never served: a read that failed once must not stick
+    CHECK(decide(true, true, Store::Look::Hit, true) == Decide::ReadAndStore);
+    CHECK(!storableBlock(0) && !storableBlock(1) && storableBlock(0x0a5b1c20));
     Stat a{100, 1000000000ull};
     Stat b{100, 1000000000ull};
     Stat c{101, 1000000000ull};
@@ -2419,6 +2451,58 @@ static void testSettingDefault() {
     CHECK(mode(R"({"TrackIndex":1})") == 1);
     CHECK(mode(R"({"TrackIndex":2})") == 2);
     CHECK(mode(R"({"TrackIndex":7})") == 0 && mode(R"({"TrackIndex":-1})") == 0);
+    // safe mode (Shift at the start) keeps it off whatever the setting says
+    CHECK(modeForStart(1, true) == 0 && modeForStart(2, true) == 0 && modeForStart(1, false) == 1 && modeForStart(0, false) == 0);
+}
+
+// Files deleted or moved since the last start: dropped at open (with an existence check) and left out of the rewrite;
+// at the size limit a put fails and full() says so.
+static bool existsInGoneDir(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+static void testStoreGoneAndFull() {
+    const std::wstring dir = tempDir();
+    const std::wstring file = dir + L"headers.bin";
+    const std::wstring keep = dir + L"keep.Replay.Gbx", gone = dir + L"gone-with-a-longer-name.Replay.Gbx";
+    for (const std::wstring& f : {keep, gone}) {
+        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    std::vector<uint8_t> blob(64 * 1024, 3);
+    uint32_t cls = 0;
+    std::string data;
+    bool noData = false;
+    {
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr, &existsInGoneDir));
+        CHECK(st.put(keep, Stat{1, 1}, 0x03093000, blob.data(), static_cast<uint32_t>(blob.size())));
+        CHECK(st.put(gone, Stat{1, 1}, 0x03093000, blob.data(), static_cast<uint32_t>(blob.size())));
+    }
+    DeleteFileW(gone.c_str());
+    {
+        // without the check (as before): both still listed
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr) && st.count() == 2);
+    }
+    {
+        // with it: the deleted file's record is dropped and, being half of the file, rewritten away
+        Store st;
+        st.setLimits(kMaxFile, 32 * 1024);
+        std::string log;
+        CHECK(st.open(file, 0x4d431494u, &log, &existsInGoneDir) && st.count() == 1);
+        CHECK(log.find("1 files no longer there dropped") != std::string::npos && log.find("rewritten") != std::string::npos);
+        CHECK(fileSize(file) < 16 + 2 * blob.size());
+        CHECK(st.lookup(keep, Stat{1, 1}, &cls, &data, &noData) == Store::Look::Hit && data.size() == blob.size());
+        CHECK(st.lookup(gone, Stat{1, 1}, &cls, &data, &noData) == Store::Look::Miss);
+    }
+    {
+        // the size limit: the put fails and full() says so (the host logs it once)
+        Store st;
+        CHECK(st.open(file, 0x4d431494u, nullptr) && !st.full());
+        st.setLimits(fileSize(file) + blob.size() + 1024, 16ull * 1024 * 1024);
+        CHECK(st.put(dir + L"a.Replay.Gbx", Stat{2, 2}, 0x03093000, blob.data(), static_cast<uint32_t>(blob.size())) && !st.full());
+        CHECK(!st.put(dir + L"b.Replay.Gbx", Stat{2, 2}, 0x03093000, blob.data(), static_cast<uint32_t>(blob.size())) && st.full());
+    }
+    removeTree(dir);
 }
 
 static void run() {
@@ -2426,6 +2510,7 @@ static void run() {
     testBlockAndPath();
     testDecide();
     testStore();
+    testStoreGoneAndFull();
     testSites();
     testRealFiles();
     benchTrackIndex();
@@ -2460,6 +2545,7 @@ int main() {
     testListTables();
     testGhostDecisions();
     testInputGate();
+    testCursorSlotCheck();
     testKeyMsgGate();
     testCpWatch();
     testExitSafeThread();

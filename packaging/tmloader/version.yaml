@@ -2,4 +2,4 @@ executable: HorizonHost.dll
 dependencies:
   - id: CoreMod
     version: ^1.0.1
-changelog: '- @VERSION@: Horizon Client: in-game menu (Insert), widgets and modules. Read-only on Forever except one hook for fast track lists (off in the menu, never with Competition Patch); keys typed into the menu stay out of the game.'
+changelog: '- @VERSION@: Horizon Client: in-game menu (Insert), widgets and modules. On Forever it changes the game only for: fast track lists (one hook in the game code, writes the header data of unchanged files, off in the menu or in safe mode); while the Horizon menu or pointer is in use the game gets no keys, no DirectInput mouse and no mouse moves, and other SetCursorPos calls do nothing; a ghost added to a solo race when a module asks. None of it with Competition Patch.'
