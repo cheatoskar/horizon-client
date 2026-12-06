@@ -125,6 +125,19 @@ Der Benchmark per Hand geht auch: Seite „Benchmark“ → Label, Sekunden, „
 1. Hang log an. Im Spiel Replays → Refresh drücken, warten. `hangs.log` schicken (Dauer, gelesene MB, Funktion).
 2. In TM Horizon: Leistung → Reiter „Replays“ (Replay-Archiv): erst nur ansehen, was verschoben würde; wenn ok, archivieren, im Spiel wieder Refresh. Rückgängig geht mit „Letztes Archivieren rückgängig“.
 
+### D2. Schnelle Track-Listen (Host-Einstellung `TrackIndex`, TMNF über TMLoader, Branch `track-index`)
+
+Worum es geht: Beim Start und bei „Refresh“ in der Replay- bzw. Track-Liste öffnet das Spiel heute jede Datei unter `Dokumente\TrackMania\Tracks\` neu. Mit der Einstellung holt der Host die Kopfdaten unveränderter Dateien aus einem eigenen Index (`...\products\Horizon Host\data\track-index\headers.bin`). Standard ist aus.
+
+1. **Vergleichswert:** In `%LOCALAPPDATA%\TMLoader\database\TmForever\products\Horizon Host\settings\host.json` `"TrackIndex": 2` setzen (nur messen). Spiel starten, Replays → Refresh, dann Tracks öffnen. Im Log (`...\products\Horizon Host\logs\<neuestes>.log`) nach `index (measure only):` suchen: Zeile `replay list (RefreshFromDisk) N ms`.
+2. **An:** `"TrackIndex": 1` (oder Horizon › General › Track lists › Fast track lists, gilt ab dem nächsten Start). Spiel starten. Im Log: `index: fast track lists on for ...` und `index: ...headers.bin: N files known`.
+3. Replays → Refresh: das erste Mal so langsam wie vorher (der Index wird gefüllt, Zeile `... N new or changed and stored`). Noch einmal Refresh: Zeile `... B from the index (no file opened)` mit B fast gleich der Zahl der Replays, die Zeit deutlich kürzer.
+4. Liste prüfen: gleiche Anzahl Replays wie vorher, Namen, Zeiten und Spieler stimmen; ein Replay abspielen; eine Strecke spielen, Geister von PB/Medaillen erscheinen wie gewohnt.
+5. Neue Datei: ein Rennen fahren und ein Replay speichern, Refresh: das neue Replay ist da (Zeile `1 new or changed and stored`). Ein Replay in `Dokumente\TrackMania\Tracks\Replays` von Hand löschen, Refresh: es ist weg.
+6. Neustart: Zeile `game file cache refresh (start, dirty folders) N ms` mit vielen `from the index`; der Start nach dem Profil hängt nicht mehr so lange (`hangs.log` vergleichen).
+7. Mit Competition Patch starten: Log `index: Competition Patch is loaded: fast track lists stay off, nothing hooked`, der Schalter im Menü ist grau.
+8. Zurück: `"TrackIndex": 0`. Log `index: fast track lists off`. Der Ordner `track-index` kann gelöscht werden.
+
 ### E. DXVK (optional, experimentell)
 
 Nur TMNF-test ohne TMVS-d3d9.dll im Ordner: in TM Horizon DXVK an, Benchmark `dxvk` 3 Läufe, wieder aus. Competition Patch und Online: nicht geklärt, nur offline testen.

@@ -24,7 +24,8 @@ bool pluginGameSpecific(uint32_t manifestGames);
 using GameSpecificFn = bool (*)(const std::string& pluginId, void* user);
 
 // True: the key stays in this game's own host.json even with the shared setup on. Per game are the TM Horizon
-// pairing (bridge.*), the setup switch itself (setup.*), the login fix (OnlineFix), the free module windows
+// pairing (bridge.*), the setup switch itself (setup.*), the login fix (OnlineFix), fast track lists (TrackIndex, its
+// index is per game install), the free module windows
 // in pixels (pwin.*) and everything of a game-specific module.
 bool isLocalHostKey(const std::string& key, GameSpecificFn gameSpecific, void* user);
 

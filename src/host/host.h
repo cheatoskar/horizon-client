@@ -267,4 +267,13 @@ void onlineFixInstall(uintptr_t exeBase, uintptr_t iatSlot, uintptr_t iatConnect
 // TM Sunrise.
 bool keepBindingsInstall(uintptr_t exeBase, bool original);
 
+// ------------------------------------------------------------------ fast track lists, TMNF (game/trackindex.cpp)
+// Host setting TrackIndex: 0 off (default, nothing hooked), 1 on, 2 measure only. Start: Forever adapter install
+// (reads the setting, opens the index in the background). Frame: game thread, hooks in on the first frame without
+// Competition Patch, out again when it shows up.
+void trackIndexStart();
+void trackIndexFrame();
+int trackIndexMode();
+std::string trackIndexStatus();
+
 } // namespace horizon

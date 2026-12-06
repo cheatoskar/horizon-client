@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **TMNF: fast track lists (host setting `TrackIndex`, off by default, not run in a game yet).** At Reload of the replay or track list the game opens every file under `Tracks\` again, and at the start every file of a folder that changed (one new autosave is enough); in my folder that was a 32 s stall at the start. With Horizon › General › Track lists › Fast track lists on, the host keeps the header data the game read from each file in `<data>	rack-index\headers.bin` and gives it back for files with the same size and time, so the game opens only new and changed files. The game builds its lists itself as before. Never with Competition Patch, only on the TMNF/TMLoader 2.12.0 exe whose code it checks byte for byte first; `TrackIndex` 2 only measures. Details: `docs/performance.md`.
+
 ## 0.4.1 (2026-12-01)
 
 - **ESWC, Sunrise, Original: race the record with its ghost (tested in my game on ESWC, 2026-12-01).** Before, the race against the TMX replay started, but no ghost drove. The game decides at Play by `ChallengeType`: 7, which the main menu's Replays button sets, races the replay's map with the replay's ghosts; any other type loads the map of the last Play Track again and races it alone. `playReplayFile` skips that button and had set 3 (solo). It now sets 7 like the button (put back if `MenuReplay_OnOk` does not start the viewer); the play fiber's branch on 7 is checked against the exe's bytes like the other addresses. New log lines after the press: the ChallengeType and the merged replay's ghost count at Play, then "race up ... RaceGhosts n" and "the race has the replay's ghost(s)" or "NO ghost in the race" (read only). Unit tests `testReplaySignatures` (type 7 branch, three exes) and `testGhostWatch`. Sunrise and Original: exe check only, not run in a game yet.

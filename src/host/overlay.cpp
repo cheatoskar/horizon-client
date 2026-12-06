@@ -357,6 +357,8 @@ ui::Model buildModel() {
     m.menuHotkey = g_menuHotkey;
     m.menuKeySuggestions = {"Insert", "F2", "#", "+", "Ctrl+Tab"};
     m.onlineFix = (s.game.game & HORIZON_GAME_LEGACY) ? (hostSettingInt("OnlineFix", 1) ? 1 : 0) : -1;
+    m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? hostSettingInt("TrackIndex", 0) : -1;
+    m.trackIndexBlocked = s.competitionPatch;
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {
         ui::GroupView gv;
@@ -469,6 +471,10 @@ ui::Actions makeActions() {
     a.setOnlineFix = [](bool on) {
         hostSetSettingInt("OnlineFix", on ? 1 : 0);
         HLOG("menu: online login fix %s from the next start", on ? "on" : "off");
+    };
+    a.setTrackIndex = [](bool on) {
+        hostSetSettingInt("TrackIndex", on ? 1 : 0);
+        HLOG("menu: fast track lists %s from the next start", on ? "on" : "off");
     };
     a.drawPanelTab = [](const std::string& pluginId, const std::string& key) { panelDrawTab(pluginId, key); };
     a.setDnd = [](bool on) { toastsSetDnd(on); };
