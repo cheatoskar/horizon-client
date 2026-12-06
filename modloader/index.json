@@ -43,8 +43,8 @@
             }
           ],
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.2/Horizon-Client-0.4.2-TMLoader.zip",
-          "hash_sha256": "1f8a931baa8750b9590fb3ed30ef75a34c1747ef22c007f65c6beff0bf3a20d5",
-          "changelog": "Horizon Client 0.4.2: fast track lists (Refresh and the start reuse an index, on by default, off in Horizon > General), Input Display 0.3.0 shows a watched replay's inputs, the Horizon pointer no longer jumps on Forever, clicks work again after the menu closes. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.2"
+          "hash_sha256": "eaec02b98e4f87b7001f007a2890c8bf148f6b62fcd0084109c19496f7444ec4",
+          "changelog": "Horizon Client 0.4.2: fast track lists (Refresh reuses an index of unchanged files, on by default, off in Horizon > General), Input Display 0.3.0 shows a watched replay's inputs, the Horizon pointer no longer jumps on Forever, clicks work again after the menu closes. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.2"
         }
       }
     }
