@@ -318,6 +318,7 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     GetCursorPos(&home);
     check(has(hostLog(dir), "the game's SetCursorPos waits while Horizon shows its pointer"), "pointer: the exe's SetCursorPos import patched");
     check((overlay(0) & 16) != 0, "pointer: menu open, the game's SetCursorPos held");
+    check((overlay(0) & 32) != 0, "pointer: menu open, the game's DirectInput mouse held back");
     SetCursorPos(home.x + 41, home.y + 27);
     GetCursorPos(&now);
     check(now.x == home.x && now.y == home.y, "pointer: menu open, the game does not move the Windows pointer");
@@ -326,11 +327,36 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     frames(3);
     check((overlay(0) & 5) == 0, "keys: menu closed, game input not held");
     check((overlay(0) & 16) == 0, "pointer: menu closed, the game's SetCursorPos not held");
+    check((overlay(0) & 32) == 0, "pointer: menu closed, the game's DirectInput mouse back");
     SetCursorPos(home.x + 41, home.y + 27);
     GetCursorPos(&now);
-    if (now.x == home.x + 41 && now.y == home.y + 27) check(true, "pointer: menu closed, the game moves the Windows pointer again");
+    const bool movable = now.x == home.x + 41 && now.y == home.y + 27;
+    if (movable) check(true, "pointer: menu closed, the game moves the Windows pointer again");
     else printf("SKIP  pointer: this desktop does not move the pointer (menu closed)\n");
-    SetCursorPos(home.x, home.y);
+    // the bar: the pointer touches the top edge (menu closed) -> from the next frame the mouse is Horizon's, before
+    // the bar has slid in; moved away -> the game's again. The pointer is moved past this program's patched import.
+    using SetPosFn = BOOL(WINAPI*)(int, int);
+    auto realSetPos = reinterpret_cast<SetPosFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetCursorPos"));
+    POINT topEdge = {200, 0};
+    ClientToScreen(hwnd, &topEdge);
+    SetForegroundWindow(hwnd);
+    if (realSetPos) realSetPos(topEdge.x, topEdge.y);
+    frames(1);
+    GetCursorPos(&now);
+    if (movable && GetForegroundWindow() == hwnd && now.x == topEdge.x && now.y == topEdge.y) {
+        check((overlay(0) & 32) != 0, "pointer: at the top edge (the bar), the game's DirectInput mouse held back from the first frame");
+        frames(3);
+        check((overlay(0) & 48) == 48, "pointer: the bar shown, mouse and SetCursorPos held");
+        realSetPos(topEdge.x, topEdge.y + 300); // well below the bar
+        for (int i = 0; i < 400 && (overlay(0) & 48) != 0; i++) { // the bar lingers, then slides out
+            frames(1);
+            Sleep(10);
+        }
+        check((overlay(0) & 48) == 0, "pointer: away from the bar (it slid out), the game's mouse and SetCursorPos back");
+    } else {
+        printf("SKIP  pointer: the bar (this window is not in front or the pointer does not move)\n");
+    }
+    if (realSetPos) realSetPos(home.x, home.y);
     reset();
     press(VK_RETURN, L'\r');
     release(VK_RETURN);

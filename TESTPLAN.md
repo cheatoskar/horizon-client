@@ -203,6 +203,7 @@ Im Log suchen: `[legacy-randomizer] widgets of scripts w-clock-clock- hidden for
 1. TMUF über TMLoader, Hauptmenü: Horizon-Menü (Ins) öffnen, Maus langsam und schnell bewegen, auf Schalter klicken. Der Zeiger bleibt, wo ich ihn hinbewege, und springt nicht zur Fenstermitte.
 2. Dasselbe im Editor und in einem Rennen (Menü über dem Rennen), dazu die Leiste oben (Zeiger an den oberen Rand) und ein Modulfenster.
 3. Menü schließen: der Spielzeiger funktioniert wie vorher (Editor: Blöcke setzen, Kamera drehen; Menüs des Spiels).
+3b. Zeiger an den oberen Rand (Leiste): kein zweiter Zeiger, der in der Bildmitte kreist; der Spielzeiger bleibt stehen, solange Horizons Zeiger zu sehen ist. Ein Klick in das Horizon-Menü löst nichts im Spiel darunter aus (Editor: kein Block gesetzt). Im Log beim Öffnen `input: game keyboard and mouse held back` bzw. `input: game mouse held back`, beim Schließen `back to the game`.
 4. Im Log: `input: the game's SetCursorPos waits while Horizon shows its pointer` beim Start, beim ersten Mal mit offenem Menü einmal `input: the game moved the Windows pointer to x,y while Horizon showed its own: held back`. Fehlt die zweite Zeile, obwohl der Zeiger wandert: Log schicken (dann bewegt etwas anderes den Zeiger).
 
 ## Entfernen

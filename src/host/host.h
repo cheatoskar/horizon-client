@@ -100,10 +100,10 @@ public:
         if (why) *why = "not supported for this game";
         return HORIZON_ERR_NOT_SUPPORTED;
     }
-    // What of the game's DirectInput the host holds back while it has the input: Full (keyboard and mouse,
-    // legacy games, installed at start), KeyboardOnly (Forever without Competition Patch, installed when the device
-    // exists), None (Forever with Competition Patch: nothing hooked).
-    enum class InputBlock { None, KeyboardOnly, Full };
+    // Where the host holds back the game's DirectInput keyboard and mouse while it has them: Full (legacy games,
+    // installed at start), Late (Forever without Competition Patch, installed when the device exists), None
+    // (Forever with Competition Patch: nothing hooked).
+    enum class InputBlock { None, Late, Full };
     virtual InputBlock directInputBlock() const { return InputBlock::Full; }
     virtual std::string status() const { return std::string(); } // one line for the About page
 };
@@ -231,7 +231,7 @@ uint64_t createTextureRgba(uint32_t w, uint32_t h, const void* rgba); // game th
 void releaseTexture(uint64_t id);
 
 // ------------------------------------------------------------------ input (dinput.cpp)
-void dinputInstall(bool keyboardOnly); // once; keyboardOnly: the mouse device is never touched
+void dinputInstall(); // once
 // Competition Patch is loaded (seen at device creation, or TMCompPatch.dll found later, checked at most once a
 // second): true for good, Horizon then does nothing with the game's keyboard (DirectInput slots put back, no
 // window key message held back or made). The first true call logs it and unhooks. Any thread, cheap.
@@ -239,6 +239,7 @@ bool inputHandsOff();
 // While set, the game's DirectInput keyboard / mouse reads return nothing (releases of held keys still pass).
 void dinputSetBlocked(bool keyboard, bool mouse);
 bool dinputBlocked();
+bool dinputMouseBlocked();
 void dinputHoldUntilReleased(int vk); // keeps one key away from the game until it is released
 
 // ------------------------------------------------------------------ helpers (inlinehook.cpp)

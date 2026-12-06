@@ -891,9 +891,9 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
         ImGui_ImplWin32_Init(window);
         g_origProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&wndProc)));
         hotkeysDetectExternal();
-        // Forever: the keyboard hold-back only now, when Competition Patch is known (with it: nothing is hooked)
+        // Forever: the hold-back only now, when Competition Patch is known (with it: nothing is hooked)
         const GameAdapter::InputBlock block = game().directInputBlock();
-        if (block == GameAdapter::InputBlock::KeyboardOnly) dinputInstall(true);
+        if (block == GameAdapter::InputBlock::Late) dinputInstall();
         else if (block == GameAdapter::InputBlock::None) HLOG("input: DirectInput not touched on this game (Competition Patch rule)");
         cursorGateInstall();
         HLOG("overlay: ready on window %p (%ldx%ld, UI scale %.2f of %.2f x %d%%, menu %d%% of the screen); menu key %s, layout key %s",
@@ -994,13 +994,16 @@ void overlayFrame(void* device) {
         if (up->running && up->enabled && up->drawOverlay) anyOverlay = true;
     const bool toasts = !pluginCapture && toastsVisible();
     const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts;
-    // the game's DirectInput: keyboard while Horizon has it, mouse while the menu or layout mode is on (what the
-    // game allows: legacy both, Forever the keyboard only, nothing with Competition Patch)
+    // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
+    // the pointer is Horizon's: the menu, layout mode, the bar from the frame the pointer touches the top edge (the
+    // bar slides in from then on), the pointer over a module window. TMNF/TMUF draw their own pointer from the
+    // mouse's movement: it moved under Horizon's, and clicks in the menu reached the game (2026-12-06).
     const GameAdapter::InputBlock block = game().directInputBlock();
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
-    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block == GameAdapter::InputBlock::Full && (g_menu || g_layout));
+    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
+    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
     // the game's SetCursorPos waits while Horizon's pointer is drawn (MouseDrawCursor below)
-    setCursorHeld(need && (g_menu || g_layout || g_barShown || g_pluginWinShown));
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown));
     if (!need) {
         panelsBeginFrame();
         g_panelsShown = false;
@@ -1136,7 +1139,7 @@ extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestOverlayFault(int ac
     if (action == 2) setMenuOpen(true, "test program");
     if (action == 3) setMenuOpen(false, "test program");
     return (g_menu ? 1 : 0) | (g_layout ? 2 : 0) | (dinputBlocked() ? 4 : 0) | (g_uiOff ? 8 : 0) |
-           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0);
+           (InterlockedCompareExchange(&g_cursorHeld, 0, 0) ? 16 : 0) | (dinputMouseBlocked() ? 32 : 0);
 }
 
 // ---- for mods that are not plugins (TMVS): stable C exports, see docs/plugin-abi.md -------------
