@@ -217,9 +217,9 @@ public:
         if (r == gamectl::Result::Ok) return a.live ? HORIZON_OK : HORIZON_OK_GHOST_AT_RESTART;
         return fromGamectl(r);
     }
-    // keyboard only (the mouse stays the game's as before), nothing with Competition Patch (hostcfg.cpp finds it
-    // when the device is made, before dinputInstall runs)
-    InputBlock directInputBlock() const override { return state().competitionPatch ? InputBlock::None : InputBlock::KeyboardOnly; }
+    // keyboard and mouse, installed late; nothing with Competition Patch (hostcfg.cpp finds it when the device is
+    // made, before dinputInstall runs)
+    InputBlock directInputBlock() const override { return state().competitionPatch ? InputBlock::None : InputBlock::Late; }
     // The objects this frame's poll found (read only; plugins read them by reflection names).
     void* engine(uint32_t which) override {
         if (!known_) return nullptr;
