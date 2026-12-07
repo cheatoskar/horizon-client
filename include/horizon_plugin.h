@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 #define HORIZON_ABI 1
-#define HORIZON_ABI_MINOR 11 /* 1: create_texture_rgba, release_texture, save_replay
+#define HORIZON_ABI_MINOR 12 /* 1: create_texture_rgba, release_texture, save_replay
                                2: panels (register_panel ...), host flags (capture)
                                3: open_page, toasts (notify), the TM Horizon bridge (bridge_request,
                                   bridge_state), HorizonDeviceCallbacks.post_present
@@ -46,7 +46,8 @@ extern "C" {
                                   HORIZON_PANEL_OWN_TABS, HORIZON_THEME_CLASSIC
                               10: HORIZON_HOST_FLAG_PHOTO (photo mode: every widget hidden), HORIZON_PANEL_ON_MAP,
                                   HorizonStyle.widget_alpha and .card, export HorizonHost_SetPhotoMode
-                              11: HorizonGameInfo.variant and .install_folder (Nations or United Forever) */
+                              11: HorizonGameInfo.variant and .install_folder (Nations or United Forever)
+                              12: HORIZON_PANEL_IN_RACE (an ON_MAP widget hidden in replays too) */
 
 /* Dear ImGui version the host is built with (IMGUI_VERSION_NUM). Plugins that draw must be built
  * with exactly this version (default imconfig.h) and attach to the host's context, see
@@ -162,6 +163,9 @@ typedef enum HorizonEventType {
 #define HORIZON_PANEL_ON_MAP 0x40u /* ABI minor 10, with HUD: the widget shows only while a map runs (solo or online race,
                                       its end screen, a replay), not in menus, the editor or while loading, also not
                                       with the Horizon menu open there. Layout mode shows it, to be placed. Older hosts ignore it */
+#define HORIZON_PANEL_IN_RACE 0x80u /* ABI minor 12, with HUD and ON_MAP: not in a replay either (replay viewer, replay
+                                       editor, video), for a widget that counts the player's own run. Older hosts ignore
+                                       it (ON_MAP alone then) */
 #define HORIZON_PANEL_OWN_TABS 0x20u /* ABI minor 9: the plugin draws its own navigation between its pages (e.g. round
                                         icon tabs). Set on any panel of the plugin: in Stadium the host then draws no
                                         tab strip on the plugin's page, only the panel picked last (select_panel,

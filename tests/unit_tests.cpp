@@ -41,7 +41,7 @@
 // (open_page, notify, bridge_request, bridge_state; post_present at the end of the device callbacks).
 // ABI12_* are the sizes the 1.2 test plugin (tests/abi12) is built with.
 static_assert(sizeof(void*) == 4, "the plugin ABI is 32-bit x86");
-static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 11, "ABI 1.11");
+static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 12, "ABI 1.12");
 static_assert(offsetof(HorizonGameInfo, variant) == offsetof(HorizonGameInfo, safe_mode) + 4 && sizeof(HorizonGameInfo) == offsetof(HorizonGameInfo, variant) + 8,
               "1.11 appends variant and install_folder to HorizonGameInfo");
 // ABI 1.8 themes: HorizonStyle grows at the end; the 1.7 style ended with font_mono at 240 bytes.
@@ -263,6 +263,13 @@ static void testMenuLook() {
         CHECK(!panelHiddenOffMap(rec, false, false, HORIZON_STATE_SOLO_RACE) && !panelHiddenOffMap(rec, false, false, HORIZON_STATE_END_RACE) &&
               !panelHiddenOffMap(rec, false, false, HORIZON_STATE_NET_RACE) && !panelHiddenOffMap(rec, false, false, HORIZON_STATE_REPLAY));
         CHECK(!panelHiddenOffMap(HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE, false, false, HORIZON_STATE_MAIN_MENU)); // without the flag: as before
+        // HORIZON_PANEL_IN_RACE: WR Hunter's run widgets, hidden in a replay (TMO 2026-12-07), shown in a race and its end screen
+        const uint32_t run = rec | HORIZON_PANEL_IN_RACE;
+        CHECK(panelHiddenOffMap(run, false, false, HORIZON_STATE_REPLAY) && panelHiddenOffMap(run, false, false, HORIZON_STATE_MAIN_MENU));
+        CHECK(!panelHiddenOffMap(run, false, false, HORIZON_STATE_SOLO_RACE) && !panelHiddenOffMap(run, false, false, HORIZON_STATE_END_RACE) &&
+              !panelHiddenOffMap(run, false, false, HORIZON_STATE_NET_RACE));
+        CHECK(!panelHiddenOffMap(run, false, true, HORIZON_STATE_REPLAY));       // layout mode: shown
+        CHECK(!panelHiddenOffMap(HORIZON_PANEL_HUD | HORIZON_PANEL_IN_RACE, false, false, HORIZON_STATE_REPLAY)); // IN_RACE needs ON_MAP
     }
     // the cycler steps and wraps
     CHECK(ck::cycleIndex(0, 3, 1) == 1 && ck::cycleIndex(2, 3, 1) == 0 && ck::cycleIndex(0, 3, -1) == 2 && ck::cycleIndex(1, 3, -1) == 0);

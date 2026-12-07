@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3 (unreleased)
+
+- **WR Hunter 0.2.2: the run widgets stay out of replays (all games; my TMO test 2026-12-07).** Splits, Checkpoints, Respawns and No respawns count my own run; in the replay editor and the replay viewer they showed and stood still while the ghost drove through the checkpoints. They now carry the new panel flag `HORIZON_PANEL_IN_RACE` (plugin ABI minor 12): with `HORIZON_PANEL_ON_MAP` the host hides such a widget in a replay too (game state Replay), layout mode still shows it. TMX top stays in replays. Older hosts ignore the flag and show the widgets as before. Unit test in `tests/unit_tests.cpp`.
+
 ## 0.4.2 (2026-12-06)
 
 - **Game settings 1.3.0: a fullscreen start ends in the monitor's own resolution again (Original; my start 2026-12-07).** The check after the start read the monitor's *current* mode, and once the game had gone fullscreen in its stored 720x480 that was 720x480: `start: fullscreen already in the monitor's 720x480` on my 2560x1440 monitor, and the game stayed there. The monitor's mode now comes from the desktop's saved mode (`ENUM_REGISTRY_SETTINGS`), the current one only when that is not readable.

@@ -281,7 +281,11 @@ inline bool onMapState(int state) {
 }
 inline bool panelHiddenOffMap(uint32_t flags, bool menuOpen, bool layout, int state) {
     (void)menuOpen;
-    return (flags & HORIZON_PANEL_HUD) && (flags & HORIZON_PANEL_ON_MAP) && !layout && !onMapState(state);
+    if (!(flags & HORIZON_PANEL_HUD) || !(flags & HORIZON_PANEL_ON_MAP) || layout) return false;
+    // HORIZON_PANEL_IN_RACE: a widget of the player's own run, still in a replay a ghost drives (TMO 2026-12-07:
+    // checkpoints and respawns "don't update when the ghost passes them")
+    if ((flags & HORIZON_PANEL_IN_RACE) && state == HORIZON_STATE_REPLAY) return true;
+    return !onMapState(state);
 }
 inline bool welcomeWantedVersion(int seenVersion) { return seenVersion < kWelcomeVersion; }
 

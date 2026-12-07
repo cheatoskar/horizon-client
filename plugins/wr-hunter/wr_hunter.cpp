@@ -1787,7 +1787,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         d.title = "Splits";
         d.icon = HZ_ICON_TIMER;
         // only on a map (host 0.3.4; older hosts ignore ON_MAP and show them everywhere, as before)
-        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
+        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP | HORIZON_PANEL_IN_RACE; // not in replays (host 0.4.3)
         d.draw = &drawSplits;
         d.default_x = 0.70f; // the detailed table is about 480 px wide
         d.default_y = 0.22f;
@@ -1805,7 +1805,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
             d.key = r.key;
             d.title = r.title;
             d.icon = HZ_ICON_TIMER;
-            d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
+            d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP | HORIZON_PANEL_IN_RACE; // not in replays (host 0.4.3)
             d.default_bg = 55; // own background by default, like the records strip
             d.draw = r.draw;
             d.default_x = 0.70f;
