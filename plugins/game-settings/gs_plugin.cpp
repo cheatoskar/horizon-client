@@ -72,9 +72,15 @@ bool monitorOf(HWND w, int* pw, int* ph, int* hz, RECT* work) {
     mi.cbSize = sizeof(mi);
     if (!m || !GetMonitorInfoW(m, &mi)) return false;
     if (work) *work = mi.rcWork;
+    // The desktop's mode from the registry, not the current one: once the game went fullscreen in its own stored
+    // mode the monitor runs in that (TMO 2026-12-07: "already in the monitor's 720x480" on a 2560x1440 monitor).
     DEVMODEW dm = {};
     dm.dmSize = sizeof(dm);
-    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return false;
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm) || dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0) {
+        dm = {};
+        dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return false;
+    }
     *pw = static_cast<int>(dm.dmPelsWidth);
     *ph = static_cast<int>(dm.dmPelsHeight);
     *hz = dm.dmDisplayFrequency > 1 ? static_cast<int>(dm.dmDisplayFrequency) : 0;
