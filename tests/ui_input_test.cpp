@@ -1,6 +1,7 @@
 // Headless test of the menu's input (no game, no Direct3D): with the menu open and its dim layer active,
 // the pointer must hit the menu panel (not the dim layer), a click must land on a menu control, and the
-// same must hold after the display size changed (Reset 640x480 -> 2560x1440).
+// same must hold after the display size changed (Reset 640x480 -> 2560x1440), in the fullscreen menu (the Stadium
+// theme's default) and in the menu as a window (75 % of 1600x900).
 #include <windows.h>
 
 #ifdef small
@@ -57,6 +58,42 @@ std::string hoveredRoot() {
     return c.HoveredWindow && c.HoveredWindow->RootWindow ? c.HoveredWindow->RootWindow->Name : "";
 }
 
+// Where the menu draws a row's switch, scrolled into view (the General page is taller than a 75 % window). A fixed
+// pixel broke with every layout change: the Stadium menu of 0.4.0 is fullscreen and moved the switch away.
+// The switch's id: the row pushes its label (ckui rowBeginL), the switch is an InvisibleButton `id`, in whichever page
+// window holds it (ckui::toggle keeps its animation in that window's storage under the id). That window is scrolled
+// a screen at a time (as the mouse wheel would), and at each place the pointer goes over it until ImGui reports the
+// switch as hovered. Nothing is clicked here.
+bool findSwitch(const char* rowLabel, const char* id, ImVec2* at) {
+    ImGuiContext& c = *ImGui::GetCurrentContext();
+    ImGuiWindow* holder = nullptr;
+    ImGuiID key = 0;
+    for (ImGuiWindow* win : c.Windows) {
+        const ImGuiID k = ImHashStr(id, 0, ImHashStr(rowLabel, 0, win->ID));
+        if (win->Active && win->StateStorage.GetFloat(k, -1.0f) >= 0.0f) {
+            holder = win;
+            key = k;
+        }
+    }
+    if (!holder) return false;
+    const ImVec2 sw(44.0f, 22.0f); // the smallest switch (switchSize at scale 1): steps below it cannot miss it
+    for (float scroll = 0.0f;; scroll += holder->InnerClipRect.GetHeight()) {
+        ImGui::SetScrollY(holder, scroll);
+        frames(2, c.IO.MousePos);
+        const ImRect clip = holder->InnerClipRect;
+        for (float y = clip.Min.y + 2.0f; y < clip.Max.y; y += sw.y * 0.5f) {
+            for (float x = clip.Max.x - 2.0f; x > clip.Min.x; x -= sw.x * 0.5f) { // switches sit at the right
+                frames(1, ImVec2(x, y));
+                if (c.HoveredId == key) {
+                    *at = ImVec2(x, y);
+                    return true;
+                }
+            }
+        }
+        if (scroll >= holder->ScrollMax.y) return false;
+    }
+}
+
 } // namespace
 
 int main() {
@@ -89,14 +126,28 @@ int main() {
     io.DisplaySize = ImVec2(2560, 1440); // Reset to the real size
     frames(40, ImVec2(1280, 720));
     check(hoveredRoot() == "##horizon_panel", "after the display change (2560x1440) the pointer still hits the panel");
+    {
+        // the default menu (fullscreen): a click on a switch lands too
+        ImVec2 at(-1.0f, -1.0f);
+        const bool found = findSwitch("Top bar", "##bar", &at);
+        check(found, "fullscreen menu: the Top bar switch is found");
+        g_barToggles = 0;
+        if (found) frames(20, at, 10);
+        check(g_open && g_barToggles == 1, "fullscreen menu: a click on a menu switch lands");
+    }
 
     io.DisplaySize = ImVec2(1600, 900);
+    // the menu as a window (General > Display > Menu; the Stadium theme's default covers the whole screen since 0.4.0)
+    g_model.menuFullscreen = false;
     g_model.menuSizePct = 75; // 1200 x 675 px, centred
     frames(10, ImVec2(5, 5)); // outside the panel: dim only, the panel is not hovered
     check(hoveredRoot() != "##horizon_panel", "pointer outside the panel does not hit the panel");
-    // click on the "Top bar" switch (right card, first row at 1600x900)
+    // click on the "Top bar" switch, where the menu draws it at 1600x900
+    ImVec2 barSwitch(-1.0f, -1.0f);
+    const bool barFound = findSwitch("Top bar", "##bar", &barSwitch);
+    check(barFound, "the Top bar switch is on the General page, scrolled into view");
     g_barToggles = 0;
-    frames(20, ImVec2(1314, 249), 10);
+    if (barFound) frames(20, barSwitch, 10);
     check(g_open, "menu still open after the click");
     check(g_barToggles == 1, "a click on a menu switch lands (setBarEnabled called once)");
     // the menu size follows the setting

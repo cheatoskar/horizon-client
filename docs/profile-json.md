@@ -105,7 +105,7 @@ The switches in the menu persist in `settings\host.json` and work the same with 
 | Path (legacy games: under `<game>\horizon\`; TMLoader: the product folder `...\products\Horizon Host\`) | Content |
 |---|---|
 | `logs\<yyyy-mm-dd_hh-mm-ss>.log` | one log per start, the last 20 are kept |
-| `settings\host.json` | menu switches (`plugin.<id>.enabled`), hotkeys (`hotkey.<owner>.<action>`), `bar`, `OnlineFix`, menu size `ui.menu_size` (0 = auto, else 60/70/80/90 % of the screen), content scale `ui.content_scale` (0 = auto, else 80-125 %), widget layout `panel.<plugin>.<key>`, free windows `pwin.<plugin>` |
+| `settings\host.json` | menu switches (`plugin.<id>.enabled`), hotkeys (`hotkey.<owner>.<action>`), `bar`, `OnlineFix`, `TrackIndex` (fast track lists, TMNF/TMUF: 1 on = default, also when missing; 0 off; 2 measure only), menu size `ui.menu_size` (0 = auto, else 60/70/80/90 % of the screen), content scale `ui.content_scale` (0 = auto, else 80-125 %), widget layout `panel.<plugin>.<key>`, free windows `pwin.<plugin>` |
 | `settings\<plugin id>.json` | each plugin's own settings |
 | `data\<plugin id>\` | each plugin's data folder |
 

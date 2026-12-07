@@ -143,8 +143,8 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
         if (hostSettingInt("KeepBindings", 1)) keepBindingsInstall(s.game.base, s.game.game == HORIZON_GAME_ORIGINAL);
         else HLOG("bindings: KeepBindings=0 in host.json, the game resets the bindings at every start as before");
     }
-    // Forever: keyboard only, installed when the game's device exists (Competition Patch is known by then)
-    if (adapter->directInputBlock() == GameAdapter::InputBlock::Full) dinputInstall(false);
+    // Forever: installed when the game's device exists (Competition Patch is known by then)
+    if (adapter->directInputBlock() == GameAdapter::InputBlock::Full) dinputInstall();
     overlayCreateContext();
     d3dInstall();
     bridgeStart();

@@ -51,7 +51,7 @@ These mods run inside the game, also in online play, so a few things are out of 
 - checkpoint or trigger display, ideal or brake line, disabling the camera or MediaTracker behaviour
 - anything that gets around the Competition Patch or other anti-cheat and replay validation
 
-The exact rules for this project are in the README ([Safety rules](README.md#safety-rules)) and in [docs/plugin-abi.md](docs/plugin-abi.md) ("Online gate" and "Competition Patch"). Forever is read-only: no game hooks, no memory writes, no input changes. The rules come from what the TrackMania Exchange moderators accept: [TMX rules for mods](https://github.com/cheatoskar/trackmania-internals/blob/main/modding/tmx-rules-for-mods.md).
+The exact rules for this project are in the README ([Safety rules](README.md#safety-rules)) and in [docs/plugin-abi.md](docs/plugin-abi.md) ("Online gate" and "Competition Patch"). Forever is read-only: no game hooks, no memory writes, no input changes, apart from the few exceptions listed in docs/plugin-abi.md (the menu's keyboard and pointer gate, the ghost for the solo race, the fast track lists hook), each one off with Competition Patch. The rules come from what the TrackMania Exchange moderators accept: [TMX rules for mods](https://github.com/cheatoskar/trackmania-internals/blob/main/modding/tmx-rules-for-mods.md).
 
 ## AI-assisted contributions
 

@@ -19,6 +19,9 @@
 // no code bytes are changed (docs/plugin-abi.md, the exception next to the Forever rule).
 // return_to_menu (host 0.3.4) is the other one: the player's own Esc > Quit (gamectl::returnToMenu, race status 0xf
 // and the quit dialog's Quit handler). Also never with Competition Patch loaded, never online.
+// Fast track lists (trackindex.cpp, host setting TrackIndex, on by default since 0.4.2) is the one place that hooks
+// game code: not when I turn it off (TrackIndex 0), only on the exe whose code it knows byte for byte, never with
+// Competition Patch loaded (not installed, and the original bytes go back when it shows up later).
 #include "host/host.h"
 
 #include <cstdio>
@@ -118,6 +121,7 @@ public:
     const char* name() const override { return "Forever"; }
 
     void install() override {
+        trackIndexStart(); // fast track lists: on unless host.json TrackIndex is 0 (trackindex.cpp)
         known_ = (gamectl::game() == gamectl::Game::Tmnf || gamectl::game() == gamectl::Game::Tmuf) && reflect::ready();
         if (!known_) {
             HLOG("game: Forever adapter (%s): %s: solo-only plugins stay paused, no game events", gamectl::gameName(),
@@ -213,9 +217,9 @@ public:
         if (r == gamectl::Result::Ok) return a.live ? HORIZON_OK : HORIZON_OK_GHOST_AT_RESTART;
         return fromGamectl(r);
     }
-    // keyboard only (the mouse stays the game's as before), nothing with Competition Patch (hostcfg.cpp finds it
-    // when the device is made, before dinputInstall runs)
-    InputBlock directInputBlock() const override { return state().competitionPatch ? InputBlock::None : InputBlock::KeyboardOnly; }
+    // keyboard and mouse, installed late; nothing with Competition Patch (hostcfg.cpp finds it when the device is
+    // made, before dinputInstall runs)
+    InputBlock directInputBlock() const override { return state().competitionPatch ? InputBlock::None : InputBlock::Late; }
     // The objects this frame's poll found (read only; plugins read them by reflection names).
     void* engine(uint32_t which) override {
         if (!known_) return nullptr;
@@ -360,6 +364,7 @@ void ForeverAdapter::dispatch(HorizonEventType type, const fpoll::Obs& o, int32_
 }
 
 void ForeverAdapter::frame() {
+    trackIndexFrame();
     if (!known_) return;
     gamectl::tick(); // a returnToMenu() in progress presses the quit dialog's Quit
     fpoll::Obs o;

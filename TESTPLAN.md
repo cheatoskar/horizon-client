@@ -125,6 +125,20 @@ Der Benchmark per Hand geht auch: Seite „Benchmark“ → Label, Sekunden, „
 1. Hang log an. Im Spiel Replays → Refresh drücken, warten. `hangs.log` schicken (Dauer, gelesene MB, Funktion).
 2. In TM Horizon: Leistung → Reiter „Replays“ (Replay-Archiv): erst nur ansehen, was verschoben würde; wenn ok, archivieren, im Spiel wieder Refresh. Rückgängig geht mit „Letztes Archivieren rückgängig“.
 
+### D2. Schnelle Track-Listen (Host-Einstellung `TrackIndex`, TMNF/TMUF über TMLoader, seit 0.4.2 Standard an)
+
+Worum es geht: Beim Start und bei „Refresh“ in der Replay- bzw. Track-Liste öffnet das Spiel heute jede Datei unter `Dokumente\TrackMania\Tracks\` neu. Mit der Einstellung holt der Host die Kopfdaten unveränderter Dateien aus einem eigenen Index (`...\products\Horizon Host\data\track-index\headers.bin`). Standard ist an (seit 0.4.2): ohne Eintrag in `host.json` ist es an, `"TrackIndex": 0` schaltet es aus und bleibt aus. Der erste Start bzw. das erste Refresh nach dem Update füllt den Index und ist so langsam wie vorher. Getestet am 06.12.2026: 12090 von 12096 Replays aus dem Index, Refresh 4,9 s -> 2,3 s (warm).
+
+1. **Vergleichswert:** In `%LOCALAPPDATA%\TMLoader\database\TmForever\products\Horizon Host\settings\host.json` `"TrackIndex": 2` setzen (nur messen). Spiel starten, Replays → Refresh, dann Tracks öffnen. Im Log (`...\products\Horizon Host\logs\<neuestes>.log`) nach `index (measure only):` suchen: Zeile `replay list (RefreshFromDisk) N ms`.
+2. **An:** Eintrag `TrackIndex` löschen oder `"TrackIndex": 1` (Standard; Horizon › General › Track lists › Fast track lists, gilt ab dem nächsten Start). Spiel starten. Im Log: `index: fast track lists on for ...` und `index: ...headers.bin: N files known`.
+3. Replays → Refresh: das erste Mal so langsam wie vorher (der Index wird gefüllt, Zeile `... N new or changed and stored`). Noch einmal Refresh: Zeile `... B from the index (no file opened)` mit B fast gleich der Zahl der Replays, die Zeit deutlich kürzer.
+4. Liste prüfen: gleiche Anzahl Replays wie vorher, Namen, Zeiten und Spieler stimmen; ein Replay abspielen; eine Strecke spielen, Geister von PB/Medaillen erscheinen wie gewohnt.
+5. Neue Datei: ein Rennen fahren und ein Replay speichern, Refresh: das neue Replay ist da (Zeile `1 new or changed and stored`). Ein Replay in `Dokumente\TrackMania\Tracks\Replays` von Hand löschen, Refresh: es ist weg. Beim nächsten Start im Log `1 files no longer there dropped`.
+6. Neustart: Zeile `game file cache refresh (start, dirty folders) N ms`. Erwartet, noch nicht gemessen: viele `from the index` und ein kürzerer Start nach dem Profil (`hangs.log` vergleichen). Das Spiel wartet nicht auf den Index; ist er beim Start noch nicht gelesen, liest das Spiel die Dateien selbst und der Start wird kaum kürzer. Beide Zahlen bitte notieren.
+6b. Mit gedrückter Umschalttaste starten (abgesicherter Modus): Log `index: safe mode (Shift at the start): fast track lists off, nothing hooked`.
+7. Mit Competition Patch starten: Log `index: Competition Patch is loaded: fast track lists stay off, nothing hooked`, der Schalter im Menü ist grau.
+8. Zurück: `"TrackIndex": 0`. Log `index: fast track lists off`. Der Ordner `track-index` kann gelöscht werden.
+
 ### E. DXVK (optional, experimentell)
 
 Nur TMNF-test ohne TMVS-d3d9.dll im Ordner: in TM Horizon DXVK an, Benchmark `dxvk` 3 Läufe, wieder aus. Competition Patch und Online: nicht geklärt, nur offline testen.
@@ -197,6 +211,22 @@ Nur Testkopien. Das Modul ist auf Sunrise und Original neu, alles nur aus den Ad
 8. Randomizer starten (ESWC): Clock und Map Info verschwinden, Randomizer-Panels ohne abgeschnittene Texte („Free skip“, „Gold skip“, „Skips 0 (1 free)“). Lauf stoppen: beide Widgets wieder da, an ihrem Platz. Spiel während eines Laufs beenden und neu starten: beide Widgets da. Randomizer › HUD & layout › „Hide Clock and Map Info“ aus: Widgets bleiben im Lauf sichtbar.
 
 Im Log suchen: `[legacy-randomizer] widgets of scripts w-clock-clock- hidden for now` und `... shown again`, `widget "inputs" shown (page header)`.
+
+## Mauszeiger im Horizon-Menü (TMNF/TMUF, Branch `cursor-hold`)
+
+1. TMUF über TMLoader, Hauptmenü: Horizon-Menü (Ins) öffnen, Maus langsam und schnell bewegen, auf Schalter klicken. Der Zeiger bleibt, wo ich ihn hinbewege, und springt nicht zur Fenstermitte.
+2. Dasselbe im Editor und in einem Rennen (Menü über dem Rennen), dazu die Leiste oben (Zeiger an den oberen Rand) und ein Modulfenster.
+3. Menü schließen: der Spielzeiger funktioniert wie vorher (Editor: Blöcke setzen, Kamera drehen; Menüs des Spiels).
+3b. Zeiger an den oberen Rand (Leiste): kein zweiter Zeiger, der in der Bildmitte kreist; der Spielzeiger bleibt stehen, solange Horizons Zeiger zu sehen ist. Ein Klick in das Horizon-Menü löst nichts im Spiel darunter aus (Editor: kein Block gesetzt). Im Log beim Öffnen `input: game keyboard and mouse held back` bzw. `input: game mouse held back`, beim Schließen `back to the game`.
+4. Im Rennen die Maus bewegen, bis der Spielzeiger zu sehen ist, dann an den oberen Rand (Leiste) und dort Kreise fahren: es gibt nur einen Zeiger, er bleibt oben an der Leiste und folgt der Maus; nichts kreist in der Bildmitte. Dasselbe im Hauptmenü und im Editor.
+5. Im Log: beim Start `input: SetCursorPos waits while Horizon shows its pointer (every module but Horizon, in user32)`. Steht stattdessen `input: pointer gate not in user32 (...)`, hat der Host user32 auf diesem Windows nicht angefasst und nur den Import der exe umgebogen; dann bitte die Zeile schicken. An der Leiste `input: Horizon's pointer in use at x,y of the window ... the game gets no pointer moves` und beim Verlassen `pointer back to the game at x,y`. Steht dazwischen `SetCursorPos(..) from <Modul>+0x... while Horizon shows its pointer: held back`, hat dieses Modul den Zeiger zur Mitte gezogen und wird jetzt gestoppt. Kreist der Zeiger trotzdem: Log und ein kurzes Video schicken.
+
+### Klicks nach dem Ausschalten aller Module mit Fenster (alle Spiele, Branch `cursor-hold`)
+
+1. TMUF, Solo-Rennen oder Hauptmenü: Ins, im Menü Input Display und TMVS (und jedes andere Modul mit Widget) ausschalten. Den Zeiger auf dem Menü lassen und mit Ins schließen.
+2. Im Spiel klicken: Menüs des Spiels und der Editor reagieren auf Klicks.
+3. Ins wieder öffnen: Das Menü bleibt offen, auch nach mehreren Klicks im Spiel vorher. Mit Esc schließen, nochmal öffnen: bleibt offen.
+4. Im Log nach dem Öffnen kein `menu: closed (the menu)` ohne meinen Klick.
 
 ## Entfernen
 

@@ -169,6 +169,8 @@ struct Model {
     bool barEnabled = true;                    // General: the top-edge bar on/off
     int menuHotkey = 0;                        // handle of the menu key in hotkeys (for the key picker)
     std::vector<std::string> menuKeySuggestions; // quick picks for the menu key: "Insert", "F2", "#", "+", "Ctrl+Tab"
+    int trackIndex = -1;                       // General: fast track lists (TMNF/TMUF), -1 = not this game, else host.json TrackIndex (next start)
+    bool trackIndexBlocked = false;            // Competition Patch loaded: the switch is shown but cannot be used
     int onlineFix = -1;                        // General: online login fix (ESWC, Sunrise, Original), -1 = not this game, 0 off, 1 on (next start)
     // Notifications (toasts, ABI minor 3) and the TM Horizon bridge
     bool dnd = false;                          // do not disturb: toasts only go to the list below
@@ -229,6 +231,7 @@ struct Actions {
     std::function<void()> closeMenu;
     std::function<void(bool on)> setBarEnabled;
     std::function<void(bool on)> setOnlineFix;
+    std::function<void(bool on)> setTrackIndex;
     std::function<void(const std::string& groupId, bool on)> setGroupEnabled; // every feature of the group
     std::function<void(const std::string& pluginId, const std::string& key)> drawPanelTab; // body or window options
     std::function<void(bool on)> setDnd;
