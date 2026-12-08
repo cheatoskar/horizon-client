@@ -24,6 +24,8 @@
 #include "common/util.h"
 #include "host/game/glue.h"
 #include "reflect/reflect.h"
+#include "../../plugins/client-common/gameread.h"     // ck::Mem (shared with the client mods)
+#include "../../plugins/client-common/legacyreplay.h" // the replay clock of the 2006 engine
 
 namespace horizon {
 namespace {
@@ -63,10 +65,29 @@ constexpr size_t kEswcAppPrevReplay = 0x25c, kEswcAppCurReplay = 0x144;
 // A replay watched from the menu (or shot as a video) runs in the app's clip viewer, not in CurrentRace and not in
 // the Editor slot: CConstructionGame +0x128, class CCtnMediaClipViewer 0x2408a000 (no reflection member; made at
 // 0x006ea968 / 0x006e74fc, cleared when the replay ends; TMVS wt-150 engine.cpp kEswcGameClipViewer, in game since
-// TMVS 1.5). Sunrise's slot is not known: Sunrise reports a watched replay as "Loading" (the benchmark then starts
-// by its key).
+// TMVS 1.5). Sunrise's and Original's slot is not known; their watched replays are found by the replay record's
+// ghosts (below).
 constexpr size_t kEswcAppClipViewer = 0x128;
 constexpr uint32_t kEswcClassClipViewer = 0x2408a000;
+// All three: a replay plays when a ghost of the app's replay record (CConstructionGame.ReplayRecord) replays: its
+// callback holds CGameGhost's replay tick, checked byte for byte first (client-common/legacyreplay.h, static RE
+// 2026-12-08). Sunrise and Original show a watched replay without a race and without a clip viewer slot I know, so
+// before this it counted as "Loading" there.
+constexpr uint32_t kClassReplayRecord = 0x2403f000, kClassConstructionGhost = 0x2401b000;
+
+// Reads that never fault, for the shared readers (no class checks there: classIdOf does them).
+struct GuardedMem : ck::Mem {
+    bool read(uintptr_t addr, void* out, size_t n) override {
+        if (addr < 0x10000) return false;
+        __try {
+            memcpy(out, reinterpret_cast<const void*>(addr), n);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+    bool isKind(uintptr_t, const char*) override { return true; }
+};
 
 enum RaceKind { kNone = 0, kSolo = 1, kNet = 2, kOther = 3 };
 
@@ -96,6 +117,7 @@ struct Snapshot {
     bool editorIsReplay = false;
     bool editorIsPuzzle = false; // CTrackManiaEditorPuzzle: ESWC keeps one in the Editor slot through every solo race
     bool clipViewer = false; // ESWC: a replay plays in the app's clip viewer
+    bool replayPlays = false; // a ghost of the app's replay record replays (no race, no replay editor)
     void* info = nullptr; // local player info (ESWC: polled; Sunrise: from the race hooks)
     uint32_t starts = 0, respawns = 0, passed = 0;
     int infoState = 0;
@@ -216,6 +238,7 @@ public:
         bestOff = eswc() ? static_cast<int>(kEswcInfoBest) : o_.piBest;
         if (eswc()) installEswcHooks();
         else installSunriseHooks();
+        if (r) setupReplayClock();
     }
 
     void frame() override;
@@ -283,7 +306,12 @@ private:
     void installSunriseHooks();
 
     Exe exe_;
+    void setupReplayClock();
+    bool replayPlays(void* app);
     Offsets o_;
+    // the replay clock (setupReplayClock): CGameGhost's replay tick in memory, 0: not checked or not the code I read
+    uintptr_t replayTick_ = 0;
+    int replayRecord_ = -1, recordGhosts_ = -1, ghostMobil_ = -1;
     Snapshot snap_;
     HorizonGameState state_ = HORIZON_STATE_UNKNOWN;
     std::unordered_map<uintptr_t, int> kinds_; // race vtable -> kind
@@ -293,6 +321,50 @@ private:
     std::vector<Deferred> deferred_;
     uint32_t sessionBest_ = 0xffffffffu;
 };
+
+void LegacyAdapter::setupReplayClock() {
+    GuardedMem m;
+    for (const ck::LegacyReplayExe& e : ck::kLegacyReplayExes) {
+        if (strcmp(e.name, name()) != 0) continue;
+        const uintptr_t tick = rebase(e.replayTick);
+        uint8_t code[0x24] = {}, now[4] = {};
+        ck::LegacyReplayCode c;
+        if (!m.read(tick, code, sizeof(code)) || !m.read(ck::legacyReplayNowVa(code, static_cast<uint32_t>(tick)), now, sizeof(now)) ||
+            !ck::parseLegacyReplayTick(code, now, &c)) {
+            HLOG("game: the replay tick at %08x is not the code I read: watched replays stay \"Loading\" on Sunrise/Original", static_cast<unsigned>(tick));
+            return;
+        }
+        replayRecord_ = reflect::offsetOf("CConstructionGame", "ReplayRecord");
+        recordGhosts_ = reflect::offsetOf("CConstructionReplayRecord", "Ghosts");
+        ghostMobil_ = reflect::offsetOf("CGameGhost", "ReplayMobil");
+        if (replayRecord_ < 0 || recordGhosts_ < 0 || ghostMobil_ < 0) {
+            HLOG("game: replay record members not found (+0x%x, +0x%x, +0x%x): no replay state from its ghosts", replayRecord_, recordGhosts_, ghostMobil_);
+            return;
+        }
+        replayTick_ = tick;
+        HLOG("game: replay tick %08x checked; ReplayRecord +0x%x, Ghosts +0x%x, ReplayMobil +0x%x", static_cast<unsigned>(tick), replayRecord_,
+             recordGhosts_, ghostMobil_);
+        return;
+    }
+}
+
+bool LegacyAdapter::replayPlays(void* app) {
+    void* record = nullptr;
+    uint32_t id = 0, n = 0;
+    void** items = nullptr;
+    if (!replayTick_ || !rd(app, static_cast<size_t>(replayRecord_), &record) || !record || !classIdOf(record, &id) || id != kClassReplayRecord)
+        return false;
+    if (!rd(record, static_cast<size_t>(recordGhosts_), &n) || n == 0 || n > 64 || !rd(record, static_cast<size_t>(recordGhosts_) + 4, &items) || !items)
+        return false;
+    GuardedMem m;
+    for (uint32_t i = 0; i < n; i++) {
+        void* g = nullptr;
+        if (rd(items, i * 4u, &g) && g && classIdOf(g, &id) && id == kClassConstructionGhost &&
+            ck::legacyGhostReplays(m, reinterpret_cast<uintptr_t>(g), replayTick_, ghostMobil_))
+            return true;
+    }
+    return false;
+}
 
 void LegacyAdapter::loadNames() {
     if (!classNames_.empty() || !reflect::ready()) return;
@@ -371,6 +443,7 @@ bool LegacyAdapter::read(Snapshot& s) {
         s.info = g_sunInfo;
         if (o_.piState >= 0) rd(g_sunInfo, static_cast<size_t>(o_.piState), &s.infoState);
     }
+    if (!s.race && s.challenge && !(s.editor && s.editorIsReplay)) s.replayPlays = replayPlays(app);
     return true;
 }
 
@@ -445,6 +518,7 @@ void LegacyAdapter::frame() {
     else if (s.race) st = HORIZON_STATE_REPLAY; // a race of another class: replay viewer, video
     else if (!s.challenge) st = HORIZON_STATE_MAIN_MENU;
     else if (s.clipViewer) st = HORIZON_STATE_REPLAY; // ESWC: a replay watched from the menu
+    else if (s.replayPlays) st = HORIZON_STATE_REPLAY; // a ghost of the app's replay replays (Sunrise, Original)
     else st = HORIZON_STATE_LOADING;
     state_ = st;
     if (ok && hadSnap && s.editor != prev.editor) {
@@ -458,6 +532,8 @@ void LegacyAdapter::frame() {
     }
     if (ok && s.clipViewer != prev.clipViewer && hadSnap)
         HLOG("game: %s", s.clipViewer ? "a replay plays (the app's clip viewer)" : "the replay's clip viewer is gone");
+    if (ok && s.replayPlays != prev.replayPlays && hadSnap)
+        HLOG("game: %s", s.replayPlays ? "a ghost of the app's replay replays: a replay plays" : "no ghost of the app's replay replays any more");
     char line[160];
     snprintf(line, sizeof(line), "%s; reflection %s", gameStateText(st), reflect::ready() ? "ready" : "off");
     status_ = line;
