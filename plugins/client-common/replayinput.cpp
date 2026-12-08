@@ -48,6 +48,7 @@ InputKind inputKind(const std::string& n) {
     if (n == "SteerRight") return InputKind::SteerRight;
     if (n == "_FakeIsRaceRunning") return InputKind::RaceRunning;
     if (n == "_FakeFinishLine") return InputKind::FinishLine;
+    if (n == "Respawn") return InputKind::Respawn;
     return InputKind::Other;
 }
 
@@ -62,6 +63,8 @@ bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>
     for (const RawEvent& r : raw)
         if (kindOf(r.word) == InputKind::RaceRunning && (r.word & 0xffffffu) != 0 && r.time < baseTime) baseTime = r.time;
     if (baseTime != 0xffffffffu) base = baseTime;
+    for (InputKind k : actionKinds)
+        if (k == InputKind::Respawn) out->respawnKnown = true;
     try {
         size_t n[static_cast<int>(InputKind::Count)] = {};
         for (const RawEvent& r : raw) n[static_cast<int>(kindOf(r.word))]++;
@@ -90,6 +93,19 @@ bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>
             break;
         }
     return true;
+}
+
+int respawnsAt(const InputTimeline& t, int timeMs, std::vector<int>* times) {
+    if (times) times->clear();
+    if (!t.respawnKnown) return -1;
+    int n = 0;
+    for (const KindEvent& e : t.of(InputKind::Respawn)) {
+        if (e.timeMs > timeMs) break; // sorted by time
+        if (e.value == 0 || e.timeMs < 0) continue;
+        n++;
+        if (times) times->push_back(e.timeMs);
+    }
+    return n;
 }
 
 bool inputsAt(const InputTimeline& t, int timeMs, float* steer, float* gas, float* brake) {

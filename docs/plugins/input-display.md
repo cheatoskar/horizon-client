@@ -65,6 +65,10 @@ Log (one line per change, `[input-display]`): `replay: ghost found (clip viewer,
 
 Cost: the events are read once per ghost (again when the store's items, count or head change; after a failed read again after 60 frames), 8 bytes each in memory, sorted per action; each frame a binary search per action. The exe is searched for the id table only when a replay first plays, not at game start. A failed allocation gives no inputs, never an exception into the game.
 
+### In videos and photos (host 0.4.3)
+
+The widget is drawn into TMVS's video export (the MP4 and the game's own AVI) by default: its option **Show in videos** (right-click on the widget, on by default) and **Show in photos** (off by default). The host draws it into each frame of the video in an ImGui context of its own (`HORIZON_PANEL_VIDEO`, ABI 1.13, `plugin-abi.md`). For each video frame the plugin reads the replay again (once per frame, `video_frame()->serial`) and filters the keys on the video's clock instead of the wall clock, so the steady 100 ms of a key press are 100 ms of video even though the export renders slower. A new export (its clock goes back) starts from nothing. On ESWC, Sunrise and Original the widget in a video shows what it shows on screen: no replay inputs there (below).
+
 ### Replays on ESWC, Sunrise, Original (not done)
 
 Static RE of the three exes (no game run). What is known:

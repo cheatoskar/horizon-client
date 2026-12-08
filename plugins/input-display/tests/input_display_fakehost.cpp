@@ -218,6 +218,18 @@ void testTimeline() {
     check(at(t, 7000) == "ok steer=1.00 gas=1.00 brake=0.00", "gas again: " + at(t, 7000));
     check(at(t, -500) == "ok steer=0.00 gas=0.00 brake=0.00", "before the start: nothing");
     check(at(ck::InputTimeline(), 100).find("none") == 0, "no events: no inputs");
+    // respawns (WR Hunter in replays): presses of "Respawn" up to the time; a replay without the action: unknown
+    check(ck::respawnsAt(t, 99999, nullptr) == -1, "no Respawn action in the replay: respawns unknown");
+    {
+        const ck::InputTimeline r = timeline({{100000, "_FakeIsRaceRunning", 1}, {100010, "Accelerate", 1}, {103200, "Respawn", 1},
+                                              {103300, "Respawn", 0}, {108000, "Respawn", 1}, {108050, "Respawn", 0}});
+        std::vector<int> times;
+        check(r.respawnKnown && ck::respawnsAt(r, 3000, &times) == 0 && times.empty(), "before the first respawn: 0");
+        check(ck::respawnsAt(r, 3200, &times) == 1 && times.size() == 1 && times[0] == 3200, "the press counts at its time (3.2 s)");
+        check(ck::respawnsAt(r, 7999, nullptr) == 1 && ck::respawnsAt(r, 9000, &times) == 2 && times[1] == 8000, "the second at 8.0 s; releases don't count");
+        check(ck::respawnsAt(r, -100, nullptr) == 0, "before the start: 0");
+        check(at(r, 3250) == "ok steer=0.00 gas=1.00 brake=0.00", "Respawn changes no control: " + at(r, 3250));
+    }
     // TMInterface's scripted runs: the clock 0xffff later, the marker on a x5 ms
     const ck::InputTimeline s = timeline({{165535, "_FakeIsRaceRunning", 1}, {165545, "Accelerate", 1}, {166545, "SteerLeft", 1}});
     check(at(s, 1100) == "ok steer=-1.00 gas=1.00 brake=0.00", "TMInterface clock offset taken from the start marker: " + at(s, 1100));

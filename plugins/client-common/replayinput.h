@@ -62,7 +62,7 @@ struct ReplayLayout {
 };
 ReplayLayout replayLayout(OffsetFn offsetOf, std::string* log);
 
-enum class InputKind : uint8_t { Other, Accelerate, Brake, Gas, Steer, SteerLeft, SteerRight, RaceRunning, FinishLine, Count };
+enum class InputKind : uint8_t { Other, Accelerate, Brake, Gas, Steer, SteerLeft, SteerRight, RaceRunning, FinishLine, Respawn, Count };
 InputKind inputKind(const std::string& name);
 
 // One event as the game stores it: time (race time + 100000), the value's 24 bits and the action's index in the top byte.
@@ -82,6 +82,7 @@ struct InputTimeline {
     size_t count = 0;            // events kept
     bool analogSteer = false, analogGas = false;
     int finishMs = -1;
+    bool respawnKnown = false;   // the replay's action list has "Respawn" (its presses are the respawns; without it: unknown)
     bool empty() const { return count == 0; }
     const std::vector<KindEvent>& of(InputKind k) const { return kinds[static_cast<int>(k)]; }
 };
@@ -94,6 +95,11 @@ bool makeTimeline(const std::vector<RawEvent>& raw, const std::vector<InputKind>
 // The controls at a race time (game rule above). False before the start (t < 0) or without events.
 // A binary search in each kind's list, not a walk over all events.
 bool inputsAt(const InputTimeline& t, int timeMs, float* steer, float* gas, float* brake);
+
+// The respawns at a race time: presses of "Respawn" (value not 0) at or before timeMs, their times into *times (oldest
+// first, may be NULL). -1 when the replay's actions have no "Respawn" (not known), else the count. The game records the key
+// like any input (TMInterface's "press enter" in a replay's inputs comes from it).
+int respawnsAt(const InputTimeline& t, int timeMs, std::vector<int>* times);
 
 // The inputs of a ghost in memory (its CInputEventsStore). False: no store, no events, it does not look like one,
 // or memory ran out. Never throws.
