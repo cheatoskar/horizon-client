@@ -539,6 +539,32 @@ void testLostToRespawns() {
     check(wrh::fromJson(wrh::toJson(st), &back) && back.runs.size() == 1 && back.runs[0].lost == 2310, "lost time kept in the history");
 }
 
+// A replay's run at its time (the run widgets in replays on TMNF/TMUF): checkpoints up to then, finished at the finish,
+// the respawns pressed up to then. The ghost's list: CP1 10 s, CP2 20 s, finish 30 s; respawns at 12.5 s and 25 s.
+void testReplayRun() {
+    const std::vector<int> cps = {10000, 20000, 30000};
+    const std::vector<int> rs = {12500, 25000};
+    wrh::ReplayRun r = wrh::replayRunAt(cps, -500, rs, 2);
+    check(r.state == 0 && r.live.empty() && r.respawns == 0, "replay run: before the start nothing passed");
+    r = wrh::replayRunAt(cps, 9999, rs, 2);
+    check(r.state == 1 && r.live.empty() && r.nowMs == 9999, "replay run: running, no checkpoint yet");
+    r = wrh::replayRunAt(cps, 10000, rs, 2);
+    check(r.state == 1 && r.live == std::vector<int>{10000}, "replay run: CP1 counts at its time");
+    r = wrh::replayRunAt(cps, 26000, rs, 2);
+    check(r.state == 1 && r.live == std::vector<int>({10000, 20000}) && r.respawns == 2 && r.respawnAt == rs, "replay run: two CPs, two respawns");
+    check(wrh::lostToRespawns(r.live, r.respawnAt) == 2500 + 5000, "replay run: lost time as in a race");
+    r = wrh::replayRunAt(cps, 29999, rs, 2);
+    check(r.state == 1 && r.live.size() == 2, "replay run: the finish is not a checkpoint before it is reached");
+    r = wrh::replayRunAt(cps, 31000, rs, 2);
+    check(r.state == 2 && r.live == cps && r.nowMs == 30000, "replay run: finished at the finish time (the clip runs on)");
+    r = wrh::replayRunAt(cps, 13000, {}, -1);
+    check(r.respawns == -1 && r.respawnAt.empty() && r.live.size() == 1, "replay run: respawns unknown without the Respawn action");
+    r = wrh::replayRunAt({}, 5000, rs, 2);
+    check(r.state == 0 && r.live.empty(), "replay run: no checkpoint list: nothing shown as a run");
+    // backwards in the replay editor: the same answer for the same time
+    check(wrh::replayRunAt(cps, 15000, rs, 2).live == wrh::replayRunAt(cps, 15000, rs, 2).live, "replay run: depends on the time only");
+}
+
 int main() {
     testSplits();
     testCpEvents();
@@ -549,6 +575,7 @@ int main() {
     testNextSite();
     testReplayRequest();
     testLostToRespawns();
+    testReplayRun();
     testRaceButton();
     testRaceGhost();
     printf("wr_hunter_test: %d passed, %d failed\n", g_pass, g_fail);

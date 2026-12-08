@@ -440,4 +440,25 @@ std::string ghostLabel(int rank, const std::string& driver) {
     return rank > 0 ? "#" + std::to_string(rank) + " " + driver : driver;
 }
 
+ReplayRun replayRunAt(const std::vector<int>& cps, int timeMs, const std::vector<int>& respawnTimes, int respawnCount) {
+    ReplayRun r;
+    r.nowMs = timeMs;
+    r.respawns = respawnCount < 0 ? -1 : 0; // counted below, up to the replay's time
+    if (timeMs < 0 || cps.empty()) return r; // before the start (or nothing known): an empty run
+    const int finish = cps.back();
+    if (timeMs >= finish) {
+        r.state = 2;
+        r.live = cps;
+        r.nowMs = finish;
+    } else {
+        r.state = 1;
+        for (size_t i = 0; i + 1 < cps.size() && cps[i] <= timeMs; i++) r.live.push_back(cps[i]);
+    }
+    if (respawnCount >= 0)
+        for (int t : respawnTimes)
+            if (t >= 0 && t <= r.nowMs) r.respawnAt.push_back(t);
+    if (respawnCount >= 0) r.respawns = static_cast<int>(r.respawnAt.size());
+    return r;
+}
+
 } // namespace wrh

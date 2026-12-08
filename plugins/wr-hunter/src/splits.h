@@ -147,6 +147,17 @@ const char* replayFailText(int status, bool bridgeRateLimit, bool notConnected);
 int lostToRespawns(const std::vector<int>& cps, const std::vector<int>& respawns);
 // "-2.31 s from 3 respawns" ("" without respawns)
 std::string lostText(int lostMs, int respawns);
+// The run a replay shows (TMNF/TMUF), at the replay's time: its checkpoint times up to then (the ghost's list, the finish
+// last), finished once the finish time is reached; respawns: the race times of the replay's respawn presses up to then,
+// respawnCount -1 when the replay does not say (no "Respawn" action in its inputs). What the run widgets show in a replay.
+struct ReplayRun {
+    std::vector<int> live;      // checkpoints passed (the finish last once finished)
+    int state = 0;              // 0 before the start, 1 running, 2 finished (as the player's own run)
+    int nowMs = -1;             // the replay's race time
+    std::vector<int> respawnAt; // race time of each respawn so far
+    int respawns = -1;          // so far, -1 unknown
+};
+ReplayRun replayRunAt(const std::vector<int>& cps, int timeMs, const std::vector<int>& respawnTimes, int respawnCount);
 // Where a time would land among the listed times (a listed time equal to it stays ahead). rank 0: no time.
 // atLeast: the time is slower than every listed time and TMX has more, so only "this rank or worse" is known.
 struct TopRank {

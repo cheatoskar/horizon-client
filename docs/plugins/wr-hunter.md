@@ -32,6 +32,13 @@ Panels (see `plugin-abi.md`, Panels):
 
 "Race ghost" is only listed on TMNF and TMUF. In a narrow window (a pop-out, a 640x480 game window) the checkboxes wrap and the History run list drops the respawn column.
 
+## In replays and videos (host 0.4.3)
+
+- **TMNF, TMUF**: in a replay (Replays > View, the replay after a finish, the replay editor, a video being shot) Splits, Checkpoints, Respawns and No respawns follow the replay's ghost instead of hiding. The plugin reads the watched ghost the way Input Display does (the clip viewer or the replay editor, the followed ghost, its time +0x14), its checkpoint list (ghost +0x94, the finish last when it equals the ghost's race time +0xe8) and its recorded `Respawn` presses (the input events, as Input Display reads them). At the replay's time it builds a run (`wrh::replayRunAt`): the checkpoints passed by then, finished at the finish time, the respawns pressed by then. Splits compares that run with my PB and the target as in a race; the PB toast and the PB flash stay off. Respawns shows "Respawns -" when the replay has no `Respawn` action. While a replay's run is shown the widgets are registered without `HORIZON_PANEL_IN_RACE`; when it ends, with it again. No ghost, no checkpoint list, or a ghost whose list does not end at its race time: the widgets stay hidden as before.
+- **ESWC, Sunrise, Original**: hidden in replays as before. The time a replay shows is not found there (see [input-display.md](input-display.md)), so the run at that time cannot be built.
+- **Videos and photos**: Splits and the three run widgets have **Show in videos** on by default, TMX top off; **Show in photos** is off for all. In a video frame the plugin reads the replay once per frame (`video_frame()->serial`), so the widgets show the run at that frame.
+- Not confirmed in my game yet: the ghost's checkpoint list in a replay and the `Respawn` action name are read with the offsets the race's ghosts use (tested on fake memory only).
+
 ## Where the times come from
 
 | Game | Splits and finish | Map UID |
