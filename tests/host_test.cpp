@@ -615,7 +615,7 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
         auto version = reinterpret_cast<U32Fn>(GetProcAddress(host, "HorizonHost_Version"));
         check(uiState && setCapture && version, "handshake exports present");
         if (uiState && setCapture && version) {
-            check(version() == 0x000402u, "HorizonHost_Version = 0.4.2");
+            check(version() == 0x000403u, "HorizonHost_Version = 0.4.3");
             check((uiState() & 1u) != 0, "UI state: menu open");
             if (expectPlugin == 1) check((uiState() & 4u) != 0, "UI state: the sample's Clock window is on screen");
             setCapture(1);
@@ -659,6 +659,25 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
                 const int lit = litPixels();
                 check(lit > 200, "video: the Clock's pixels are in the frame");
                 check(drawVideo(dev, rt, 0, 0, vw + 16, vh, 1, 1566) == -1, "video: a rect outside the target is refused");
+                // host 0.4.3: a part of a larger picture (a hi-res photo's tile): the two halves of the frame add up to it
+                auto drawPart = reinterpret_cast<DrawFn>(GetProcAddress(host, "HorizonHost_DrawVideoWidgetsPart"));
+                check(drawPart != nullptr, "export HorizonHost_DrawVideoWidgetsPart");
+                if (drawPart) {
+                    dev->ColorFill(rt, nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+                    drawVideo(dev, rt, 0, 0, vw, vh, 1, 2000);
+                    const int whole = litPixels();
+                    dev->ColorFill(rt, nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+                    const int a = drawPart(dev, rt, -vw / 2, 0, vw, vh, 1, 2000);
+                    const int left = litPixels(); // the picture's right half, at the target's left
+                    dev->ColorFill(rt, nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+                    const int b = drawPart(dev, rt, vw / 2, 0, vw, vh, 1, 2000);
+                    const int right = litPixels(); // the picture's left half, at the target's right
+                    char line[160];
+                    snprintf(line, sizeof(line), "part: the two halves add up to the frame (%d + %d, whole %d)", left, right, whole);
+                    check(a >= 1 && b >= 1 && whole > 200 && std::abs(left + right - whole) <= whole / 50, line);
+                    check(drawPart(dev, rt, vw, 0, vw, vh, 1, 2000) == -1 && drawPart(dev, rt, 0, -vh, vw, vh, 1, 2000) == -1,
+                          "part: a picture that misses the target is refused");
+                }
                 check(drawVideo(dev, nullptr, 0, 0, vw, vh, 1, 0) == -1 && drawVideo(dev, rt, 0, 0, vw, vh, 7, 0) == -1, "video: bad arguments refused");
                 IDirect3DSurface9* after = nullptr;
                 dev->GetRenderTarget(0, &after);

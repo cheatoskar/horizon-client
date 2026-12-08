@@ -827,7 +827,7 @@ void render(IDirect3DDevice9* dev) {
 }
 
 // The video frame's draw data, laid out on a screen screenW x screenH (the game's height), onto the picture's rect: every
-// vertex and clip rect scaled by s and moved by (x, y); the display becomes the whole target.
+// vertex and clip rect scaled by s and moved by (x, y), the clip rects kept on the target; the display becomes the whole target.
 void placeVideoDrawData(ImDrawData* dd, float s, float x, float y, float targetW, float targetH) {
     for (int n = 0; n < dd->CmdListsCount; n++) {
         ImDrawList* list = dd->CmdLists[n];
@@ -839,6 +839,11 @@ void placeVideoDrawData(ImDrawData* dd, float s, float x, float y, float targetW
         for (int i = 0; i < list->CmdBuffer.Size; i++) {
             ImVec4& c = list->CmdBuffer[i].ClipRect;
             c = ImVec4(c.x * s + x, c.y * s + y, c.z * s + x, c.w * s + y);
+            // a part of a larger picture (a photo's tile): scissor rects stay on the target (empty ones are skipped)
+            c.x = std::max(0.0f, std::min(targetW, c.x));
+            c.y = std::max(0.0f, std::min(targetH, c.y));
+            c.z = std::max(0.0f, std::min(targetW, c.z));
+            c.w = std::max(0.0f, std::min(targetH, c.w));
         }
     }
     dd->DisplayPos = ImVec2(0.0f, 0.0f);
@@ -881,14 +886,20 @@ void renderVideo(IDirect3DDevice9* dev, IDirect3DSurface9* target, ImDrawData* d
 }
 
 // HorizonHost_DrawVideoWidgets. -1: nothing possible now (no overlay, lost device, UI off, wrong thread, bad arguments).
-int drawVideoWidgets(IDirect3DDevice9* dev, IDirect3DSurface9* target, int x, int y, int w, int h, int kind, int timeMs) {
+// part (HorizonHost_DrawVideoWidgetsPart): the rect is a larger picture of which the target shows a part (a tile of a
+// hi-res photo): it may reach past the target's edges, only what falls on the target is drawn.
+int drawVideoWidgets(IDirect3DDevice9* dev, IDirect3DSurface9* target, int x, int y, int w, int h, int kind, int timeMs, bool part) {
     if (!dev || !target || w < 16 || h < 16 || (kind != static_cast<int>(HORIZON_VIDEO_EXPORT) && kind != static_cast<int>(HORIZON_VIDEO_PHOTO)))
         return -1;
     if (!g_ctx || !g_backends || g_lost || g_uiOff || g_videoPass) return -1;
     if (state().mainThread && GetCurrentThreadId() != state().mainThread) return -1;
     D3DSURFACE_DESC desc = {};
     if (FAILED(target->GetDesc(&desc)) || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return -1;
-    if (x < 0 || y < 0 || static_cast<UINT>(x + w) > desc.Width || static_cast<UINT>(y + h) > desc.Height) return -1;
+    if (!part && (x < 0 || y < 0 || static_cast<UINT>(x + w) > desc.Width || static_cast<UINT>(y + h) > desc.Height)) return -1;
+    // a part: at most 64k pixels a side, and it must cover some of the target
+    if (part && (w > 65536 || h > 65536 || x > 65536 || y > 65536 || x < -65536 || y < -65536 || x + w <= 0 || y + h <= 0 ||
+                 x >= static_cast<int>(desc.Width) || y >= static_cast<int>(desc.Height)))
+        return -1;
     ImGuiContext* const before = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(g_ctx);
     ImGuiIO& screen = ImGui::GetIO();
@@ -1492,5 +1503,10 @@ extern "C" __declspec(dllexport) void* __cdecl HorizonHost_BlurNow(void* device,
 // thread, outside or inside BeginScene/EndScene; the device's states and render targets are as before afterwards. Returns
 // how many widgets were drawn (0 none chosen or none on a map), -1 when nothing can be drawn now.
 extern "C" __declspec(dllexport) int __cdecl HorizonHost_DrawVideoWidgets(void* device, void* target, int x, int y, int w, int h, int kind, int time_ms) {
-    return horizon::drawVideoWidgets(static_cast<IDirect3DDevice9*>(device), static_cast<IDirect3DSurface9*>(target), x, y, w, h, kind, time_ms);
+    return horizon::drawVideoWidgets(static_cast<IDirect3DDevice9*>(device), static_cast<IDirect3DSurface9*>(target), x, y, w, h, kind, time_ms, false);
+}
+// Host 0.4.3: the same for a part of a larger picture (a hi-res photo's tile): the widgets laid out on a picture w x h
+// whose top left corner is at x, y of the target (outside it too); only what falls on the target is drawn.
+extern "C" __declspec(dllexport) int __cdecl HorizonHost_DrawVideoWidgetsPart(void* device, void* target, int x, int y, int w, int h, int kind, int time_ms) {
+    return horizon::drawVideoWidgets(static_cast<IDirect3DDevice9*>(device), static_cast<IDirect3DSurface9*>(target), x, y, w, h, kind, time_ms, true);
 }
