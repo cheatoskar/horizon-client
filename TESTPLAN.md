@@ -228,6 +228,15 @@ Im Log suchen: `[legacy-randomizer] widgets of scripts w-clock-clock- hidden for
 3. Ins wieder öffnen: Das Menü bleibt offen, auch nach mehreren Klicks im Spiel vorher. Mit Esc schließen, nochmal öffnen: bleibt offen.
 4. Im Log nach dem Öffnen kein `menu: closed (the menu)` ohne meinen Klick.
 
+## 0.4.3: Replays auf ESWC, Sunrise, Original und Widgets in Aufnahmen (mit TMVS 2.1.1)
+
+1. ESWC, Sunrise, Original: Input Display und WR Hunter an. Replays > einen eigenen Lauf (ein Fahrer) ansehen. Input Display zeigt Lenkung, Gas, Bremse im Takt des Replays; die Run-Widgets (Checkpoints, Respawns, No respawns, Splits) zählen die Checkpoints des Geists mit. Im Log `replay inputs: <Spiel>: replay clock core ... checked` und `replay: plays (replay), ghost found at x s: its inputs shown`. Sunrise/Original zusätzlich im Host-Log `game: a ghost of the app's replay replays: a replay plays` (vorher hieß das "Loading").
+2. Dasselbe im Replay-Editor, auch zurückspulen und pausieren: Eingaben und Checkpoints folgen. Ein Replay mit mehreren Geistern: Input Display sagt "No inputs in replay", die Run-Widgets folgen dem gewählten Geist.
+3. Eigenes Rennen danach: die Widgets zeigen wieder meinen Lauf, nicht den Geist.
+4. TMVS-Video-Export (MP4) eines Replays: Input Display und Run-Widgets im Video, nicht doppelt auf dem Bildschirm. Spiel-AVI mit Codec-Dialog und mit Bewegungsunschärfe (HQ, Motion Blur): Widgets im Video voll deckend, während des Exports auf dem Bildschirm nur einmal.
+5. Hi-Res-Foto (gekachelt) mit einem Widget auf "Show in photos": das Widget steht im großen Foto einmal an seinem Platz, in der richtigen Größe, ohne Kachelkanten.
+6. Instant Replay (TMVS, nicht "Without HUD"): gespeicherter Clip enthält die Widgets mit "Show in videos".
+
 ## Entfernen
 
 `Horizon-Uninstall.cmd` im Spielordner (macht aus `dinput8.chain.dll` wieder `dinput8.dll`), danach den Ordner `horizon` löschen. Oder einfach die Testkopie löschen.
