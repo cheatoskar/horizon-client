@@ -45,16 +45,62 @@ bool g_idsTried = false;
 ck::ReplayWatcher::Stage g_loggedStage = ck::ReplayWatcher::Stage::None;
 uintptr_t g_loggedGhost = 0;
 bool g_loggedInputs = false;
+ck::ReplayWatcher::NoInputs g_loggedWhy = ck::ReplayWatcher::NoInputs::Shown;
+
+// Which path the shown replay's inputs came from, or why there are none (the next test's log tells).
+void logReplayInputs(const char* from, double sec) {
+    using Why = ck::ReplayWatcher::NoInputs;
+    const ck::ReplayWatcher::Source& src = g_replay->source();
+    // the store: on the ghost (Forever) or on the replay record (ESWC/Sunrise/Original: the ghosts' tick never reads inputs)
+    const char* where = g_replay->legacy() ? "the replay record's input store" : "the ghost's input store";
+    const unsigned owner = static_cast<unsigned>(src.owner);
+    if (g_replay->watching()) {
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events, from %s %08x +0x%x)", from,
+                    sec, static_cast<unsigned>(g_replay->timeline().count), where, owner, src.offset);
+        return;
+    }
+    switch (g_replay->noInputs()) {
+    case Why::NoEvents:
+        if (g_replay->legacy())
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                        "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has none (record %08x: EventsDuration %u, 1 ghost). "
+                        "The game's own Autosaves never keep inputs; My Replays files (Save replay, Autosave & Login-Fix) do",
+                        from, sec, owner, static_cast<unsigned>(src.duration));
+        else
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x is empty", from, sec, where,
+                        owner, src.offset);
+        break;
+    case Why::ManyGhosts:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                    "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has %d ghosts (EventsDuration %u; the game keeps inputs only "
+                    "for one)",
+                    from, sec, src.ghosts, static_cast<unsigned>(src.duration));
+        break;
+    case Why::NoNames:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs yet, the action names are not known", from, sec);
+        break;
+    default:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                    "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x does not read (count %u, items %08x, capacity %u, "
+                    "head %u, %u actions, %u known; EventsDuration %u)",
+                    from, sec, where, owner, src.offset, static_cast<unsigned>(src.count), static_cast<unsigned>(src.items),
+                    static_cast<unsigned>(src.capacity), static_cast<unsigned>(src.head), static_cast<unsigned>(src.actions),
+                    static_cast<unsigned>(src.known), static_cast<unsigned>(src.duration));
+        break;
+    }
+}
 
 void logReplayStage() {
     using Stage = ck::ReplayWatcher::Stage;
     const Stage st = g_replay->stage();
     const uintptr_t ghost = g_replay->seenGhost();
     const bool inputs = g_replay->watching();
-    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs) return;
+    const ck::ReplayWatcher::NoInputs why = g_replay->noInputs();
+    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs && why == g_loggedWhy) return;
     g_loggedStage = st;
     g_loggedGhost = ghost;
     g_loggedInputs = inputs;
+    g_loggedWhy = why;
     const char* from = g_replay->editor() ? "replay editor" : g_replay->legacy() ? "replay" : "clip viewer";
     const double sec = g_replay->seenTime() / 1000.0;
     switch (st) {
@@ -72,11 +118,7 @@ void logReplayStage() {
         g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found (%s, at %.2f s), its time does not move: nothing shown until it does", from, sec);
         break;
     case Stage::Playing:
-        if (inputs)
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events)", from, sec,
-                        static_cast<unsigned>(g_replay->timeline().count));
-        else
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs read from it", from, sec);
+        logReplayInputs(from, sec);
         break;
     }
 }
@@ -415,7 +457,12 @@ void drawController(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, flo
 
 // Why nothing is shown (the menu's "Now" and the dimmed widget).
 const char* whyEmpty() {
-    if (g_replay && g_replay->playing()) return "No inputs in replay";
+    if (g_replay && g_replay->playing()) {
+        // ESWC/Sunrise/Original: a replay saved without inputs (the game's Autosaves), or one with several ghosts
+        if (g_replay->legacy() && g_replay->noInputs() == ck::ReplayWatcher::NoInputs::NoEvents) return "Replay saved without inputs";
+        if (g_replay->noInputs() == ck::ReplayWatcher::NoInputs::ManyGhosts) return "No inputs: several ghosts";
+        return "No inputs in replay";
+    }
     return g_s->inRace ? "No data" : "Waiting for race";
 }
 

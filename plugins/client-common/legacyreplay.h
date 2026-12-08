@@ -22,6 +22,10 @@
 //   last; my ESWC replay "Track 09": 12670, 21470, 31850, 50900, 61410 = its RaceTime).
 // - The replay that is open: CConstructionGame.ReplayRecord (CConstructionReplayRecord), its Ghosts; its inputs
 //   (only with one ghost) behind EventsDuration, times race time + 100000 (docs/plugins/input-display.md).
+// - Playback never reads the inputs: the tick's body (ESWC 0x009e3190, Sunrise 0x005212c0, Original 0x00520d60) hands
+//   two samples from ghost +0x44 to the ReplayMobil's vtable +0x124 (ESWC CSceneToyVehicle 0x00615470), which sets the
+//   car's look, not InputSteer/Gas/Brake. The games' own Autosaves are saved with EventsDuration 0 and no events (all of
+//   mine, 2026-12-08): such a replay has no inputs to show.
 #pragma once
 
 #include <cstdint>

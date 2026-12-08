@@ -331,6 +331,8 @@ void runReplay(uint32_t game, const char* name) {
           "logged: the viewer's ghost found before its time moved");
     check(chost::logs.find("replay: plays (clip viewer), ghost found at 1.30 s: its inputs shown (") != std::string::npos,
           "logged: the replay plays, its inputs shown");
+    check(chost::logs.find("events, from the ghost's input store ") != std::string::npos && chost::logs.find(" +0x110)") != std::string::npos,
+          "logged: the inputs' path (the ghost's store at +0x110)");
     s = stateAfter(6000);
     check(s.find("steer=1.00 gas=1.00 brake=1.00") != std::string::npos, "later in the replay: " + s);
     s = stateAfter(1300); // the replay editor's clock goes back too
@@ -358,6 +360,9 @@ void runReplay(uint32_t game, const char* name) {
     play({{}}, false, 0);
     s = stateAfter(1300);
     check(s.find("car=0") == 0 && s.find("replay=1") != std::string::npos, "a replay without inputs shows nothing: " + s);
+    check(chost::logs.find("ghost found at 1.30 s: no inputs, the ghost's input store ") != std::string::npos &&
+              chost::logs.find("+0x110 is empty") != std::string::npos,
+          "logged: the ghost's store is empty");
     // the replay editor
     play({kTas}, true, 0);
     s = stateAfter(2000);
@@ -435,6 +440,8 @@ void runReplay(uint32_t game, const char* name) {
     poke(store + 0x2c, 0);
     s = stateAfter(1300);
     check(s.find("car=0") == 0 && s.find("replay=1") != std::string::npos, "inputs not readable: none: " + s);
+    check(chost::logs.find("+0x110 does not read (count ") != std::string::npos && chost::logs.find(", 0 actions, 0 known;") != std::string::npos,
+          "logged: the store does not read, with its header");
     poke(store + 0x2c, nIds);
     for (int i = 0; i < ck::ReplayWatcher::kRetryPolls + 2; i++) s = stateAfter(1301 + i);
     check(s.find("car=1") == 0 && s.find("steer=-1.00 gas=1.00") != std::string::npos, "read again after a failure: " + s);
@@ -664,6 +671,8 @@ void testLegacyReplay() {
         r.poll(w.m, w.ids, w.app);
         check(r.playing() && r.editor() && r.ghost() == w.ghosts[1] && r.timeMs() == 4000 && !r.watching(),
               "replay editor: its GhostRefIndex ghost at once, no inputs with two ghosts");
+        check(r.noInputs() == ck::ReplayWatcher::NoInputs::ManyGhosts && r.source().ghosts == 2 && r.source().duration == 0,
+              "two ghosts: said so (2 ghosts, EventsDuration 0)");
         w.m.u32(w.editor + 0x13c, 0xffffffffu);
         r.poll(w.m, w.ids, w.app);
         check(r.playing() && r.ghost() == w.ghosts[0], "no followed ghost: the first that replays");
@@ -678,6 +687,50 @@ void testLegacyReplay() {
         z.setNow(7000);
         q.poll(z.m, z.ids, z.app);
         check(L.ok && L.replayTick == 0x109e3140 && q.playing() && q.timeMs() == 5000, "an exe at another base: the tick moved with it");
+    }
+    {
+        // a replay file without inputs: the games' own Autosaves (Replays\Autosaves\<login>_<map>.Replay.Gbx) are written
+        // with EventsDuration 0 and no events (all of mine in ESWC, Sunrise and Original); the loader then reads no store
+        using Why = ck::ReplayWatcher::NoInputs;
+        LegacyWorld w;
+        w.build(1);
+        w.m.u32(w.record + 0x6c, 0);
+        w.m.u32(w.record + 0x70, 0);
+        ck::ReplayWatcher r(w.layout());
+        r.poll(w.m, w.ids, w.app);
+        w.setNow(6000);
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing() && r.timeMs() == 4000 && !r.watching() && r.noInputs() == Why::NoEvents && r.source().duration == 0 &&
+                  r.source().ghosts == 1 && r.source().owner == w.record && r.source().offset == 0x70,
+              "an autosave (EventsDuration 0, one ghost): plays, no inputs, said why");
+        // the same replay saved with "Save replay" (My Replays): its inputs, from the record's store at +0x70
+        w.m.u32(w.record + 0x6c, 61500);
+        w.m.u32(w.record + 0x70, 5);
+        w.setNow(7000);
+        r.poll(w.m, w.ids, w.app);
+        check(r.watching() && r.noInputs() == Why::Shown && r.source().owner == w.record && r.source().offset == 0x70 && r.source().count == 5 &&
+                  r.source().duration == 61500 && legacyCar(r) == "ok steer=-1.00 gas=1.00 brake=0.00",
+              "a saved replay with inputs: shown at 5.00 s (left and gas), from the record's store (+0x70): " + legacyCar(r));
+        // a store whose header does not fit (capacity below count): not read, its header kept for the log
+        LegacyWorld z;
+        z.build(1);
+        z.m.u32(z.record + 0x70 + 8, 3);
+        ck::ReplayWatcher q(z.layout());
+        q.poll(z.m, z.ids, z.app);
+        z.setNow(6000);
+        q.poll(z.m, z.ids, z.app);
+        check(q.playing() && !q.watching() && q.noInputs() == Why::Unreadable && q.source().count == 5 && q.source().capacity == 3 &&
+                  q.source().actions == 5 && q.source().known == 5,
+              "a store that does not read: no inputs, its header for the log (count 5, capacity 3, 5 known names)");
+        // without the id table: not yet
+        LegacyWorld y;
+        y.build(1);
+        ck::ReplayWatcher u(y.layout());
+        const ck::IdTable none;
+        u.poll(y.m, none, y.app);
+        y.setNow(6000);
+        u.poll(y.m, none, y.app);
+        check(u.playing() && !u.watching() && u.noInputs() == Why::NoNames, "no id table yet: no inputs, the names not known");
     }
 }
 } // namespace

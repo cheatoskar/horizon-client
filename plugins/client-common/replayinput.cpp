@@ -290,6 +290,25 @@ void ReplayWatcher::poll(Mem& m, const IdTable& ids, uintptr_t app) {
     }
 }
 
+// The store's header and (names) how many of its action names are known inputs, into source_ (for the log). Never throws.
+void ReplayWatcher::describeStore(Mem& m, const IdTable& ids, uintptr_t owner, int offset, bool names) {
+    source_.owner = owner;
+    source_.offset = offset;
+    const uintptr_t store = owner + static_cast<uintptr_t>(offset);
+    Source& s = source_;
+    s.count = s.items = s.capacity = s.head = s.actions = s.known = 0;
+    m.get(store, &s.count);
+    m.get(store + 4, &s.items);
+    m.get(store + 8, &s.capacity);
+    m.get(store + 0xc, &s.head);
+    uint32_t idItems = 0;
+    if (!m.get(store + 0x2c, &s.actions) || !m.get(store + 0x30, &idItems) || s.actions > kMaxActions || idItems <= 0x10000u || !names || !ids.ok()) return;
+    for (uint32_t i = 0; i < s.actions; i++) {
+        uint32_t id = 0;
+        if (m.get(idItems + i * 4u, &id) && inputKind(idName(m, ids, id)) != InputKind::Other) s.known++;
+    }
+}
+
 // The inputs of owner (a ghost, or on the 2006 engine the replay record) from its store, read again when the store changes.
 bool ReplayWatcher::readInputs(Mem& m, const IdTable& ids, uintptr_t owner, uintptr_t store) {
     uint32_t count = 0, items = 0, head = 0;
@@ -379,15 +398,35 @@ void ReplayWatcher::pollLegacy(Mem& m, const IdTable& ids, uintptr_t app) {
     playing_ = true;
     ghost_ = ghost;
     timeMs_ = t;
+    // The inputs: only on the record (the ghost tick never reads them, it moves the car from the ghost's samples: ESWC
+    // 0x009e3190, Sunrise 0x005212c0, Original 0x00520d60 -> ReplayMobil vtable +0x124, legacyreplay.h). A replay file
+    // without them (the games' own Autosaves: EventsDuration 0) has none to show.
+    const int storeOff = LL_.recordEvents + 4;
     uint32_t duration = 0;
-    if (n != 1 || !m.get(record + static_cast<uintptr_t>(LL_.recordEvents), &duration) || duration == 0) return;
+    m.get(record + static_cast<uintptr_t>(LL_.recordEvents), &duration);
+    source_.ghosts = static_cast<int>(n);
+    source_.duration = duration;
+    describeStore(m, ids, record, storeOff, false);
+    if (n != 1) {
+        noInputs_ = NoInputs::ManyGhosts;
+        return;
+    }
+    if (duration == 0) {
+        noInputs_ = NoInputs::NoEvents;
+        return;
+    }
     if (!ids.ok()) {
+        noInputs_ = NoInputs::NoNames;
         cachedGhost_ = 0;
         return;
     }
-    if (!readInputs(m, ids, record, record + static_cast<uintptr_t>(LL_.recordEvents) + 4)) return;
     float s = 0, g = 0, b = 0;
-    if (!inputsAt(timeline_, t, &s, &g, &b)) return;
+    if (!readInputs(m, ids, record, record + static_cast<uintptr_t>(storeOff)) || !inputsAt(timeline_, t, &s, &g, &b)) {
+        noInputs_ = source_.count == 0 ? NoInputs::NoEvents : NoInputs::Unreadable;
+        if (noInputs_ == NoInputs::Unreadable) describeStore(m, ids, record, storeOff, true);
+        return;
+    }
+    noInputs_ = NoInputs::Shown;
     car_.ok = true;
     car_.steer = s;
     car_.gas = g;
@@ -423,6 +462,8 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     status_ = -1;
     seenGhost_ = 0;
     seenTime_ = -1;
+    noInputs_ = NoInputs::Shown;
+    source_ = Source();
     if (legacy_) {
         pollLegacy(m, ids, app);
         return;
@@ -472,13 +513,18 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     playing_ = true;
     ghost_ = ghost;
     timeMs_ = t;
+    describeStore(m, ids, ghost, L_.ghostInputs, false);
     if (!ids.ok()) {
+        noInputs_ = NoInputs::NoNames;
         cachedGhost_ = 0; // read once the names can be resolved
         return;
     }
-    if (!readInputs(m, ids, ghost, ghost + static_cast<uintptr_t>(L_.ghostInputs))) return;
     float s = 0, g = 0, b = 0;
-    if (!inputsAt(timeline_, t, &s, &g, &b)) return;
+    if (!readInputs(m, ids, ghost, ghost + static_cast<uintptr_t>(L_.ghostInputs)) || !inputsAt(timeline_, t, &s, &g, &b)) {
+        noInputs_ = source_.count == 0 ? NoInputs::NoEvents : NoInputs::Unreadable;
+        if (noInputs_ == NoInputs::Unreadable) describeStore(m, ids, ghost, L_.ghostInputs, true);
+        return;
+    }
     car_.ok = true;
     car_.steer = s;
     car_.gas = g;

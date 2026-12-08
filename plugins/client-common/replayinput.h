@@ -153,6 +153,21 @@ public:
     int viewerStatus() const { return status_; } // the viewer's ViewerStatus at the last poll (-1: no viewer)
     uintptr_t seenGhost() const { return seenGhost_; } // Waiting/Playing: the ghost found and its time
     int seenTime() const { return seenTime_; }
+    // Why a replay that plays shows no inputs (read with playing(); Shown: they are shown): the action names cannot be
+    // resolved yet, the replay holds no events (ESWC/Sunrise/Original: EventsDuration 0, what the games' own
+    // Autosaves always have), more than one ghost (those games keep inputs only for one), or a store that does not read.
+    enum class NoInputs { Shown, NoNames, NoEvents, ManyGhosts, Unreadable };
+    NoInputs noInputs() const { return noInputs_; }
+    // Where the inputs come from (or were looked for) at the last poll, for the plugin's log.
+    struct Source {
+        uintptr_t owner = 0;     // the ghost (Forever) or the replay record (ESWC/Sunrise/Original)
+        int offset = -1;         // the input store's offset in owner
+        int ghosts = 0;          // ESWC/Sunrise/Original: the record's ghosts
+        uint32_t duration = 0;   // ESWC/Sunrise/Original: the record's EventsDuration
+        uint32_t count = 0, items = 0, capacity = 0, head = 0, actions = 0; // the store's header
+        uint32_t known = 0;      // action names that resolve to a known input (counted only when the store did not read)
+    };
+    const Source& source() const { return source_; }
 
     // The viewer counts as playing once its ghost's time moved, and no longer after it stood still this many polls
     // in a row (a viewer the game did not release, a paused game). The replay editor may stand still.
@@ -166,7 +181,10 @@ private:
     bool readInputs(Mem& m, const IdTable& ids, uintptr_t owner, uintptr_t store);
     uintptr_t pickGhost(Mem& m, uintptr_t clip);
     bool ghostWithInputs(Mem& m, uintptr_t ghost);
+    void describeStore(Mem& m, const IdTable& ids, uintptr_t owner, int offset, bool names);
     ReplayLayout L_;
+    NoInputs noInputs_ = NoInputs::Shown;
+    Source source_;
     bool legacy_ = false;
     LegacyReplayLayout LL_;
     Stage stage_ = Stage::None;
