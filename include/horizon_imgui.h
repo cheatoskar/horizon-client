@@ -31,6 +31,29 @@ inline bool horizon_imgui_attach(const HorizonHostApi* host) {
     return ImGui::GetCurrentContext() != nullptr;
 }
 
+// ABI 1.13: put one at the top of a panel's draw (HORIZON_PANEL_VIDEO). While the host draws widgets into a video's
+// frame it makes an ImGui context of that frame current; this plugin's copy of Dear ImGui still points at the screen's
+// context set by horizon_imgui_attach. The scope draws into the context the host names now and switches back at its end.
+// Cheap (one call into the host); on a host before 1.13 it changes nothing.
+struct HorizonImGuiFrame {
+    ImGuiContext* previous;
+    explicit HorizonImGuiFrame(const HorizonHostApi* host) : previous(ImGui::GetCurrentContext()) {
+        ImGuiContext* now = host && host->imgui_context ? static_cast<ImGuiContext*>(host->imgui_context()) : nullptr;
+        if (now && now != previous) ImGui::SetCurrentContext(now);
+    }
+    ~HorizonImGuiFrame() {
+        if (ImGui::GetCurrentContext() != previous) ImGui::SetCurrentContext(previous);
+    }
+    HorizonImGuiFrame(const HorizonImGuiFrame&) = delete;
+    HorizonImGuiFrame& operator=(const HorizonImGuiFrame&) = delete;
+};
+
+// ABI 1.13: the video frame the host draws into right now, NULL on screen (and on hosts before 1.13).
+inline const HorizonVideoFrame* horizon_video_frame(const HorizonHostApi* host) {
+    if (!host || host->abi_minor < 13 || host->size < offsetof(HorizonHostApi, video_frame) + sizeof(void*) || !host->video_frame) return nullptr;
+    return host->video_frame();
+}
+
 // ImVec4 from a host style colour.
 inline ImVec4 horizon_color(const HorizonColor& c) { return ImVec4(c.r, c.g, c.b, c.a); }
 

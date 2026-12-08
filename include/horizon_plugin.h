@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 #define HORIZON_ABI 1
-#define HORIZON_ABI_MINOR 12 /* 1: create_texture_rgba, release_texture, save_replay
+#define HORIZON_ABI_MINOR 13 /* 1: create_texture_rgba, release_texture, save_replay
                                2: panels (register_panel ...), host flags (capture)
                                3: open_page, toasts (notify), the TM Horizon bridge (bridge_request,
                                   bridge_state), HorizonDeviceCallbacks.post_present
@@ -47,7 +47,9 @@ extern "C" {
                               10: HORIZON_HOST_FLAG_PHOTO (photo mode: every widget hidden), HORIZON_PANEL_ON_MAP,
                                   HorizonStyle.widget_alpha and .card, export HorizonHost_SetPhotoMode
                               11: HorizonGameInfo.variant and .install_folder (Nations or United Forever)
-                              12: HORIZON_PANEL_IN_RACE (an ON_MAP widget hidden in replays too) */
+                              12: HORIZON_PANEL_IN_RACE (an ON_MAP widget hidden in replays too)
+                              13: widgets in videos and photos: HORIZON_PANEL_VIDEO, HORIZON_PANEL_VIDEO_ON,
+                                  video_frame (HorizonVideoFrame), export HorizonHost_DrawVideoWidgets */
 
 /* Dear ImGui version the host is built with (IMGUI_VERSION_NUM). Plugins that draw must be built
  * with exactly this version (default imconfig.h) and attach to the host's context, see
@@ -166,6 +168,14 @@ typedef enum HorizonEventType {
 #define HORIZON_PANEL_IN_RACE 0x80u /* ABI minor 12, with HUD and ON_MAP: not in a replay either (replay viewer, replay
                                        editor, video), for a widget that counts the player's own run. Older hosts ignore
                                        it (ON_MAP alone then) */
+#define HORIZON_PANEL_VIDEO 0x100u /* ABI minor 13, with HUD: the widget can be drawn into a video's frames and into photos
+                                      (TMVS's video export and photo mode call HorizonHost_DrawVideoWidgets). The player then
+                                      has "Show in videos" and "Show in photos" on it (both off unless HORIZON_PANEL_VIDEO_ON).
+                                      The promise behind the bit: draw opens with HorizonImGuiFrame (horizon_imgui.h), so it
+                                      draws into the context host->imgui_context() names at that moment (the video frame's
+                                      own), and it shows the game's state at that moment, not one counted in real time
+                                      (video_frame() tells a video frame and its clock). Older hosts ignore it */
+#define HORIZON_PANEL_VIDEO_ON 0x200u /* ABI minor 13, with VIDEO: "Show in videos" starts on (a player's own choice stays) */
 #define HORIZON_PANEL_OWN_TABS 0x20u /* ABI minor 9: the plugin draws its own navigation between its pages (e.g. round
                                         icon tabs). Set on any panel of the plugin: in Stadium the host then draws no
                                         tab strip on the plugin's page, only the panel picked last (select_panel,
@@ -404,6 +414,23 @@ typedef struct HorizonUiMetrics {
     float page_w, page_h;        /* room for a plugin page inside the menu card, pixels (0 before a page was drawn) */
 } HorizonUiMetrics;
 
+/* ------------------------------------------------------------------ video frames (ABI minor 13) - */
+/* A video's frame or a photo the host draws widgets into (HORIZON_PANEL_VIDEO). The host lays the widgets out on a
+ * screen as tall as the game's and as wide as the picture's aspect, at their places there, then scales the result to
+ * the picture: a widget keeps its edge and its size relative to the picture's height. */
+#define HORIZON_VIDEO_EXPORT 1u /* a frame of an exported video */
+#define HORIZON_VIDEO_PHOTO  2u /* a photo (TMVS photo mode) */
+
+typedef struct HorizonVideoFrame {
+    uint32_t size;               /* sizeof(HorizonVideoFrame) of the host */
+    uint32_t kind;               /* HORIZON_VIDEO_* */
+    uint32_t serial;             /* counts up by one for each frame the host draws into: read the game once per serial */
+    int32_t time_ms;             /* the video's clock (ms, steps by one frame per frame however slowly it renders);
+                                    -1 for a photo. Use it for anything animated instead of the wall clock */
+    float width, height;         /* the picture's size in pixels */
+    float scale;                 /* the picture's height / the game window's height */
+} HorizonVideoFrame;
+
 /* ------------------------------------------------------------------ device access --------------- */
 /* For HORIZON_CAP_DEVICE plugins. All pointers are IDirect3DDevice9* / D3DPRESENT_PARAMETERS* passed
  * as void* so this header needs no d3d9.h. Order per frame: device plugins' pre_present -> host
@@ -577,6 +604,11 @@ typedef struct HorizonHostApi {
      * Stadium, the page shows it. The menu stays as it is (closed: the page opens on it next time). Already
      * shown: nothing happens. HORIZON_ERR_INVALID_ARG for a key the plugin has no panel for. Game thread. */
     HorizonResult (HORIZON_CALL* select_panel)(HorizonPluginHandle plugin, const char* panel_key);
+
+    /* ---- ABI minor 13 (check host->abi_minor >= 13, or host->size, before use) -------------------- */
+    /* While the host draws widgets into a video's frame or a photo (HORIZON_PANEL_VIDEO): that frame. NULL at every other
+     * time, also while the same panel is drawn on screen. Game thread. */
+    const HorizonVideoFrame* (HORIZON_CALL* video_frame)(void);
 } HorizonHostApi;
 
 /* ------------------------------------------------------------------ plugin exports --------------- */

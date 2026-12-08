@@ -79,12 +79,20 @@ void HORIZON_CALL drawEvents(void*) {
 }
 
 // Panel "Clock": a small HUD window (starts popped out and stays with the menu closed).
+// HORIZON_PANEL_VIDEO (ABI 1.13): the host may call this for a video's frame too. HorizonImGuiFrame draws into the context
+// the host names now; in a video the clock shows the video's time, not the time of day it was rendered at.
 void HORIZON_CALL drawClock(void*) {
+    HorizonImGuiFrame frame(g_host);
     char text[16];
-    const time_t now = time(nullptr);
-    struct tm local;
-    localtime_s(&local, &now);
-    strftime(text, sizeof(text), "%H:%M:%S", &local);
+    if (const HorizonVideoFrame* video = horizon_video_frame(g_host)) {
+        const int ms = video->time_ms < 0 ? 0 : video->time_ms;
+        snprintf(text, sizeof(text), "%d:%02d.%d", ms / 60000, ms / 1000 % 60, ms / 100 % 10);
+    } else {
+        const time_t now = time(nullptr);
+        struct tm local;
+        localtime_s(&local, &now);
+        strftime(text, sizeof(text), "%H:%M:%S", &local);
+    }
     ImGui::TextUnformatted(text);
     const int last = (g_lineNext - 1 + kMaxLines) % kMaxLines;
     ImGui::TextDisabled("%s", g_lineCount ? g_lines[last] : "waiting");
@@ -158,7 +166,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         clock.key = "clock";
         clock.title = "Clock";
         clock.icon = HZ_ICON_TIMER;
-        clock.flags = HORIZON_PANEL_HUD;
+        clock.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_VIDEO | HORIZON_PANEL_VIDEO_ON; // in videos too (ABI 1.13; older hosts ignore it)
         clock.draw = drawClock;
         clock.default_x = 0.82f;
         clock.default_y = 0.08f; // w/h 0: the window fits its content

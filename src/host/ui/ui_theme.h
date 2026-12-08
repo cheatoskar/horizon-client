@@ -287,6 +287,20 @@ inline bool panelHiddenOffMap(uint32_t flags, bool menuOpen, bool layout, int st
     if ((flags & HORIZON_PANEL_IN_RACE) && state == HORIZON_STATE_REPLAY) return true;
     return !onMapState(state);
 }
+// HORIZON_PANEL_VIDEO (ABI 1.13): "Show in videos" for a player who never set it: the plugin's VIDEO_ON, or on when the
+// player had switched "Hide in photos and videos" off before 1.13 (the widget stayed in his captures).
+inline bool panelVideoDefault(uint32_t flags, bool shownInCapturesBefore) {
+    if (!(flags & HORIZON_PANEL_VIDEO)) return false;
+    return (flags & HORIZON_PANEL_VIDEO_ON) != 0 || shownInCapturesBefore;
+}
+// Whether a panel goes into a video frame / photo (kind HORIZON_VIDEO_*): a HUD panel that can (VIDEO), chosen for that kind,
+// on screen as a widget (popped out, kept open, not minimised). Being usable, not suspended and on a map is checked as on screen.
+inline bool panelInVideo(uint32_t flags, uint32_t kind, bool inVideo, bool inPhoto, bool widget, bool minimized) {
+    if (!(flags & HORIZON_PANEL_HUD) || !(flags & HORIZON_PANEL_VIDEO) || !widget || minimized) return false;
+    if (kind == HORIZON_VIDEO_EXPORT) return inVideo;
+    if (kind == HORIZON_VIDEO_PHOTO) return inPhoto;
+    return false;
+}
 inline bool welcomeWantedVersion(int seenVersion) { return seenVersion < kWelcomeVersion; }
 
 } // namespace ui

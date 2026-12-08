@@ -415,6 +415,7 @@ int32_t HORIZON_CALL apiBridgeState() { return bridgeState(); }
 
 // ---- ABI minor 4: menu size and content scale
 const HorizonUiMetrics* HORIZON_CALL apiUiMetrics() { return hostUiMetrics(); }
+const HorizonVideoFrame* HORIZON_CALL apiVideoFrame() { return hostVideoFrame(); } // ABI minor 13
 
 // ---- ABI minor 5: other plugins' widgets hidden for a while
 HorizonResult HORIZON_CALL apiSuspendWidgets(HorizonPluginHandle h, const char* pluginId, const char* keyPrefix, int32_t on) {
@@ -481,6 +482,7 @@ void fillApi(Plugin* p) {
     a.ui_metrics = &apiUiMetrics;
     a.suspend_widgets = &apiSuspendWidgets;
     a.select_panel = &apiSelectPanel;
+    a.video_frame = &apiVideoFrame;
 }
 
 // ---------------------------------------------------------------- loading

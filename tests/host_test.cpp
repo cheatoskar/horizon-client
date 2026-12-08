@@ -625,6 +625,53 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
             dev->Present(nullptr, nullptr, nullptr, nullptr);
             check((uiState() & 1u) != 0, "menu back after capture");
         }
+        // ABI 1.13: the widgets chosen for videos drawn into a frame of another size than the window (an export)
+        using DrawFn = int(__cdecl*)(void*, void*, int, int, int, int, int, int);
+        auto drawVideo = reinterpret_cast<DrawFn>(GetProcAddress(host, "HorizonHost_DrawVideoWidgets"));
+        check(drawVideo != nullptr, "export HorizonHost_DrawVideoWidgets");
+        if (drawVideo && expectPlugin == 1) {
+            IDirect3DSurface9* rt = nullptr;
+            IDirect3DSurface9* sys = nullptr;
+            const int vw = 1280, vh = 720;
+            check(SUCCEEDED(dev->CreateRenderTarget(vw, vh, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) && rt, "video: a 1280x720 target");
+            check(SUCCEEDED(dev->CreateOffscreenPlainSurface(vw, vh, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys, "video: its read-back");
+            auto litPixels = [&]() {
+                int lit = 0;
+                D3DLOCKED_RECT lr = {};
+                if (FAILED(dev->GetRenderTargetData(rt, sys)) || FAILED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) return -1;
+                for (int y = 0; y < vh; y++) {
+                    const uint32_t* row = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(lr.pBits) + y * lr.Pitch);
+                    for (int x = 0; x < vw; x++)
+                        if ((row[x] & 0x00ffffffu) != 0) lit++;
+                }
+                sys->UnlockRect();
+                return lit;
+            };
+            if (rt && sys) {
+                IDirect3DSurface9* back = nullptr;
+                dev->GetRenderTarget(0, &back);
+                dev->ColorFill(rt, nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+                check(drawVideo(dev, rt, 0, 0, vw, vh, 2, -1) == 0, "photo: the sample's Clock is not in photos by default");
+                check(litPixels() == 0, "photo: nothing drawn");
+                const int drawn = drawVideo(dev, rt, 0, 0, vw, vh, 1, 1500);
+                check(drawn >= 1, "video: the sample's Clock (Show in videos by default) drawn into the frame");
+                check(drawVideo(dev, rt, 0, 0, vw, vh, 1, 1533) >= 1, "video: and into the next frame");
+                const int lit = litPixels();
+                check(lit > 200, "video: the Clock's pixels are in the frame");
+                check(drawVideo(dev, rt, 0, 0, vw + 16, vh, 1, 1566) == -1, "video: a rect outside the target is refused");
+                check(drawVideo(dev, nullptr, 0, 0, vw, vh, 1, 0) == -1 && drawVideo(dev, rt, 0, 0, vw, vh, 7, 0) == -1, "video: bad arguments refused");
+                IDirect3DSurface9* after = nullptr;
+                dev->GetRenderTarget(0, &after);
+                check(after == back, "video: the device's render target is as before");
+                if (after) after->Release();
+                if (back) back->Release();
+                frames(3);
+                check((uiState() & 1u) != 0 && (uiState() & 4u) != 0, "video: the screen's menu and the Clock window still drawn afterwards");
+                check(has(hostLog(dir), "video: widgets drawn into"), "video: logged once");
+            }
+            if (sys) sys->Release();
+            if (rt) rt->Release();
+        }
     }
     if (g_crash) {
         // the plugins: crashmenu threw in DrawMenu (its page is open), crashoverlay in DrawOverlay

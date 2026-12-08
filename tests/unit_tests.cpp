@@ -41,7 +41,7 @@
 // (open_page, notify, bridge_request, bridge_state; post_present at the end of the device callbacks).
 // ABI12_* are the sizes the 1.2 test plugin (tests/abi12) is built with.
 static_assert(sizeof(void*) == 4, "the plugin ABI is 32-bit x86");
-static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 12, "ABI 1.12");
+static_assert(HORIZON_ABI == 1 && HORIZON_ABI_MINOR == 13, "ABI 1.13");
 static_assert(offsetof(HorizonGameInfo, variant) == offsetof(HorizonGameInfo, safe_mode) + 4 && sizeof(HorizonGameInfo) == offsetof(HorizonGameInfo, variant) + 8,
               "1.11 appends variant and install_folder to HorizonGameInfo");
 // ABI 1.8 themes: HorizonStyle grows at the end; the 1.7 style ended with font_mono at 240 bytes.
@@ -58,9 +58,20 @@ static_assert(offsetof(HorizonPanelDef, default_bg) == offsetof(HorizonPanelDef,
 static_assert(HORIZON_PANEL_ON_MAP == 0x40u && (HORIZON_PANEL_ON_MAP & (HORIZON_PANEL_OWN_TABS | HORIZON_PANEL_SQUARE | HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_START_HIDDEN | HORIZON_PANEL_HUD | HORIZON_PANEL_MENU_PAGE)) == 0, "ABI 1.10 panel flag");
 static_assert(HORIZON_MENU_FULLSCREEN == 0x01u && HORIZON_MENU_BLUR == 0x02u, "ABI 1.9 menu flags");
 static_assert(HORIZON_THEME_STADIUM == 0u && HORIZON_THEME_EXCHANGE == 1u && HORIZON_THEME_CLASSIC == 2u, "ABI 1.9: theme values");
-static_assert(offsetof(HorizonHostApi, select_panel) == offsetof(HorizonHostApi, suspend_widgets) + sizeof(void*) &&
-                  sizeof(HorizonHostApi) == offsetof(HorizonHostApi, select_panel) + sizeof(void*),
+static_assert(offsetof(HorizonHostApi, select_panel) == offsetof(HorizonHostApi, suspend_widgets) + sizeof(void*),
               "ABI 1.9: select_panel is the one field after suspend_widgets");
+// ABI 1.13: video_frame is the one field after select_panel; the panel bits and the frame's layout
+static_assert(offsetof(HorizonHostApi, video_frame) == offsetof(HorizonHostApi, select_panel) + sizeof(void*) &&
+                  sizeof(HorizonHostApi) == offsetof(HorizonHostApi, video_frame) + sizeof(void*),
+              "ABI 1.13: video_frame follows select_panel and ends the table");
+static_assert(HORIZON_PANEL_VIDEO == 0x100u && HORIZON_PANEL_VIDEO_ON == 0x200u &&
+                  ((HORIZON_PANEL_VIDEO | HORIZON_PANEL_VIDEO_ON) & (HORIZON_PANEL_MENU_PAGE | HORIZON_PANEL_HUD | HORIZON_PANEL_START_HIDDEN |
+                                                                    HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_SQUARE | HORIZON_PANEL_OWN_TABS |
+                                                                    HORIZON_PANEL_ON_MAP | HORIZON_PANEL_IN_RACE)) == 0,
+              "ABI 1.13: the video bits are their own");
+static_assert(HORIZON_VIDEO_EXPORT == 1u && HORIZON_VIDEO_PHOTO == 2u, "ABI 1.13: video frame kinds");
+static_assert(offsetof(HorizonVideoFrame, time_ms) == 12 && offsetof(HorizonVideoFrame, scale) == 24 && sizeof(HorizonVideoFrame) == 28,
+              "ABI 1.13: HorizonVideoFrame layout");
 static_assert(HORIZON_PANEL_OWN_TABS == 0x20u && !(HORIZON_PANEL_OWN_TABS & (HORIZON_PANEL_MENU_PAGE | HORIZON_PANEL_HUD | HORIZON_PANEL_START_HIDDEN |
                                                                       HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_SQUARE)),
               "ABI 1.9: HORIZON_PANEL_OWN_TABS is its own bit");
@@ -72,7 +83,7 @@ static_assert(offsetof(HorizonHostApi, bridge_request) == ABI12_HOST_API_SIZE + 
 static_assert(offsetof(HorizonHostApi, bridge_state) == ABI12_HOST_API_SIZE + 12, "bridge_state follows bridge_request");
 static_assert(offsetof(HorizonHostApi, ui_metrics) == ABI12_HOST_API_SIZE + 16, "ui_metrics (1.4) follows the 1.3 table");
 static_assert(offsetof(HorizonHostApi, suspend_widgets) == ABI12_HOST_API_SIZE + 20, "suspend_widgets (1.5) follows ui_metrics");
-static_assert(sizeof(HorizonHostApi) == ABI12_HOST_API_SIZE + 28, "1.5 ended with suspend_widgets; 1.9 added select_panel only");
+static_assert(sizeof(HorizonHostApi) == ABI12_HOST_API_SIZE + 32, "1.5 ended with suspend_widgets; 1.9 added select_panel, 1.13 video_frame");
 static_assert(offsetof(HorizonUiMetrics, page_h) == 32 && sizeof(HorizonUiMetrics) == 36, "HorizonUiMetrics layout");
 static_assert(offsetof(HorizonDeviceCallbacks, post_present) == ABI12_DEVICE_CALLBACKS_SIZE, "post_present appended");
 static_assert(sizeof(HorizonDeviceCallbacks) == ABI12_DEVICE_CALLBACKS_SIZE + 4, "nothing else in the 1.3 callbacks");
@@ -270,6 +281,23 @@ static void testMenuLook() {
               !panelHiddenOffMap(run, false, false, HORIZON_STATE_NET_RACE));
         CHECK(!panelHiddenOffMap(run, false, true, HORIZON_STATE_REPLAY));       // layout mode: shown
         CHECK(!panelHiddenOffMap(HORIZON_PANEL_HUD | HORIZON_PANEL_IN_RACE, false, false, HORIZON_STATE_REPLAY)); // IN_RACE needs ON_MAP
+    }
+    {
+        // ABI 1.13: widgets in videos and photos. Input Display (HUD | VIDEO | VIDEO_ON), TMX top (VIDEO only), the sample's
+        // Clock before 1.13 (HUD only)
+        const uint32_t inputs = HORIZON_PANEL_HUD | HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_VIDEO | HORIZON_PANEL_VIDEO_ON;
+        const uint32_t top = HORIZON_PANEL_HUD | HORIZON_PANEL_ON_MAP | HORIZON_PANEL_VIDEO;
+        CHECK(panelVideoDefault(inputs, false) && !panelVideoDefault(top, false));
+        CHECK(panelVideoDefault(top, true));                                     // "Hide in photos and videos" was off before 1.13
+        CHECK(!panelVideoDefault(HORIZON_PANEL_HUD | HORIZON_PANEL_VIDEO_ON, true)); // VIDEO_ON alone: the plugin can't draw into videos
+        CHECK(panelInVideo(inputs, HORIZON_VIDEO_EXPORT, true, false, true, false));
+        CHECK(!panelInVideo(inputs, HORIZON_VIDEO_PHOTO, true, false, true, false)); // photos: their own choice, off by default
+        CHECK(panelInVideo(inputs, HORIZON_VIDEO_PHOTO, false, true, true, false));
+        CHECK(!panelInVideo(inputs, HORIZON_VIDEO_EXPORT, true, true, false, false)); // not on screen (a tab, hidden)
+        CHECK(!panelInVideo(inputs, HORIZON_VIDEO_EXPORT, true, true, true, true));   // minimised to its icon
+        CHECK(!panelInVideo(HORIZON_PANEL_HUD, HORIZON_VIDEO_EXPORT, true, true, true, false)); // a plugin that can't (no VIDEO)
+        CHECK(!panelInVideo(HORIZON_PANEL_MENU_PAGE | HORIZON_PANEL_VIDEO, HORIZON_VIDEO_EXPORT, true, true, true, false)); // not a widget
+        CHECK(!panelInVideo(inputs, 0, true, true, true, false) && !panelInVideo(inputs, 3, true, true, true, false)); // unknown kinds
     }
     // the cycler steps and wraps
     CHECK(ck::cycleIndex(0, 3, 1) == 1 && ck::cycleIndex(2, 3, 1) == 0 && ck::cycleIndex(0, 3, -1) == 2 && ck::cycleIndex(1, 3, -1) == 0);

@@ -39,6 +39,10 @@ struct HostPanel {
     bool locked = false;
     bool clickThrough = false;
     bool hideInCapture = true;
+    // HORIZON_PANEL_VIDEO (ABI 1.13): drawn into a video's frames / into photos (HorizonHost_DrawVideoWidgets). For such a
+    // panel hideInCapture follows inVideo: shown in videos = left on screen while a capture reads the screen.
+    bool inVideo = false, inPhoto = false;
+    float videoW = 0, videoH = 0;   // its window's size in the last video frame (per session)
     int opacity = 100;              // percent, 30..100
     int bg = -1;                    // this widget's own background (0..100 like General's slider); -1: the global one
     int defaultBg = -1;             // HorizonPanelDef.default_bg: bg for players who never set it (-1: none)
@@ -94,6 +98,20 @@ void save(HostPanel& q) {
                  static_cast<int>(q.anchor.ay * 2.0f + 0.5f), q.anchor.ox, q.anchor.oy);
     hostSetSetting(settingKey(q), buf);
     hostSetSettingInt(settingKey(q) + ".bg", q.bg);
+    if (q.flags & HORIZON_PANEL_VIDEO) {
+        hostSetSettingInt(settingKey(q) + ".video", q.inVideo ? 1 : 0);
+        hostSetSettingInt(settingKey(q) + ".photo", q.inPhoto ? 1 : 0);
+    }
+}
+
+// HORIZON_PANEL_VIDEO: the player's choices, else the plugin's default (VIDEO_ON). A player who had switched "Hide in photos
+// and videos" off before 1.13 (hideInCapture false) keeps the widget in videos.
+void loadVideo(HostPanel& q, bool savedEntry) {
+    if (!(q.flags & HORIZON_PANEL_VIDEO)) return;
+    const int v = hostSettingInt(settingKey(q) + ".video", -1), ph = hostSettingInt(settingKey(q) + ".photo", -1);
+    q.inVideo = v >= 0 ? v != 0 : ui::panelVideoDefault(q.flags, savedEntry && !q.hideInCapture);
+    q.inPhoto = ph > 0;
+    q.hideInCapture = !q.inVideo;
 }
 
 // A widget split into several: a new part without a saved place gets the old widget's entry (shown or not, size,
@@ -252,7 +270,18 @@ void drawOptions(HostPanel& q) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("No moving or resizing.");
     dirty |= ImGui::Checkbox("Click-through", &q.clickThrough);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clicks reach the game while the menu is closed.");
-    dirty |= ImGui::Checkbox("Hide in photos and videos", &q.hideInCapture);
+    if (q.flags & HORIZON_PANEL_VIDEO) {
+        // drawn into the video's frames and photos themselves (TMVS), not read from the screen
+        if (ImGui::Checkbox("Show in videos", &q.inVideo)) {
+            q.hideInCapture = !q.inVideo;
+            dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drawn into exported videos.");
+        dirty |= ImGui::Checkbox("Show in photos", &q.inPhoto);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drawn into photos.");
+    } else {
+        dirty |= ImGui::Checkbox("Hide in photos and videos", &q.hideInCapture);
+    }
     ImGui::SetNextItemWidth(220.0f * ImGui::GetFontSize() / 16.0f);
     dirty |= ImGui::SliderInt("Opacity", &q.opacity, 30, 100, "%d%%");
     if (q.flags & HORIZON_PANEL_HUD) {
@@ -511,10 +540,12 @@ HorizonResult panelRegister(Plugin* p, const HorizonPanelDef* def) {
     if (def->size >= offsetof(HorizonPanelDef, default_bg) + sizeof(int32_t) && def->default_bg > 0)
         q->defaultBg = def->default_bg > 100 ? 100 : def->default_bg;
     if (fresh) q->bg = q->defaultBg; // load() below replaces it with the player's own choice, if any
-    if (fresh && !load(*q) && (q->flags & HORIZON_PANEL_HUD) && !(q->flags & HORIZON_PANEL_START_HIDDEN)) {
+    const bool saved = fresh && load(*q);
+    if (fresh && !saved && (q->flags & HORIZON_PANEL_HUD) && !(q->flags & HORIZON_PANEL_START_HIDDEN)) {
         q->detached = true; // a HUD panel starts in its own window, on screen with the menu closed
         q->keepOpen = true;
     }
+    if (fresh) loadVideo(*q, saved);
     // START_HIDDEN: stays a tab (listed as hidden in layout mode) until the player shows it
     logLine(HORIZON_LOG_INFO, p->id.c_str(), "panel \"%s\" (%s)%s", q->key.c_str(), q->title.c_str(), q->detached ? ", in its own window" : "");
     return HORIZON_OK;
@@ -1096,6 +1127,87 @@ void panelsDrawLayout() {
         if (pill(wl, "##done", ImVec2(x, by), h, "Done", true)) setLayoutMode(false, "Done");
     }
     ImGui::End();
+}
+
+int panelsDrawVideo(uint32_t kind, float screenW, float screenH) {
+    if (screenW < 1.0f || screenH < 1.0f || g_screen.x < 1.0f || g_screen.y < 1.0f) return 0;
+    int drawn = 0;
+    const HorizonStyle* hs = hostStyle();
+    for (size_t i = 0; i < g_panels.size(); i++) {
+        HostPanel& q = *g_panels[i];
+        if (!ui::panelInVideo(q.flags, kind, q.inVideo, q.inPhoto, isWidget(q), q.minimized)) continue;
+        if (!usable(q) || suspended(q) || offMap(q, false, false)) continue;
+        const bool autoSize = autoSized(q);
+        // its size there: what it had in the last video frame, else on screen
+        const float w = autoSize ? (q.videoW > 0.0f ? q.videoW : q.lastW) : (q.w > 0.0f ? q.w : q.dw * g_screen.x);
+        const float h = autoSize ? (q.videoH > 0.0f ? q.videoH : q.lastH) : (q.h > 0.0f ? q.h : (q.dh > 0.0f ? q.dh * g_screen.y : q.lastH));
+        if (q.x < 0.0f && !q.anchor.valid) continue; // never placed on screen yet
+        // its edge as on the screen (an anchor from before 0.3.1 is made from its pixels)
+        setup::Anchor a = q.anchor;
+        if (!a.valid) a = setup::anchorOf(q.x, q.y, q.lastW > 0.0f ? q.lastW : w, q.lastH > 0.0f ? q.lastH : h, g_screen.x, g_screen.y);
+        float x = 0.0f, y = 0.0f;
+        setup::placeAt(a, std::fmin(w, screenW), std::fmin(h, screenH), screenW, screenH, x, y);
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+        if (autoSize) {
+            if (w > 0.0f && h > 0.0f) ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_FirstUseEver); // not hidden in its first frame
+        } else if (w > 0.0f && h > 0.0f) {
+            ImGui::SetNextWindowSize(ImVec2(std::fmin(w, screenW), std::fmin(h, screenH)), ImGuiCond_Always);
+        }
+        ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
+                                 ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
+        if (autoSize) flags |= ImGuiWindowFlags_AlwaysAutoResize;
+        const bool hud = (q.flags & HORIZON_PANEL_HUD) != 0;
+        const bool noFrame = hud && bare(q);
+        if (noFrame) flags |= ImGuiWindowFlags_NoBackground;
+        // the widget box as on screen with the menu closed (panelsDrawWindows)
+        const bool themedBox = HORIZON_STYLE_HAS(hs, widget_bg);
+        if (themedBox) {
+            const int wo = q.bg >= 0 ? q.bg : widgetOpacity();
+            const float al = std::fmin(1.0f, hs->widget_bg.a * static_cast<float>(wo) / 65.0f);
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(hs->widget_bg.r, hs->widget_bg.g, hs->widget_bg.b, 1.0f));
+            ImGui::SetNextWindowBgAlpha(al * (static_cast<float>(q.opacity) / 100.0f));
+        } else {
+            const float widgetBg = static_cast<float>(q.bg >= 0 ? q.bg : widgetOpacity()) / 100.0f;
+            ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * widgetBg * (static_cast<float>(q.opacity) / 100.0f));
+        }
+        const bool square = hud && (q.flags & HORIZON_PANEL_SQUARE);
+        const float widgetRound = HORIZON_STYLE_HAS(hs, radius_widget) ? hs->radius_widget : 0.0f;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, widgetRound);
+        if (square) ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        if (noFrame) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        }
+        const std::string name = "###hzvideo." + q.plugin->id + "." + q.key;
+        const bool begun = ImGui::Begin(name.c_str(), nullptr, flags);
+        if (noFrame) ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar(square ? 2 : 1);
+        if (themedBox) ImGui::PopStyleColor();
+        if (begun) {
+            ImGui::PushID(q.key.c_str());
+            HorizonStyle* st = const_cast<HorizonStyle*>(hs);
+            const float before = st ? st->scale : 1.0f;
+            const bool scaled = autoSize && q.scale != 1.0f;
+            if (scaled) {
+                if (st) st->scale = before * q.scale;
+                ImGui::SetWindowFontScale(q.scale);
+            }
+            const bool ok = sehDraw(q.draw, q.user);
+            if (scaled) {
+                if (st) st->scale = before;
+                ImGui::SetWindowFontScale(1.0f);
+            }
+            ImGui::PopID();
+            if (!ok) pluginCrashed(q.plugin, "a panel in a video frame");
+            const ImVec2 size = ImGui::GetWindowSize();
+            q.videoW = size.x;
+            q.videoH = size.y;
+            drawn++;
+        }
+        ImGui::End();
+    }
+    return drawn;
 }
 
 } // namespace horizon
