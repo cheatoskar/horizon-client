@@ -59,8 +59,29 @@ struct ReplayLayout {
     int ghostMobil = 0x90;       // CGameCtnGhost: its CGameMobil while replayed (no member)
     int mobilId = 0x18;          // CGameMobil.GameMobilId
     int ghostInputs = 0x110;     // CGameCtnGhost: CInputEventsStore (CGameCtnGhost.EventsDuration + 4)
+    int ghostCps = 0x94;         // CGameCtnGhost: {count, {time, score}*} checkpoint times (no member; TMVS RE)
+    int ghostRaceTime = 0xe8;    // CGameCtnGhost.RaceTime
 };
 ReplayLayout replayLayout(OffsetFn offsetOf, std::string* log);
+
+// ESWC, Sunrise, Original (legacyreplay.h): the replay's clock from the exe's own code (checked byte for byte), the
+// rest by reflection name. ok false: an exe I have not read, code that differs, or a member not found: no replays.
+struct LegacyReplayLayout {
+    bool ok = false;
+    uintptr_t replayTick = 0;    // CGameGhost's replay tick (in memory)
+    uintptr_t core = 0;          // the core global (in memory)
+    int timer = 0;               // the core's game timer
+    int ghostStart = 0x60;       // CGameGhost: the start of its clock
+    int ghostMobil = 0x64;       // CGameGhost.ReplayMobil
+    int ghostRaceTime = -1;      // CConstructionGhost.RaceTime
+    int gameRecord = -1;         // CConstructionGame.ReplayRecord (the app)
+    int recordGhosts = -1;       // CConstructionReplayRecord.Ghosts
+    int recordEvents = -1;       // CConstructionReplayRecord.EventsDuration (its input store 4 after it)
+    int appEditor = -1;          // CTrackMania.Editor
+    int editorGhostRef = -1;     // CConstructionEditorReplay.GhostRefIndex
+};
+// exeTimestamp, exeBase: HorizonGameInfo. *log: what was found or why not. Never throws.
+LegacyReplayLayout legacyReplayLayout(Mem& m, OffsetFn offsetOf, uint32_t exeTimestamp, uintptr_t exeBase, std::string* log);
 
 enum class InputKind : uint8_t { Other, Accelerate, Brake, Gas, Steer, SteerLeft, SteerRight, RaceRunning, FinishLine, Respawn, Count };
 InputKind inputKind(const std::string& name);
@@ -110,6 +131,7 @@ bool readGhostInputs(Mem& m, const IdTable& ids, uintptr_t store, InputTimeline*
 class ReplayWatcher {
 public:
     explicit ReplayWatcher(const ReplayLayout& L) : L_(L) {}
+    explicit ReplayWatcher(const LegacyReplayLayout& L) : legacy_(true), LL_(L) {}
     // app: HORIZON_ENGINE_APP. ids: the engine's id table (names of the input actions; not ok(): no inputs yet).
     // Never throws.
     void poll(Mem& m, const IdTable& ids, uintptr_t app);
@@ -120,6 +142,10 @@ public:
     const Car& car() const { return car_; }
     const InputTimeline& timeline() const { return timeline_; }
     uintptr_t ghost() const { return ghost_; }
+    // The shown ghost's checkpoint times (the finish last when it finished) and its race time (-1: not finished).
+    // False: no ghost, or a list that does not look like one. Never throws.
+    bool ghostRun(Mem& m, std::vector<int>* cps, int* raceTime) const;
+    bool legacy() const { return legacy_; }
     // Where the search stopped this poll (for the plugin's log, one line per change): no clip, the viewer is done,
     // a clip without a ghost, a ghost whose time has not moved (or stood still), a replay that plays.
     enum class Stage { None, ViewerDone, NoGhost, Waiting, Playing };
@@ -136,9 +162,13 @@ public:
 
 private:
     void pollImpl(Mem& m, const IdTable& ids, uintptr_t app);
+    void pollLegacy(Mem& m, const IdTable& ids, uintptr_t app);
+    bool readInputs(Mem& m, const IdTable& ids, uintptr_t owner, uintptr_t store);
     uintptr_t pickGhost(Mem& m, uintptr_t clip);
     bool ghostWithInputs(Mem& m, uintptr_t ghost);
     ReplayLayout L_;
+    bool legacy_ = false;
+    LegacyReplayLayout LL_;
     Stage stage_ = Stage::None;
     int status_ = -1;
     uintptr_t seenGhost_ = 0;

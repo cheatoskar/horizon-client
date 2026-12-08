@@ -542,29 +542,29 @@ void pollForever() {
     }
 }
 
-// TMNF/TMUF, in a replay: the watched ghost's run at the replay's time (read only, as Input Display reads its inputs).
-// Its checkpoint list (CGameCtnGhost +0x94, the one the race's ghosts have), checked against its race time; the respawns
-// from its recorded "Respawn" presses. Nothing found: g_replayOn stays false and the run widgets stay hidden.
+// In a replay: the watched ghost's run at the replay's time (read only, as Input Display reads its inputs). Its checkpoint
+// list (TMNF/TMUF CGameCtnGhost +0x94, the one the race's ghosts have; ESWC/Sunrise/Original CConstructionGhost +0x88,
+// client-common/legacyreplay.h), checked against its race time; the respawns from its recorded "Respawn" presses.
+// Nothing found: g_replayOn stays false and the run widgets stay hidden. Sunrise and Original count as a replay from
+// host 0.4.3 (before, the host said "Loading" there).
 void pollReplay() {
     const bool was = g_replayOn;
     g_replayOn = false;
-    if (!g_forever || !g_replay || !g_reader || !g_host->get_game_state || g_host->get_game_state() != HORIZON_STATE_REPLAY) {
+    if (!g_replay || !g_reader || !g_host->get_game_state || g_host->get_game_state() != HORIZON_STATE_REPLAY) {
         if (was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets show the player's run again");
         return;
     }
     ensureIds();
     g_replay->poll(g_mem, g_ids, reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP)));
     const uintptr_t ghost = g_replay->playing() ? g_replay->ghost() : 0;
-    const ck::Layout& L = g_reader->layout();
-    if (ghost && (ghost != g_replayGhost || g_replayCps.empty()) && L.ghostCps >= 0) {
+    if (ghost && (ghost != g_replayGhost || g_replayCps.empty())) {
         g_replayGhost = ghost;
         g_replayCps.clear();
         std::vector<int> cps;
-        int32_t raceTime = -1;
-        if (ck::Reader::readTimes(g_mem, ghost + static_cast<uintptr_t>(L.ghostCps), &cps) && !cps.empty()) {
-            if (L.ghostTime >= 0) g_mem.get(ghost + static_cast<uintptr_t>(L.ghostTime), &raceTime);
+        int raceTime = -1;
+        if (g_replay->ghostRun(g_mem, &cps, &raceTime) && !cps.empty()) {
             if (raceTime > 0 && cps.back() == raceTime) g_replayCps = cps;      // a finished run: the finish last
-            else if (raceTime <= 0 || raceTime > 86400000) {                     // not finished: no finish to reach
+            else if (raceTime <= 0) {                                            // not finished: no finish to reach
                 g_replayCps = cps;
                 g_replayCps.push_back(0x7fffffff);
             }
@@ -585,7 +585,7 @@ const std::vector<int>& shownLive() { return g_replayOn ? g_replayRun.live : g_l
 int shownState() { return g_replayOn ? g_replayRun.state : g_runState; }
 int shownNow() { return g_replayOn ? g_replayRun.nowMs : g_nowMs; }
 // In a replay without its run (not found yet, a clip without a ghost): the run widgets draw nothing.
-bool replayWithoutRun() { return !g_replayOn && g_forever && g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_REPLAY; }
+bool replayWithoutRun() { return !g_replayOn && g_replay && g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_REPLAY; }
 
 // A video's frame (ABI 1.13, HORIZON_PANEL_VIDEO): the replay read again for that frame, once per frame of it (the export
 // renders the frame before the host's own frame reads the game).
@@ -1812,7 +1812,7 @@ void startScan() {
 }
 
 // Splits and the run widgets (Checkpoints, Respawns, No respawns). Only on a map (host 0.3.4; older hosts ignore ON_MAP);
-// in replays only where a replay's run is read (g_runInRace false: TMNF/TMUF while pollReplay finds one), else
+// in replays only where a replay's run is read (g_runInRace false: while pollReplay finds one), else
 // HORIZON_PANEL_IN_RACE hides them there (host 0.4.3). In videos by default (ABI 1.13). Registered again when that changes
 // (the host keeps each widget's place and options).
 void registerRunPanels() {
@@ -1929,6 +1929,14 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         std::string rmissing;
         g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
         host->log(host->plugin, HORIZON_LOG_INFO, "replays: the run widgets follow the replay's ghost; %s", rmissing.c_str());
+    } else if (reflect) {
+        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        std::string rlog;
+        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
+                                             : ck::LegacyReplayLayout();
+        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
+        host->log(host->plugin, HORIZON_LOG_INFO, "replays: %s", gi ? rlog.c_str() : "no game info: the run widgets stay hidden in replays");
     }
     host->log(host->plugin, HORIZON_LOG_INFO, "times from %s; reflection %s; %s",
               g_forever ? "the player's checkpoint list (read only, once a frame)" : "the host's checkpoint events", reflect ? "ready" : "not available",

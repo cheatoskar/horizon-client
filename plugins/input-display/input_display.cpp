@@ -6,9 +6,10 @@
 // (ESWC/Sunrise CSceneToyVehicle.InputSteer/InputGas/InputBrake; TMNF/TMUF CTrackManiaRace.CarSpeedDisplay and
 // the car's input fields), every read guarded and checked for plausibility. Nothing is written, no input is
 // touched, nothing is hooked.
-// TMNF/TMUF while a replay plays (Replays > View, the end-of-race replay, the replay editor): no car is driven
-// there, so the inputs come from the watched ghost's recorded input events at the time the replay shows
-// (client-common/replayinput).
+// While a replay plays (Replays > View, the end-of-race replay, the replay editor): no car is driven there, so the
+// inputs come from the watched ghost's recorded input events at the time the replay shows (client-common/replayinput;
+// ESWC, Sunrise, Original: the replay's clock from the exe's code, client-common/legacyreplay.h, only replays with
+// one ghost keep inputs).
 #define HORIZON_PLUGIN_BUILD
 #include <windows.h>
 
@@ -25,6 +26,7 @@
 
 #include "ckui.h"
 #include "gameread.h"
+#include "legacyreplay.h"
 #include "mapident.h"
 #include "replayinput.h"
 
@@ -36,7 +38,7 @@ bool g_enabled = true;
 bool g_forever = false;
 ck::LiveMem g_mem;
 std::unique_ptr<ck::Reader> g_reader;
-std::unique_ptr<ck::ReplayWatcher> g_replay; // TMNF/TMUF: a watched replay's inputs
+std::unique_ptr<ck::ReplayWatcher> g_replay; // a watched replay's inputs (all games with reflection)
 ck::IdTable g_ids;                            // the engine's id names (the replay's input action names)
 bool g_idsTried = false;
 // the replay search as last logged (one line per change: a replay found, its ghost found or lost, its end)
@@ -53,7 +55,7 @@ void logReplayStage() {
     g_loggedStage = st;
     g_loggedGhost = ghost;
     g_loggedInputs = inputs;
-    const char* from = g_replay->editor() ? "replay editor" : "clip viewer";
+    const char* from = g_replay->editor() ? "replay editor" : g_replay->legacy() ? "replay" : "clip viewer";
     const double sec = g_replay->seenTime() / 1000.0;
     switch (st) {
     case Stage::None:
@@ -63,7 +65,8 @@ void logReplayStage() {
         g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the clip viewer is done (ViewerStatus %d): nothing shown", g_replay->viewerStatus());
         break;
     case Stage::NoGhost:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, g_replay->legacy() ? "replay: no ghost of the replay plays: nothing shown"
+                                                                         : "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
         break;
     case Stage::Waiting:
         g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found (%s, at %.2f s), its time does not move: nothing shown until it does", from, sec);
@@ -422,7 +425,7 @@ void update(ULONGLONG now) {
     g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
     g_s->inRace = g_reader->run().race;
     g_s->car = g_reader->car();
-    // TMNF/TMUF: a replay that plays (watched, end of race, replay editor). Its ghost's inputs are shown unless a run
+    // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
     // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
     g_s->fromReplay = false;
     if (g_replay) {
@@ -575,7 +578,15 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         std::string rmissing;
         g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
         host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", rmissing.c_str());
-    } else if (g_forever) {
+    } else if (reflect) {
+        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        std::string rlog;
+        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
+                                             : ck::LegacyReplayLayout();
+        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
+        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", gi ? rlog.c_str() : "no game info");
+    } else {
         // without the class names every readable object would pass as a clip viewer or ghost: no replay inputs
         host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: off (no engine reflection)");
     }

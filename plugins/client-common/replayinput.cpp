@@ -1,7 +1,9 @@
 #include "replayinput.h"
+#include "legacyreplay.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <new>
 
 namespace ck {
@@ -35,7 +37,46 @@ ReplayLayout replayLayout(OffsetFn fn, std::string* log) {
     take(&L.blockGhost, fn, "CGameCtnMediaBlockGhost", "Ghost", 0, &missing);
     take(&L.mobilId, fn, "CGameMobil", "GameMobilId", 0, &missing);
     take(&L.ghostInputs, fn, "CGameCtnGhost", "EventsDuration", 4, &missing); // the input store follows the duration
+    take(&L.ghostRaceTime, fn, "CGameCtnGhost", "RaceTime", 0, &missing);
     if (log) *log = missing.empty() ? std::string("all members found by name") : "not found by name: " + missing;
+    return L;
+}
+
+LegacyReplayLayout legacyReplayLayout(Mem& m, OffsetFn fn, uint32_t exeTimestamp, uintptr_t exeBase, std::string* log) {
+    LegacyReplayLayout L;
+    char line[200];
+    const LegacyReplayExe* exe = legacyReplayExe(exeTimestamp);
+    if (!exe) {
+        snprintf(line, sizeof(line), "an exe I have not read (timestamp %08x): no replays", exeTimestamp);
+        if (log) *log = line;
+        return L;
+    }
+    // the code bytes in memory: absolute addresses in them are already moved with the image (TMLoader), the call is relative
+    const uintptr_t tick = exeBase - 0x400000u + exe->replayTick;
+    uint8_t code[0x24] = {}, now[4] = {};
+    LegacyReplayCode c;
+    if (!m.read(tick, code, sizeof(code)) || !m.read(legacyReplayNowVa(code, static_cast<uint32_t>(tick)), now, sizeof(now)) ||
+        !parseLegacyReplayTick(code, now, &c)) {
+        snprintf(line, sizeof(line), "%s: the replay tick's code at %08x is not the one I read: no replays", exe->name, static_cast<unsigned>(tick));
+        if (log) *log = line;
+        return L;
+    }
+    L.replayTick = tick;
+    L.core = c.core;
+    L.timer = c.timer;
+    L.ghostStart = c.start;
+    std::string missing;
+    take(&L.ghostMobil, fn, "CGameGhost", "ReplayMobil", 0, &missing);
+    take(&L.ghostRaceTime, fn, "CConstructionGhost", "RaceTime", 0, &missing);
+    take(&L.gameRecord, fn, "CConstructionGame", "ReplayRecord", 0, &missing);
+    take(&L.recordGhosts, fn, "CConstructionReplayRecord", "Ghosts", 0, &missing);
+    take(&L.recordEvents, fn, "CConstructionReplayRecord", "EventsDuration", 0, &missing);
+    take(&L.appEditor, fn, "CTrackMania", "Editor", 0, &missing);
+    take(&L.editorGhostRef, fn, "CConstructionEditorReplay", "GhostRefIndex", 0, &missing);
+    L.ok = L.ghostRaceTime >= 0 && L.gameRecord >= 0 && L.recordGhosts >= 0 && L.recordEvents >= 0;
+    snprintf(line, sizeof(line), "%s: replay clock core %08x timer +0x%x, ghost start +0x%x; %s%s", exe->name, static_cast<unsigned>(L.core), L.timer,
+             L.ghostStart, missing.empty() ? "all members found by name" : "not found by name: ", missing.c_str());
+    if (log) *log = std::string(line) + (L.ok ? "" : " (no replays)");
     return L;
 }
 
@@ -249,6 +290,128 @@ void ReplayWatcher::poll(Mem& m, const IdTable& ids, uintptr_t app) {
     }
 }
 
+// The inputs of owner (a ghost, or on the 2006 engine the replay record) from its store, read again when the store changes.
+bool ReplayWatcher::readInputs(Mem& m, const IdTable& ids, uintptr_t owner, uintptr_t store) {
+    uint32_t count = 0, items = 0, head = 0;
+    m.get(store, &count);
+    m.get(store + 4, &items);
+    m.get(store + 0xc, &head);
+    const bool changed = owner != cachedGhost_ || items != cachedItems_ || count != cachedCount_ || head != cachedHead_;
+    if (changed || (!cachedOk_ && --retryIn_ <= 0)) {
+        cachedGhost_ = owner;
+        cachedItems_ = items;
+        cachedCount_ = count;
+        cachedHead_ = head;
+        cachedOk_ = readGhostInputs(m, ids, store, &timeline_);
+        if (!cachedOk_) {
+            timeline_ = InputTimeline();
+            retryIn_ = kRetryPolls;
+        }
+    }
+    return cachedOk_;
+}
+
+// ESWC, Sunrise, Original (legacyreplay.h): the app's replay record, the ghost that replays (the replay editor's
+// followed ghost first), its race time from the core's timer; the inputs only with one ghost (the game drops them
+// when a replay has more).
+void ReplayWatcher::pollLegacy(Mem& m, const IdTable& ids, uintptr_t app) {
+    uintptr_t record = 0;
+    if (!LL_.ok || !app || !m.ptr(app, LL_.gameRecord, &record) || !m.isKind(record, "CConstructionReplayRecord")) {
+        liveClip_ = 0;
+        return;
+    }
+    uint32_t n = 0;
+    uintptr_t items = 0, core = 0;
+    if (!m.get(record + static_cast<uintptr_t>(LL_.recordGhosts), &n) || n == 0 || n > 64 || !m.ptr(record, LL_.recordGhosts + 4, &items) ||
+        !m.ptr(LL_.core, 0, &core)) {
+        stage_ = Stage::NoGhost;
+        liveClip_ = 0;
+        return;
+    }
+    int ref = -1;
+    uintptr_t ed = 0;
+    if (LL_.appEditor >= 0 && m.ptr(app, LL_.appEditor, &ed) && m.isKind(ed, "CConstructionEditorReplay")) {
+        editor_ = true;
+        int32_t r = -1;
+        if (LL_.editorGhostRef >= 0 && m.get(ed + static_cast<uintptr_t>(LL_.editorGhostRef), &r)) ref = r;
+    }
+    // the clock the ghosts' tick reads: a Time block's timer while one runs, else the game timer
+    int32_t now = 0;
+    uintptr_t active = 0;
+    if (!m.get(core + kLegacyCoreActiveTimer, &active)) return;
+    if (!(active ? m.get(active + kLegacyTimerNow, &now) : m.get(core + static_cast<uintptr_t>(LL_.timer) + kLegacyTimerNow, &now))) return;
+    uintptr_t ghost = 0;
+    int t = 0;
+    for (int k = -1; k < static_cast<int>(n) && !ghost; k++) {
+        const int i = k < 0 ? ref : k;
+        if (i < 0 || i >= static_cast<int>(n) || (k >= 0 && i == ref)) continue;
+        uintptr_t g = 0;
+        int32_t start = -1;
+        if (!m.ptr(items, i * 4, &g) || !m.isKind(g, "CConstructionGhost") || !legacyGhostReplays(m, g, LL_.replayTick, LL_.ghostMobil) ||
+            !m.get(g + static_cast<uintptr_t>(LL_.ghostStart), &start) || !legacyReplayTime(now, start, &t))
+            continue;
+        ghost = g;
+    }
+    if (!ghost) {
+        // ghosts that do not replay: a race of my own records into the app's replay, or none plays yet
+        stage_ = Stage::NoGhost;
+        editor_ = false;
+        liveClip_ = 0;
+        return;
+    }
+    // as the viewer on Forever: only once the time moved, and not after it stood still a while (paused, ended)
+    if (ghost != liveClip_) {
+        liveClip_ = ghost;
+        moved_ = false;
+        stillPolls_ = 0;
+    } else if (t != liveTime_) {
+        moved_ = true;
+        stillPolls_ = 0;
+    } else if (stillPolls_ < kStillPolls) {
+        stillPolls_++;
+    }
+    liveTime_ = t;
+    seenGhost_ = ghost;
+    seenTime_ = t;
+    stage_ = Stage::Waiting;
+    if (!editor_ && (!moved_ || stillPolls_ >= kStillPolls)) return;
+    stage_ = Stage::Playing;
+    playing_ = true;
+    ghost_ = ghost;
+    timeMs_ = t;
+    uint32_t duration = 0;
+    if (n != 1 || !m.get(record + static_cast<uintptr_t>(LL_.recordEvents), &duration) || duration == 0) return;
+    if (!ids.ok()) {
+        cachedGhost_ = 0;
+        return;
+    }
+    if (!readInputs(m, ids, record, record + static_cast<uintptr_t>(LL_.recordEvents) + 4)) return;
+    float s = 0, g = 0, b = 0;
+    if (!inputsAt(timeline_, t, &s, &g, &b)) return;
+    car_.ok = true;
+    car_.steer = s;
+    car_.gas = g;
+    car_.brake = b;
+    watching_ = true;
+}
+
+bool ReplayWatcher::ghostRun(Mem& m, std::vector<int>* cps, int* raceTime) const {
+    cps->clear();
+    *raceTime = -1;
+    const int cpOff = legacy_ ? kLegacyGhostCps : L_.ghostCps;
+    const int rtOff = legacy_ ? LL_.ghostRaceTime : L_.ghostRaceTime;
+    if (!ghost_ || cpOff < 0) return false;
+    try {
+        if (!Reader::readTimes(m, ghost_ + static_cast<uintptr_t>(cpOff), cps)) return false;
+    } catch (...) {
+        cps->clear();
+        return false;
+    }
+    int32_t t = -1;
+    if (rtOff >= 0 && m.get(ghost_ + static_cast<uintptr_t>(rtOff), &t) && t > 0 && t <= 86400000) *raceTime = t;
+    return true;
+}
+
 void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     watching_ = false;
     playing_ = false;
@@ -260,6 +423,10 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
     status_ = -1;
     seenGhost_ = 0;
     seenTime_ = -1;
+    if (legacy_) {
+        pollLegacy(m, ids, app);
+        return;
+    }
     if (!app) {
         liveClip_ = 0;
         return;
@@ -309,24 +476,7 @@ void ReplayWatcher::pollImpl(Mem& m, const IdTable& ids, uintptr_t app) {
         cachedGhost_ = 0; // read once the names can be resolved
         return;
     }
-    const uintptr_t store = ghost + static_cast<uintptr_t>(L_.ghostInputs);
-    uint32_t count = 0, items = 0, head = 0;
-    m.get(store, &count);
-    m.get(store + 4, &items);
-    m.get(store + 0xc, &head);
-    const bool changed = ghost != cachedGhost_ || items != cachedItems_ || count != cachedCount_ || head != cachedHead_;
-    if (changed || (!cachedOk_ && --retryIn_ <= 0)) {
-        cachedGhost_ = ghost;
-        cachedItems_ = items;
-        cachedCount_ = count;
-        cachedHead_ = head;
-        cachedOk_ = readGhostInputs(m, ids, store, &timeline_);
-        if (!cachedOk_) {
-            timeline_ = InputTimeline();
-            retryIn_ = kRetryPolls;
-        }
-    }
-    if (!cachedOk_) return;
+    if (!readInputs(m, ids, ghost, ghost + static_cast<uintptr_t>(L_.ghostInputs))) return;
     float s = 0, g = 0, b = 0;
     if (!inputsAt(timeline_, t, &s, &g, &b)) return;
     car_.ok = true;
