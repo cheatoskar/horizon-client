@@ -44,6 +44,15 @@ Site codes in `site` and `game`: `tmn` (ESWC), `tms` (Sunrise), `tmo` (Original)
 
 Differences from the mod: `trackId` is always 0 (the plugin does not know the TMX id; TMX finds the map from the file), `linked` is always true, the answer to a refused pairing is `denied` instead of `pending` for 60 s, ids are `<n>-<random>`, and the key is one per paired app (not one for the install).
 
+## TM Horizon's switch for this game (0.1.2)
+
+TM Horizon has one upload switch per game (Settings > TMX upload). Its handover endpoint `GET /v1/uploader` on the first of 127.0.0.1:27321-27325 lists the exchanges whose switch is on (`"sites"`), also with every switch off (`"uploading":false,"sites":[]`, TM Horizon 0.5.7 and later). The plugin asks it every 5 s on its own thread, also while the module is switched off, and maps its site code to the exchange (`tmn` nations.tm-exchange.com, `tms` sunrise, `tmo` original, `tmnf` tmnf.exchange, `tmuf` tmuf.exchange).
+
+- **Off in TM Horizon** (TM Horizon answers, this game's exchange is not listed) and the browser extension has not called in the last 90 s: new replays are not queued (note "Not offered: TMX upload for this game is off in TM Horizon."), replays still waiting are no longer offered, Upload last does nothing, and the status line says **Uploader: off in TM Horizon**. TM Horizon itself is never offered a replay of a game it has switched off (it would only answer "off").
+- **The browser extension is around**: replays are still queued and offered to it (it is a separate uploader with its own switch), not to TM Horizon.
+- **No answer** (TM Horizon not running, or older than 0.5.7 with every switch off): as before.
+- **This module switched off while TM Horizon's switch is on**: the page says that TM Horizon still uploads the game's new replays (it finds them in the replay folder by itself) and where to turn that off. Switching the module off does not change TM Horizon's switch.
+
 ## Coexistence
 
 When the 100% TMX mod (Forever) already runs its bridge, a second server would split the uploaders. Before binding, the plugin sends `GET /v1/ping` to 27311-27315. If something answers `{"ok":true,"mod":...}`, it stays passive ("Another mod runs the upload bridge") and checks again every 30 s. It starts its own server when the other one is gone. The server only runs while the plugin is switched on; switching off or leaving the game stops it and joins its threads within a fraction of a second.
@@ -57,4 +66,4 @@ The server runs on its own thread (plus a short-lived thread per client). It sha
 - Forever: the host sends no game events there yet, so nothing is queued automatically; "Upload last" has nothing to offer.
 - Sunrise: no finish events yet, same effect.
 - A replay saved by hand after a finish in the same map is queued too (it is a replay of this map by you).
-- Test hook `HorizonPlugin_TestHook` (used by `tests\fake_host.cpp`) answers the pairing prompt and reads the state; the game never calls it.
+- Test hook `HorizonPlugin_TestHook` (used by `tests\fake_host.cpp`) answers the pairing prompt and reads the state; the game never calls it; ops 7-9 point it at a fake TM Horizon handover port and read the switch it saw, op 10 moves the bridge to other ports (the tests use 27411-27415, so a game running on the same PC does not stop them).

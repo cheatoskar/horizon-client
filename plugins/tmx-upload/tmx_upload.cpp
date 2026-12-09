@@ -40,9 +40,10 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.1.1";
+constexpr char kVersion[] = "0.1.2";
 constexpr char kId[] = "tmx-upload";
 constexpr int kBasePort = 27311; // same five ports as the 100% TMX mod and the browser extension
+std::atomic<int> g_basePort{kBasePort}; // only the test hook moves it (a game on this PC may hold 27311)
 constexpr int kPortTries = 5;
 constexpr size_t kMaxEntries = 20;
 constexpr size_t kMaxResults = 10;
@@ -51,6 +52,8 @@ constexpr double kPairWindow = 180.0;  // seconds an unanswered request (or an A
 constexpr double kDenyCooldown = 60.0; // seconds after "No" before the same app can ask again
 constexpr DWORD kSeenMs = 90000;       // a client counts as connected this long after its last request
 constexpr int kMaxConns = 8;
+constexpr int kHandoverBase = 27321;   // TM Horizon's GET /v1/uploader (which games it uploads), 27321-27325
+constexpr int kHandoverTries = 5;
 
 const HorizonHostApi* g_host = nullptr;
 bool g_imgui = false;
@@ -105,6 +108,17 @@ std::atomic<DWORD> g_recheckMs{30000};
 horizon::ExitSafeThread g_thread; // TmForever ends with ExitProcess, Shutdown (join) never runs there
 HANDLE g_stop = nullptr;
 std::mutex g_connMu;
+
+// TM Horizon's upload switch for this game, read from its handover endpoint every few seconds (also while this
+// module is switched off). Unknown: TM Horizon does not run (or is older than 0.5.7 with every switch off).
+enum HorizonSwitch { kHzUnknown = -1, kHzOff = 0, kHzOn = 1 };
+std::atomic<int> g_horizon{kHzUnknown};
+std::atomic<int> g_hzBase{kHandoverBase};
+std::atomic<int> g_hzTries{kHandoverTries};
+std::atomic<DWORD> g_hzEveryMs{5000};
+std::atomic<bool> g_hzRunning{false};
+horizon::ExitSafeThread g_hzThread;
+HANDLE g_hzWake = nullptr;
 
 double nowSeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -337,6 +351,24 @@ bool hasToken(const std::string& key) {
 
 std::string newId() { return std::to_string(++g_counter) + "-" + g_tag; }
 
+void setNote(const std::string& n) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_note = n;
+}
+
+// The browser extension asked within the last 90 s: it may take replays even when TM Horizon does not.
+bool seenLately(DWORD at) { return at != 0 && (GetTickCount() | 1) - at < kSeenMs; } // `at` has its low bit set (never 0)
+bool extensionSeen() { return seenLately(g_seen[kClientExtension]); }
+
+// TM Horizon has upload switched off for this game and no other uploader is around: nothing is queued or offered.
+bool horizonBlocks() { return g_horizon.load() == kHzOff && !extensionSeen(); }
+
+// The exchange TM Horizon names in "sites" for a site code (same table as the launcher's site_host).
+const char* exchangeHost(const std::string& code) {
+    return code == "tmn" ? "nations.tm-exchange.com" : code == "tms" ? "sunrise.tm-exchange.com" : code == "tmo" ? "original.tm-exchange.com"
+           : code == "tmuf" ? "tmuf.exchange" : "tmnf.exchange";
+}
+
 // ---------------------------------------------------------------- settings (game thread) -----
 void HORIZON_CALL saveTokensCb(void*) {
     if (!g_host) return;
@@ -452,7 +484,10 @@ Resp handle(const Req& rq) {
         for (;;) {
             {
                 std::lock_guard<std::mutex> lk(g_mu);
+                // TM Horizon with this game switched off would only answer "off": it is not offered anything.
+                const bool skip = who == kClientHorizon && g_horizon.load() == kHzOff;
                 for (Entry& e : g_entries) { // newest first
+                    if (skip) break;
                     if (!e.queued) continue;
                     e.offered = true;
                     return jsonResp(200, "{\"ok\":true,\"upload\":" + describe(e) + "}");
@@ -641,7 +676,7 @@ bool pingPort(int port) {
 
 int probeForeign() {
     for (int i = 0; i < kPortTries && g_running; i++)
-        if (pingPort(kBasePort + i)) return kBasePort + i;
+        if (pingPort(g_basePort + i)) return g_basePort + i;
     return 0;
 }
 
@@ -652,9 +687,9 @@ SOCKET bindFirst(int& port) {
         sockaddr_in a = {};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // loopback only: this hands out files from the player's disk
-        a.sin_port = htons(static_cast<u_short>(kBasePort + i));
+        a.sin_port = htons(static_cast<u_short>(g_basePort + i));
         if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(l, 4) == 0) {
-            port = kBasePort + i;
+            port = g_basePort + i;
             return l;
         }
         closesocket(l);
@@ -735,7 +770,7 @@ void supervisor() {
         int port = 0;
         SOCKET l = bindFirst(port);
         if (l == INVALID_SOCKET) {
-            qlog("bridge: no free port in %d..%d", kBasePort, kBasePort + kPortTries - 1);
+            qlog("bridge: no free port in %d..%d", g_basePort.load(), g_basePort + kPortTries - 1);
             setMode(Mode::NoPort, 0, 0);
             if (waitStop(g_recheckMs)) break;
             continue;
@@ -749,6 +784,113 @@ void supervisor() {
     }
     setMode(Mode::Off, 0, 0);
     WSACleanup();
+}
+
+// GET /v1/uploader of TM Horizon on one port. -1: nothing answers like TM Horizon there, else kHzOff / kHzOn for
+// `host` (the exchange of this game in its "sites" list).
+int askHorizon(int port, const std::string& host) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(static_cast<u_short>(port));
+    connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+    fd_set w;
+    FD_ZERO(&w);
+    FD_SET(s, &w);
+    fd_set ex;
+    FD_ZERO(&ex);
+    FD_SET(s, &ex);
+    timeval tv = {0, 300000};
+    if (select(0, nullptr, &w, &ex, &tv) <= 0 || !FD_ISSET(s, &w)) {
+        closesocket(s);
+        return -1;
+    }
+    nb = 0;
+    ioctlsocket(s, FIONBIO, &nb);
+    DWORD to = 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+    const std::string req = "GET /v1/uploader HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\nUser-Agent: horizon-tmx-upload\r\nConnection: close\r\n\r\n";
+    send(s, req.data(), static_cast<int>(req.size()), 0);
+    std::string answer;
+    char buf[2048];
+    while (answer.size() < 16384) {
+        const int got = recv(s, buf, sizeof(buf), 0);
+        if (got <= 0) break;
+        answer.append(buf, static_cast<size_t>(got));
+    }
+    closesocket(s);
+    std::string c;
+    for (char ch : answer)
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') c.push_back(ch);
+    if (c.rfind("HTTP/1.1200", 0) != 0 || c.find("\"app\":\"tm-horizon\"") == std::string::npos) return -1;
+    const size_t at = c.find("\"sites\":[");
+    const size_t end = at == std::string::npos ? std::string::npos : c.find(']', at);
+    if (end == std::string::npos) return kHzOff;
+    return c.substr(at, end - at).find("\"" + host + "\"") != std::string::npos ? kHzOn : kHzOff;
+}
+
+void setHorizon(int v) {
+    const int was = g_horizon.exchange(v);
+    if (was == v) return;
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (v == kHzOff && !extensionSeen()) {
+            // Replays waiting for an uploader are not offered any more: "off" means off from now on.
+            int dropped = 0;
+            for (Entry& e : g_entries)
+                if (e.queued) {
+                    e.queued = false;
+                    dropped++;
+                }
+            if (dropped) note = "TMX upload for this game was turned off in TM Horizon.";
+        }
+        g_logq.push_back(std::string("TM Horizon upload for this game: ") + (v == kHzOn ? "on" : v == kHzOff ? "off" : "unknown (TM Horizon not running)"));
+    }
+    if (!note.empty()) setNote(note);
+}
+
+void horizonLoop() {
+    WSADATA wsa = {};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
+    std::string host;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        host = exchangeHost(g_site);
+    }
+    while (g_hzRunning) {
+        // The first look after one interval: replays do not come right at the start, and tests set their port first.
+        if (WaitForSingleObject(g_hzWake, g_hzEveryMs) == WAIT_OBJECT_0) ResetEvent(g_hzWake);
+        if (!g_hzRunning) break;
+        int v = kHzUnknown;
+        const int base = g_hzBase, tries = g_hzTries;
+        for (int i = 0; i < tries && g_hzRunning && v == kHzUnknown; i++) {
+            const int r = askHorizon(base + i, host);
+            if (r >= 0) v = r;
+        }
+        if (g_hzRunning) setHorizon(v);
+    }
+    WSACleanup();
+}
+
+void startHorizonWatch() {
+    if (g_hzThread.joinable()) return;
+    if (!g_hzWake) g_hzWake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ResetEvent(g_hzWake);
+    g_hzRunning = true;
+    g_hzThread = std::thread(horizonLoop);
+}
+
+void stopHorizonWatch() {
+    if (!g_hzThread.joinable()) return;
+    g_hzRunning = false;
+    SetEvent(g_hzWake);
+    g_hzThread.join();
 }
 
 void startBridge() {
@@ -768,16 +910,23 @@ void stopBridge() {
 }
 
 // ---------------------------------------------------------------- replays (game thread) --------
-void setNote(const std::string& n) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_note = n;
-}
 
 // Rule: a replay file the host announces (REPLAY_SAVED) is queued when the local player has finished the map
 // that is loaded now (FINISH with is_local_player after the last MAP_LOADED / RACE_START) and the file is a
 // *.Replay.Gbx that exists. Replays seen while watching (play mode replay) are never queued.
 void enqueue(const std::string& path) {
     std::string note;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (horizonBlocks()) {
+            g_logq.push_back("not queued (TMX upload is off for this game in TM Horizon): " + baseName(path));
+            note = "Not offered: TMX upload for this game is off in TM Horizon.";
+        }
+    }
+    if (!note.empty()) {
+        setNote(note);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(g_mu);
         const bool tmx = endsWithNoCase(path, " TMX.Replay.Gbx");
@@ -811,10 +960,15 @@ void enqueue(const std::string& path) {
 }
 
 void uploadLast() {
-    bool needSave = false;
+    bool needSave = false, blocked = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        blocked = horizonBlocks();
         needSave = g_haveFinish && (g_entries.empty() || g_entries.front().finishSerial != g_finishSerial);
+    }
+    if (blocked) {
+        setNote("TMX upload for this game is off in TM Horizon.");
+        return;
     }
     // A finish the queue does not hold yet: ask the host to save its replay (the file then arrives as REPLAY_SAVED).
     if (needSave && g_host && g_host->abi_minor >= 1 && g_host->size >= offsetof(HorizonHostApi, save_replay) + sizeof(void*) &&
@@ -855,6 +1009,8 @@ struct Snap {
     std::vector<ResultRec> results;
     bool seen[kClientCount] = {false, false, false};
     std::string note;
+    int horizon = kHzUnknown;
+    bool blocked = false;
 };
 
 Snap snapshot() {
@@ -869,9 +1025,11 @@ Snap snapshot() {
     s.pairWho = g_pairWho;
     s.entries.assign(g_entries.begin(), g_entries.end());
     s.results.assign(g_results.begin(), g_results.end());
-    const DWORD now = GetTickCount();
-    for (int i = 0; i < kClientCount; i++) s.seen[i] = g_seen[i] != 0 && now - g_seen[i] < kSeenMs;
+    // (same tick as the request: GetTickCount() | 1 is one more than the tick, a plain difference wrapped round)
+    for (int i = 0; i < kClientCount; i++) s.seen[i] = seenLately(g_seen[i]);
     s.note = g_note;
+    s.horizon = g_horizon.load();
+    s.blocked = horizonBlocks();
     return s;
 }
 
@@ -922,6 +1080,10 @@ std::string connectedText(const Snap& s) {
 std::string statusLine(const Snap& s, int* tone) {
     char b[160];
     *tone = 0;
+    if (s.blocked) {
+        *tone = 2;
+        return "Uploader: off in TM Horizon";
+    }
     switch (s.mode) {
     case Mode::Serving: {
         const std::string who = connectedText(s);
@@ -991,6 +1153,8 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         if (*ck::siteCode(host)) g_site = ck::siteCode(host); // United under TMLoader (game TMNF, variant United): tmuf
     }
     loadTokens();
+    g_horizon = kHzUnknown;
+    startHorizonWatch();
     host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MAP_LOADED) | HORIZON_EVENT_BIT(HORIZON_EVENT_RACE_START) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) | HORIZON_EVENT_BIT(HORIZON_EVENT_REPLAY_SAVED));
     g_enabled = true;
@@ -1002,6 +1166,11 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
     stopBridge();
+    stopHorizonWatch();
+    if (g_hzWake) {
+        CloseHandle(g_hzWake);
+        g_hzWake = nullptr;
+    }
     flushLog();
     if (g_stop) {
         CloseHandle(g_stop);
@@ -1079,6 +1248,13 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     ImGui::TextColored(tone == 1 ? okc : tone == 2 ? warnc : mutedc, "%s", status.c_str());
     if (s.mode == Mode::Passive && ImGui::IsItemHovered()) ImGui::SetTooltip("Checked again every 30 s.");
     if (s.mode == Mode::NoPort && ImGui::IsItemHovered()) ImGui::SetTooltip("Ports 27311-27315 are taken.");
+    if (g_enabled && s.blocked && ImGui::IsItemHovered()) ImGui::SetTooltip("Turn it on in TM Horizon: Settings > TMX upload.");
+    if (!g_enabled && s.horizon == kHzOn) {
+        // This switch is only the module; TM Horizon also finds new replays in the replay folder by itself.
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(warnc, "TM Horizon still uploads this game's new replays. Turn that off in TM Horizon: Settings > TMX upload.");
+        ImGui::PopTextWrapPos();
+    }
     ImGui::Spacing();
 
     if (s.pair == Pair::Asked) {
@@ -1142,6 +1318,10 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
 //   op 1: answer the pairing prompt (arg 1 = Allow, 0 = No)    op 2: out = "<mode>:<port>:<foreign port>"
 //   op 3: re-check interval in ms (arg)                         op 4: out = "<pair state>:<tokens>:<results>:<queued>"
 //   op 5: forget the "No" cool-down                             op 6: Upload last
+//   op 7: TM Horizon's handover port (arg; one port, state back to unknown, looks again now)
+//   op 8: out = TM Horizon's switch for this game: "unknown" | "off" | "on"
+//   op 9: how often TM Horizon is asked, in ms (arg)
+//   op 10: first bridge port (arg, five ports from there); a running bridge starts again on it
 HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t arg, char* out, int32_t outSize) {
     if (out && outSize > 0) out[0] = 0;
     switch (op) {
@@ -1170,6 +1350,25 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t a
         return 0;
     }
     case 6: uploadLast(); return 0;
+    case 7:
+        g_hzBase = arg;
+        g_hzTries = 1;
+        g_horizon = kHzUnknown;
+        if (g_hzWake) SetEvent(g_hzWake);
+        return 0;
+    case 8: {
+        const int v = g_horizon.load();
+        if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), v == kHzOn ? "on" : v == kHzOff ? "off" : "unknown", _TRUNCATE);
+        return 0;
+    }
+    case 9: g_hzEveryMs = static_cast<DWORD>(arg); return 0;
+    case 10: {
+        const bool was = g_thread.joinable();
+        stopBridge();
+        g_basePort = arg;
+        if (was) startBridge();
+        return 0;
+    }
     default: return -1;
     }
 }
