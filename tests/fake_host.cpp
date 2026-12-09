@@ -342,6 +342,7 @@ struct FakeHandover {
     std::mutex mu;
     std::string body;
     std::thread t;
+    std::atomic<int> answered{0}; // requests answered so far (the module's looks)
     void set(const std::string& b) {
         std::lock_guard<std::mutex> lk(mu);
         body = b;
@@ -381,6 +382,7 @@ struct FakeHandover {
                                          "\r\nConnection: close\r\n\r\n" + bd;
                 send(c, resp.data(), static_cast<int>(resp.size()), 0);
                 closesocket(c);
+                answered++;
             }
         });
         return true;
@@ -639,6 +641,34 @@ static void tmxUploadTests(HMODULE mod, HorizonPlugin_InitFn init, HorizonPlugin
     hz.set(R"({"app":"tm-horizon","version":"0.5.7","uploading":false,"sites":[],"last":null})");
     check(waitHorizon("off"), "switched off again");
     check(queuedCount() == 0, "the waiting replay is no longer offered once TM Horizon is off");
+    // The real interval (5 s) and TM Horizon 0.5.7's own answer (serde_json, keys sorted, a last upload in it): switched
+    // off right after a look (the worst moment), the status line says so within one interval.
+    auto statusText = [&]() {
+        char b[96];
+        hook(11, 0, b, sizeof(b));
+        return std::string(b);
+    };
+    const std::string launcherOn = std::string(R"({"app":"tm-horizon","last":{"at":1,"detail":"Uploaded to A01 [x]","link":null,"map":"A01","ok":true,"result":"ok","site":")") +
+                                   myHost + R"("},"sites":["tmuf.exchange",")" + myHost + R"("],"uploading":true,"version":"0.5.7"})";
+    const std::string launcherOff = R"({"app":"tm-horizon","last":{"at":1,"detail":"Uploaded","link":null,"map":"A01","ok":true,"result":"ok","site":"tmuf.exchange"},"sites":["tmuf.exchange"],"uploading":true,"version":"0.5.7"})";
+    hz.set(launcherOn);
+    check(waitHorizon("on"), "TM Horizon's own answer read: on");
+    check(statusText() != "Uploader: off in TM Horizon", "on: the usual status line");
+    hook(9, 5000, nullptr, 0);
+    {
+        const int before = hz.answered.load();
+        for (int n = 0; n < 200 && hz.answered.load() == before; n++) Sleep(10); // a look just happened
+        hz.set(launcherOff);
+        const auto tOff = std::chrono::steady_clock::now();
+        while (horizon() != "off" && std::chrono::steady_clock::now() - tOff < std::chrono::milliseconds(8000)) Sleep(20);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tOff).count();
+        printf("  switch-off seen after %.0f ms (poll interval 5000 ms)\n", ms);
+        check(horizon() == "off" && ms <= 5300, "switched off in TM Horizon: seen within the 5 s interval");
+        check(statusText() == "Uploader: off in TM Horizon", "status line: Uploader: off in TM Horizon");
+    }
+    hook(9, 150, nullptr, 0);
+    hook(7, hz.port, nullptr, 0);
+    check(waitHorizon("off"), "back to the short test interval");
     // The browser extension is a separate uploader: while it is around, replays are still offered to it.
     r = httpCall(port3, "GET", "/v1/hello", key, "", nullptr, "Mozilla/5.0", "chrome-extension://abcdefghijklmnop");
     check(r.status == 200, "extension hello");

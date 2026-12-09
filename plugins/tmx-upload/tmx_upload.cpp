@@ -1322,6 +1322,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
 //   op 8: out = TM Horizon's switch for this game: "unknown" | "off" | "on"
 //   op 9: how often TM Horizon is asked, in ms (arg)
 //   op 10: first bridge port (arg, five ports from there); a running bridge starts again on it
+//   op 11: out = the status line the module's page shows
 HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t arg, char* out, int32_t outSize) {
     if (out && outSize > 0) out[0] = 0;
     switch (op) {
@@ -1362,6 +1363,12 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t a
         return 0;
     }
     case 9: g_hzEveryMs = static_cast<DWORD>(arg); return 0;
+    case 11: {
+        int tone = 0;
+        const std::string line = g_enabled ? statusLine(snapshot(), &tone) : std::string("Uploader: off");
+        if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), line.c_str(), _TRUNCATE);
+        return 0;
+    }
     case 10: {
         const bool was = g_thread.joinable();
         stopBridge();
