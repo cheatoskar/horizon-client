@@ -11,8 +11,8 @@
 
 namespace horizon {
 
-constexpr const char* kHostVersion = "0.4.2";
-constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 2u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
+constexpr const char* kHostVersion = "0.4.3";
+constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 3u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
 
 enum class LoaderKind : uint32_t { Legacy = 1, TMLoader = 2, Test = 3 };
 
@@ -218,7 +218,9 @@ void setMenuOpen(bool open, const char* why);
 HorizonResult menuOpenPluginPage(const std::string& pluginId, const std::string& panelKey);
 // select_panel (ABI 1.9): the panel ("" Settings) the plugin's page shows, menu left as it is.
 HorizonResult menuSelectPanel(const std::string& pluginId, const std::string& panelKey);
-void* imguiContext();
+void* imguiContext(); // the screen's context, or during HorizonHost_DrawVideoWidgets the video frame's
+// ABI 1.13: the video frame or photo being drawn into (HorizonHost_DrawVideoWidgets), NULL at any other time.
+const HorizonVideoFrame* hostVideoFrame();
 void imguiAllocators(void** allocFn, void** freeFn, void** user);
 const HorizonStyle* hostStyle();
 const HorizonUiMetrics* hostUiMetrics(); // ABI minor 4

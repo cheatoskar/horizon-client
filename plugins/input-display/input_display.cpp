@@ -6,9 +6,10 @@
 // (ESWC/Sunrise CSceneToyVehicle.InputSteer/InputGas/InputBrake; TMNF/TMUF CTrackManiaRace.CarSpeedDisplay and
 // the car's input fields), every read guarded and checked for plausibility. Nothing is written, no input is
 // touched, nothing is hooked.
-// TMNF/TMUF while a replay plays (Replays > View, the end-of-race replay, the replay editor): no car is driven
-// there, so the inputs come from the watched ghost's recorded input events at the time the replay shows
-// (client-common/replayinput).
+// While a replay plays (Replays > View, the end-of-race replay, the replay editor): no car is driven there, so the
+// inputs come from the watched ghost's recorded input events at the time the replay shows (client-common/replayinput;
+// ESWC, Sunrise, Original: the replay's clock from the exe's code, client-common/legacyreplay.h, only replays with
+// one ghost keep inputs).
 #define HORIZON_PLUGIN_BUILD
 #include <windows.h>
 
@@ -25,6 +26,7 @@
 
 #include "ckui.h"
 #include "gameread.h"
+#include "legacyreplay.h"
 #include "mapident.h"
 #include "replayinput.h"
 
@@ -36,25 +38,70 @@ bool g_enabled = true;
 bool g_forever = false;
 ck::LiveMem g_mem;
 std::unique_ptr<ck::Reader> g_reader;
-std::unique_ptr<ck::ReplayWatcher> g_replay; // TMNF/TMUF: a watched replay's inputs
+std::unique_ptr<ck::ReplayWatcher> g_replay; // a watched replay's inputs (all games with reflection)
 ck::IdTable g_ids;                            // the engine's id names (the replay's input action names)
 bool g_idsTried = false;
-bool g_fromReplay = false;                    // what is shown comes from a watched replay
 // the replay search as last logged (one line per change: a replay found, its ghost found or lost, its end)
 ck::ReplayWatcher::Stage g_loggedStage = ck::ReplayWatcher::Stage::None;
 uintptr_t g_loggedGhost = 0;
 bool g_loggedInputs = false;
+ck::ReplayWatcher::NoInputs g_loggedWhy = ck::ReplayWatcher::NoInputs::Shown;
+
+// Which path the shown replay's inputs came from, or why there are none (the next test's log tells).
+void logReplayInputs(const char* from, double sec) {
+    using Why = ck::ReplayWatcher::NoInputs;
+    const ck::ReplayWatcher::Source& src = g_replay->source();
+    // the store: on the ghost (Forever) or on the replay record (ESWC/Sunrise/Original: the ghosts' tick never reads inputs)
+    const char* where = g_replay->legacy() ? "the replay record's input store" : "the ghost's input store";
+    const unsigned owner = static_cast<unsigned>(src.owner);
+    if (g_replay->watching()) {
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events, from %s %08x +0x%x)", from,
+                    sec, static_cast<unsigned>(g_replay->timeline().count), where, owner, src.offset);
+        return;
+    }
+    switch (g_replay->noInputs()) {
+    case Why::NoEvents:
+        if (g_replay->legacy())
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                        "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has none (record %08x: EventsDuration %u, 1 ghost). "
+                        "The game's own Autosaves never keep inputs; My Replays files (Save replay, Autosave & Login-Fix) do",
+                        from, sec, owner, static_cast<unsigned>(src.duration));
+        else
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x is empty", from, sec, where,
+                        owner, src.offset);
+        break;
+    case Why::ManyGhosts:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                    "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has %d ghosts (EventsDuration %u; the game keeps inputs only "
+                    "for one)",
+                    from, sec, src.ghosts, static_cast<unsigned>(src.duration));
+        break;
+    case Why::NoNames:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs yet, the action names are not known", from, sec);
+        break;
+    default:
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
+                    "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x does not read (count %u, items %08x, capacity %u, "
+                    "head %u, %u actions, %u known; EventsDuration %u)",
+                    from, sec, where, owner, src.offset, static_cast<unsigned>(src.count), static_cast<unsigned>(src.items),
+                    static_cast<unsigned>(src.capacity), static_cast<unsigned>(src.head), static_cast<unsigned>(src.actions),
+                    static_cast<unsigned>(src.known), static_cast<unsigned>(src.duration));
+        break;
+    }
+}
 
 void logReplayStage() {
     using Stage = ck::ReplayWatcher::Stage;
     const Stage st = g_replay->stage();
     const uintptr_t ghost = g_replay->seenGhost();
     const bool inputs = g_replay->watching();
-    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs) return;
+    const ck::ReplayWatcher::NoInputs why = g_replay->noInputs();
+    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs && why == g_loggedWhy) return;
     g_loggedStage = st;
     g_loggedGhost = ghost;
     g_loggedInputs = inputs;
-    const char* from = g_replay->editor() ? "replay editor" : "clip viewer";
+    g_loggedWhy = why;
+    const char* from = g_replay->editor() ? "replay editor" : g_replay->legacy() ? "replay" : "clip viewer";
     const double sec = g_replay->seenTime() / 1000.0;
     switch (st) {
     case Stage::None:
@@ -64,28 +111,19 @@ void logReplayStage() {
         g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the clip viewer is done (ViewerStatus %d): nothing shown", g_replay->viewerStatus());
         break;
     case Stage::NoGhost:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, g_replay->legacy() ? "replay: no ghost of the replay plays: nothing shown"
+                                                                         : "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
         break;
     case Stage::Waiting:
         g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found (%s, at %.2f s), its time does not move: nothing shown until it does", from, sec);
         break;
     case Stage::Playing:
-        if (inputs)
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events)", from, sec,
-                        static_cast<unsigned>(g_replay->timeline().count));
-        else
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs read from it", from, sec);
+        logReplayInputs(from, sec);
         break;
     }
 }
-ck::Car g_car;  // as read (the "Now" values, the test hook)
-ck::Car g_view; // as drawn: digital inputs held steady (see Axis)
-bool g_inRace = false;
-
 // a short trail of the inputs (graph style)
 constexpr int kTrail = 180;
-float g_trailSteer[kTrail] = {}, g_trailGas[kTrail] = {}, g_trailBrake[kTrail] = {};
-int g_trailAt = 0;
 
 enum Style { kBars = 0, kKeys = 1, kWheel = 2, kMinimal = 3, kController = 4, kStyleCount = 5 };
 // Defaults since 0.2.0: the arrow keys, no graph. Settings saved by 0.1.x keep their look (see migrateDefaults).
@@ -143,8 +181,22 @@ struct Axis {
         return now < heldUntil ? held : 0.0f;
     }
 };
-Axis g_axSteer, g_axGas, g_axBrake;
-bool pedalsAnalog() { return g_axGas.analog || g_axBrake.analog; }
+// What is shown: on screen, and in a video's frames (ABI 1.13, HORIZON_PANEL_VIDEO), each read and filtered on its own clock
+// (the video's clock steps by a frame however slowly the export renders; the wall clock there broke the 100 ms hold).
+struct Shown {
+    ck::Car car;               // as read (the "Now" values, the test hook)
+    ck::Car view;              // as drawn: digital inputs held steady (see Axis)
+    bool inRace = false;
+    bool fromReplay = false;   // what is shown comes from a watched replay
+    Axis axSteer, axGas, axBrake;
+    float trailSteer[kTrail] = {}, trailGas[kTrail] = {}, trailBrake[kTrail] = {};
+    int trailAt = 0;
+};
+Shown g_screen, g_video;
+Shown* g_s = &g_screen;        // the one drawn now
+uint32_t g_videoSerial = 0;    // the video frame read last
+int g_videoLastMs = -1;
+bool pedalsAnalog() { return g_s->axGas.analog || g_s->axBrake.analog; }
 
 std::string speedText(float kmh) {
     const bool mph = setting("Mph", 0) != 0;
@@ -200,20 +252,20 @@ void speedBlock(ImDrawList* dl, ImVec2 at, float w, const ck::Palette& p, float 
     ImFont* title = ck::font(g_host, 1);
     ImFont* body = ck::font(g_host, 0);
     const float fs = speedFont(s, big);
-    const std::string v = g_view.haveSpeed ? speedText(g_view.speedKmh) : std::string("-");
+    const std::string v = g_s->view.haveSpeed ? speedText(g_s->view.speedKmh) : std::string("-");
     const ImVec2 ts = ck::textSize(title, fs, v);
     ck::text(dl, title, fs, ImVec2(at.x + (w - ts.x) * 0.5f, at.y), ck::u32(p.text), v);
     const float us = 13.0f * s;
     std::string unit = speedUnit();
-    if (setting("Gear", 1) && g_view.haveGear) unit += "   gear " + std::to_string(g_view.gear);
+    if (setting("Gear", 1) && g_s->view.haveGear) unit += "   gear " + std::to_string(g_s->view.gear);
     const ImVec2 uz = ck::textSize(body, us, unit);
     ck::text(dl, body, us, ImVec2(at.x + (w - uz.x) * 0.5f, at.y + ts.y), ck::u32(p.muted), unit);
 }
 
 void rpmArc(ImDrawList* dl, ImVec2 c, float radius, const ck::Palette& p, float s) {
-    if (!(setting("Rpm", 1) && g_view.haveRpm)) return;
+    if (!(setting("Rpm", 1) && g_s->view.haveRpm)) return;
     const float maxRpm = 11000.0f;
-    const float t = g_view.rpm / maxRpm > 1.0f ? 1.0f : g_view.rpm / maxRpm;
+    const float t = g_s->view.rpm / maxRpm > 1.0f ? 1.0f : g_s->view.rpm / maxRpm;
     const float a0 = 3.14159f * 0.75f, a1 = 3.14159f * 2.25f;
     dl->PathArcTo(c, radius, a0, a1, 48);
     dl->PathStroke(ck::u32(p.surface), 0, 6.0f * s);
@@ -263,10 +315,10 @@ ImVec2 contentSize(int style, float s) {
 
 void drawBars(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) {
     const float r = 6.0f * s;
-    steerBar(dl, ImVec2(o.x, o.y), ImVec2(o.x + w, o.y + 14 * s), g_view.steer, p, r);
+    steerBar(dl, ImVec2(o.x, o.y), ImVec2(o.x + w, o.y + 14 * s), g_s->view.steer, p, r);
     const float pedalW = kPedalW * s, pedalH = kPedalH * s, top = o.y + 26 * s;
-    bar(dl, ImVec2(o.x, top), ImVec2(o.x + pedalW, top + pedalH), g_view.gas, true, ck::u32(p.surface), ck::u32(p.ok), r);
-    bar(dl, ImVec2(o.x + w - pedalW, top), ImVec2(o.x + w, top + pedalH), g_view.brake, true, ck::u32(p.surface), ck::u32(p.bad), r);
+    bar(dl, ImVec2(o.x, top), ImVec2(o.x + pedalW, top + pedalH), g_s->view.gas, true, ck::u32(p.surface), ck::u32(p.ok), r);
+    bar(dl, ImVec2(o.x + w - pedalW, top), ImVec2(o.x + w, top + pedalH), g_s->view.brake, true, ck::u32(p.surface), ck::u32(p.bad), r);
     const float mid = w - 2 * pedalW - 20 * s;
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x + pedalW + 10 * s, top + (pedalH - speedBlockH(s, true)) * 0.5f - 0.8f * s), mid, p, s, true);
     if (graphOn()) {
@@ -276,7 +328,7 @@ void drawBars(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
         auto line = [&](const float* v, ImU32 col, bool centred) {
             ImVec2 prev;
             for (int i = 0; i < kTrail; i++) {
-                const int k = (g_trailAt + i) % kTrail;
+                const int k = (g_s->trailAt + i) % kTrail;
                 const float x = o.x + w * static_cast<float>(i) / (kTrail - 1);
                 const float y = centred ? gy + gh * 0.5f - v[k] * gh * 0.45f : gy + gh - 2 * s - v[k] * (gh - 4 * s);
                 const ImVec2 pt(x, y);
@@ -284,9 +336,9 @@ void drawBars(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
                 prev = pt;
             }
         };
-        line(g_trailGas, ck::u32(p.ok, 0.9f), false);
-        line(g_trailBrake, ck::u32(p.bad, 0.9f), false);
-        line(g_trailSteer, ck::u32(steerColour(p)), true);
+        line(g_s->trailGas, ck::u32(p.ok, 0.9f), false);
+        line(g_s->trailBrake, ck::u32(p.bad, 0.9f), false);
+        line(g_s->trailSteer, ck::u32(steerColour(p)), true);
     }
 }
 
@@ -295,10 +347,10 @@ void drawKeys(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s) 
     const float size = kKey * s, gap = kKeyGap * s;
     ImFont* f = ck::font(g_host, 1);
     const float x0 = o.x + (w - (size * 3 + gap * 2)) * 0.5f;
-    key(dl, ImVec2(x0 + size + gap, o.y), size, g_view.gas > th, g_view.gas, HZ_ICON_CHEVRON_UP_U8, p.ok, p, f);
-    key(dl, ImVec2(x0, o.y + size + gap), size, g_view.steer < -th, -g_view.steer, HZ_ICON_CHEVRON_LEFT_U8, steerColour(p), p, f);
-    key(dl, ImVec2(x0 + size + gap, o.y + size + gap), size, g_view.brake > th, g_view.brake, HZ_ICON_CHEVRON_DOWN_U8, p.bad, p, f);
-    key(dl, ImVec2(x0 + 2 * (size + gap), o.y + size + gap), size, g_view.steer > th, g_view.steer, HZ_ICON_CHEVRON_RIGHT_U8, steerColour(p), p, f);
+    key(dl, ImVec2(x0 + size + gap, o.y), size, g_s->view.gas > th, g_s->view.gas, HZ_ICON_CHEVRON_UP_U8, p.ok, p, f);
+    key(dl, ImVec2(x0, o.y + size + gap), size, g_s->view.steer < -th, -g_s->view.steer, HZ_ICON_CHEVRON_LEFT_U8, steerColour(p), p, f);
+    key(dl, ImVec2(x0 + size + gap, o.y + size + gap), size, g_s->view.brake > th, g_s->view.brake, HZ_ICON_CHEVRON_DOWN_U8, p.bad, p, f);
+    key(dl, ImVec2(x0 + 2 * (size + gap), o.y + size + gap), size, g_s->view.steer > th, g_s->view.steer, HZ_ICON_CHEVRON_RIGHT_U8, steerColour(p), p, f);
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x, o.y + 2 * size + gap + 4 * s), w, p, s, false);
 }
 
@@ -307,7 +359,7 @@ void drawWheel(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s)
     const ImVec2 c(o.x + w * 0.5f, o.y + (kWheelR + kWheelArc) * s);
     rpmArc(dl, c, radius + 9 * s, p, s);
     // wheel turned by the steering (up to 90 degrees)
-    const float ang = g_view.steer * 1.5708f;
+    const float ang = g_s->view.steer * 1.5708f;
     dl->AddCircle(c, radius, ck::u32(p.text2), 48, 7.0f * s);
     const float cs = cosf(ang), sn = sinf(ang);
     auto rot = [&](float x, float y) { return ImVec2(c.x + x * cs - y * sn, c.y + x * sn + y * cs); };
@@ -317,8 +369,8 @@ void drawWheel(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float s)
     dl->AddCircleFilled(c, 12 * s, ck::u32(p.surface));
     if (wheelBars()) {
         const float pw = kWheelBarW * s, ph = 2 * radius;
-        bar(dl, ImVec2(o.x, c.y - radius), ImVec2(o.x + pw, c.y - radius + ph), g_view.brake, true, ck::u32(p.surface), ck::u32(p.bad), 5 * s);
-        bar(dl, ImVec2(o.x + w - pw, c.y - radius), ImVec2(o.x + w, c.y - radius + ph), g_view.gas, true, ck::u32(p.surface), ck::u32(p.ok), 5 * s);
+        bar(dl, ImVec2(o.x, c.y - radius), ImVec2(o.x + pw, c.y - radius + ph), g_s->view.brake, true, ck::u32(p.surface), ck::u32(p.bad), 5 * s);
+        bar(dl, ImVec2(o.x + w - pw, c.y - radius), ImVec2(o.x + w, c.y - radius + ph), g_s->view.gas, true, ck::u32(p.surface), ck::u32(p.ok), 5 * s);
     }
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x, c.y + (kWheelR + kWheelArc) * s + 6 * s), w, p, s, false);
 }
@@ -328,14 +380,14 @@ void drawMinimal(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, float 
     const float h = 30 * s;
     float x = o.x;
     if (setting("ShowSpeed", 1)) {
-        const std::string v = (g_view.haveSpeed ? speedText(g_view.speedKmh) : std::string("-"));
+        const std::string v = (g_s->view.haveSpeed ? speedText(g_s->view.speedKmh) : std::string("-"));
         ck::text(dl, title, 26 * s, ImVec2(x, o.y), ck::u32(p.text), v);
         x += 70 * s;
     }
     const float bw = (o.x + w - x - 16 * s) / 3.0f;
-    bar(dl, ImVec2(x, o.y + 8 * s), ImVec2(x + bw, o.y + h - 6 * s), g_view.brake, false, ck::u32(p.surface), ck::u32(p.bad), 4 * s);
-    steerBar(dl, ImVec2(x + bw + 8 * s, o.y + 8 * s), ImVec2(x + 2 * bw + 8 * s, o.y + h - 6 * s), g_view.steer, p, 4 * s);
-    bar(dl, ImVec2(x + 2 * bw + 16 * s, o.y + 8 * s), ImVec2(x + 3 * bw + 16 * s, o.y + h - 6 * s), g_view.gas, false, ck::u32(p.surface), ck::u32(p.ok), 4 * s);
+    bar(dl, ImVec2(x, o.y + 8 * s), ImVec2(x + bw, o.y + h - 6 * s), g_s->view.brake, false, ck::u32(p.surface), ck::u32(p.bad), 4 * s);
+    steerBar(dl, ImVec2(x + bw + 8 * s, o.y + 8 * s), ImVec2(x + 2 * bw + 8 * s, o.y + h - 6 * s), g_s->view.steer, p, 4 * s);
+    bar(dl, ImVec2(x + 2 * bw + 16 * s, o.y + 8 * s), ImVec2(x + 3 * bw + 16 * s, o.y + h - 6 * s), g_s->view.gas, false, ck::u32(p.surface), ck::u32(p.ok), 4 * s);
 }
 
 // Outline of the triangles and pedal boxes, the same everywhere so their outer edges line up.
@@ -394,23 +446,92 @@ void drawController(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, flo
     // outline, so the triangles' corners end at the same height as the boxes.
     const float e = kEdge * 0.5f * s;
     dl->PushClipRect(ImVec2(o.x - 4 * s, o.y - e), ImVec2(o.x + w + 4 * s, o.y + th + e), true);
-    steerTriangle(dl, x0, x0 + tw, cy, hh, -g_view.steer, p, s);
-    steerTriangle(dl, x0 + total, x0 + total - tw, cy, hh, g_view.steer, p, s);
+    steerTriangle(dl, x0, x0 + tw, cy, hh, -g_s->view.steer, p, s);
+    steerTriangle(dl, x0 + total, x0 + total - tw, cy, hh, g_s->view.steer, p, s);
     const float px = x0 + tw + gap;
-    pedalBox(dl, ImVec2(px, o.y), ImVec2(px + pw, cy - gap * 0.5f), g_view.gas, true, p.ok, p, s);
-    pedalBox(dl, ImVec2(px, cy + gap * 0.5f), ImVec2(px + pw, o.y + th), g_view.brake, false, p.bad, p, s);
+    pedalBox(dl, ImVec2(px, o.y), ImVec2(px + pw, cy - gap * 0.5f), g_s->view.gas, true, p.ok, p, s);
+    pedalBox(dl, ImVec2(px, cy + gap * 0.5f), ImVec2(px + pw, o.y + th), g_s->view.brake, false, p.bad, p, s);
     dl->PopClipRect();
     if (setting("ShowSpeed", 1)) speedBlock(dl, ImVec2(o.x, o.y + th + 8 * s), w, p, s, false);
 }
 
 // Why nothing is shown (the menu's "Now" and the dimmed widget).
 const char* whyEmpty() {
-    if (g_replay && g_replay->playing()) return "No inputs in replay";
-    return g_inRace ? "No data" : "Waiting for race";
+    if (g_replay && g_replay->playing()) {
+        // ESWC/Sunrise/Original: a replay saved without inputs (the game's Autosaves), or one with several ghosts
+        if (g_replay->legacy() && g_replay->noInputs() == ck::ReplayWatcher::NoInputs::NoEvents) return "Replay saved without inputs";
+        if (g_replay->noInputs() == ck::ReplayWatcher::NoInputs::ManyGhosts) return "No inputs: several ghosts";
+        return "No inputs in replay";
+    }
+    return g_s->inRace ? "No data" : "Waiting for race";
 }
+
+// Reads the car (or the watched replay's ghost) into what is shown now (*g_s), filtered on the clock now (ms).
+void update(ULONGLONG now) {
+    void* race = g_host->engine_pointer(HORIZON_ENGINE_RACE);
+    g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
+    g_s->inRace = g_reader->run().race;
+    g_s->car = g_reader->car();
+    // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
+    // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
+    g_s->fromReplay = false;
+    if (g_replay) {
+        const uintptr_t app = reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP));
+        g_replay->poll(g_mem, g_ids, app);
+        // the id table (the action names) is searched in the exe once, when a replay first plays; read next frame
+        if (g_replay->playing() && !g_idsTried) {
+            g_idsTried = true;
+            const HorizonGameInfo* gi = g_host->game_info ? g_host->game_info() : nullptr;
+            const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
+            const bool found = size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids);
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay inputs: id table %s", found ? "found" : "not found (replays show no inputs)");
+            if (found) g_replay->poll(g_mem, g_ids, app); // the names known now: this frame's inputs
+        }
+        logReplayStage();
+        const bool myRun = g_s->car.ok && g_reader->run().state != 2;
+        if (g_replay->playing() && !myRun) {
+            g_s->fromReplay = true;
+            g_s->car = g_replay->car();
+        }
+    }
+    g_s->view = g_s->car;
+    if (g_s->car.ok) {
+        g_s->view.steer = g_s->axSteer.filter(g_s->car.steer, now);
+        g_s->view.gas = g_s->axGas.filter(g_s->car.gas, now);
+        g_s->view.brake = g_s->axBrake.filter(g_s->car.brake, now);
+    }
+    g_s->trailSteer[g_s->trailAt] = g_s->car.ok ? g_s->view.steer : 0.0f;
+    g_s->trailGas[g_s->trailAt] = g_s->car.ok ? g_s->view.gas : 0.0f;
+    g_s->trailBrake[g_s->trailAt] = g_s->car.ok ? g_s->view.brake : 0.0f;
+    g_s->trailAt = (g_s->trailAt + 1) % kTrail;
+}
+
+// What a draw shows: the screen's state, or in a video's frame (ABI 1.13) the video's own, read once per frame of it
+// with the video's clock (the replay's time is the game's at that frame; the export renders slower than real time).
+struct ShownScope {
+    explicit ShownScope(const HorizonVideoFrame* video) {
+        if (!video) {
+            g_s = &g_screen;
+            return;
+        }
+        g_s = &g_video;
+        if (video->serial == g_videoSerial || !g_reader || !g_enabled) return;
+        g_videoSerial = video->serial;
+        // a new video (its clock went back): nothing carried over from the last one
+        if (video->time_ms < 0 || video->time_ms < g_videoLastMs) g_video = Shown();
+        g_videoLastMs = video->time_ms;
+        update(video->time_ms >= 0 ? static_cast<ULONGLONG>(video->time_ms) : GetTickCount64());
+    }
+    ~ShownScope() { g_s = &g_screen; }
+    ShownScope(const ShownScope&) = delete;
+    ShownScope& operator=(const ShownScope&) = delete;
+};
 
 void HORIZON_CALL drawInputs(void*) {
     if (!g_ui || !g_host) return;
+    HorizonImGuiFrame frame(g_host); // a video's frame: its own ImGui context (HORIZON_PANEL_VIDEO)
+    const HorizonVideoFrame* video = horizon_video_frame(g_host);
+    ShownScope shown(video);
     const ck::Palette p = ck::palette(g_host);
     const float s = ck::uiScale(g_host) * settingF("Size", 1.0f);
     const int style = styleSetting();
@@ -419,11 +540,11 @@ void HORIZON_CALL drawInputs(void*) {
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImGui::Dummy(size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (!g_car.ok) {
+    if (!g_s->car.ok) {
         // Nothing to show: with the menu closed the widget stays empty (no box, no text over the game). With the menu
         // open it shows its shape at rest and why, so it can be found and placed.
-        if (!(g_host->menu_open && g_host->menu_open())) return;
-        g_view = ck::Car();
+        if (video || !(g_host->menu_open && g_host->menu_open())) return;
+        g_s->view = ck::Car();
         dl->PushClipRect(o, ImVec2(o.x + size.x, o.y + size.y), true);
     }
     // "Box" (off by default): the theme's widget box behind the keys and the speed, for very bright ground
@@ -442,7 +563,7 @@ void HORIZON_CALL drawInputs(void*) {
     case kController: drawController(dl, o, w, p, s); break;
     default: drawBars(dl, o, w, p, s); break;
     }
-    if (!g_car.ok) {
+    if (!g_s->car.ok) {
         // dimmed shape, then the reason on top of it
         for (int i = static_cast<int>(vtx0); i < dl->VtxBuffer.Size; i++) {
             ImU32& c = dl->VtxBuffer[i].col;
@@ -466,7 +587,7 @@ HORIZON_EXPORT const HorizonPluginInfo* HORIZON_CALL HorizonPlugin_Info(void) {
     static const HorizonPluginInfo info = {HORIZON_ABI,
                                            "input-display",
                                            "Input Display",
-                                           "0.3.0",
+                                           "0.3.1",
                                            HORIZON_GAME_ALL,
                                            HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY,
                                            HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,
@@ -480,11 +601,11 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     if (!host || host->abi != HORIZON_ABI) return 1;
     g_host = host;
     g_enabled = true;
-    g_car = ck::Car();
-    g_view = ck::Car();
-    g_axSteer = Axis();
-    g_axGas = Axis();
-    g_axBrake = Axis();
+    g_screen = Shown();
+    g_video = Shown();
+    g_s = &g_screen;
+    g_videoSerial = 0;
+    g_videoLastMs = -1;
     g_ui = horizon_imgui_attach(host);
     g_forever = ck::isForever(host);
     migrateDefaults();
@@ -496,7 +617,6 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
               reflect ? "ready" : "not available", missing.c_str());
     g_ids = ck::IdTable();
     g_idsTried = false;
-    g_fromReplay = false;
     g_replay.reset();
     g_loggedStage = ck::ReplayWatcher::Stage::None;
     g_loggedGhost = 0;
@@ -505,7 +625,15 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         std::string rmissing;
         g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
         host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", rmissing.c_str());
-    } else if (g_forever) {
+    } else if (reflect) {
+        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        std::string rlog;
+        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
+                                             : ck::LegacyReplayLayout();
+        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
+        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", gi ? rlog.c_str() : "no game info");
+    } else {
         // without the class names every readable object would pass as a clip viewer or ghost: no replay inputs
         host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: off (no engine reflection)");
     }
@@ -515,8 +643,9 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         d.key = "inputs";
         d.title = "Inputs";
         d.icon = HZ_ICON_KEYBOARD;
-        // no window background: only the widget itself on screen (hosts before ABI 1.5 ignore the flag)
-        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_NO_BACKGROUND;
+        // no window background: only the widget itself on screen (hosts before ABI 1.5 ignore the flag); in videos by default
+        // (ABI 1.13: drawn into the export's frames, the replay's inputs at each frame's time; older hosts ignore it)
+        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_NO_BACKGROUND | HORIZON_PANEL_VIDEO | HORIZON_PANEL_VIDEO_ON;
         d.draw = &drawInputs;
         d.default_x = 0.44f;
         d.default_y = 0.74f;
@@ -535,43 +664,8 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) { g_e
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (!g_host || !g_enabled || !g_reader) return;
-    void* race = g_host->engine_pointer(HORIZON_ENGINE_RACE);
-    g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
-    g_inRace = g_reader->run().race;
-    g_car = g_reader->car();
-    // TMNF/TMUF: a replay that plays (watched, end of race, replay editor). Its ghost's inputs are shown unless a run
-    // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
-    g_fromReplay = false;
-    if (g_replay) {
-        const uintptr_t app = reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP));
-        g_replay->poll(g_mem, g_ids, app);
-        // the id table (the action names) is searched in the exe once, when a replay first plays; read next frame
-        if (g_replay->playing() && !g_idsTried) {
-            g_idsTried = true;
-            const HorizonGameInfo* gi = g_host->game_info ? g_host->game_info() : nullptr;
-            const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
-            const bool found = size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids);
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay inputs: id table %s", found ? "found" : "not found (replays show no inputs)");
-            if (found) g_replay->poll(g_mem, g_ids, app); // the names known now: this frame's inputs
-        }
-        logReplayStage();
-        const bool myRun = g_car.ok && g_reader->run().state != 2;
-        if (g_replay->playing() && !myRun) {
-            g_fromReplay = true;
-            g_car = g_replay->car();
-        }
-    }
-    g_view = g_car;
-    if (g_car.ok) {
-        const ULONGLONG now = GetTickCount64();
-        g_view.steer = g_axSteer.filter(g_car.steer, now);
-        g_view.gas = g_axGas.filter(g_car.gas, now);
-        g_view.brake = g_axBrake.filter(g_car.brake, now);
-    }
-    g_trailSteer[g_trailAt] = g_car.ok ? g_view.steer : 0.0f;
-    g_trailGas[g_trailAt] = g_car.ok ? g_view.gas : 0.0f;
-    g_trailBrake[g_trailAt] = g_car.ok ? g_view.brake : 0.0f;
-    g_trailAt = (g_trailAt + 1) % kTrail;
+    g_s = &g_screen;
+    update(GetTickCount64());
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
@@ -605,20 +699,20 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     bool box = setting("Box", 0) != 0;
     if (ck::switchRow(g_host, "Box", &box, "A dark box behind it.")) g_host->set_int(g_host->plugin, "Box", box ? 1 : 0);
     ck::sectionHeading(g_host, "Now");
-    if (g_car.ok) {
+    if (g_s->car.ok) {
         char steer[16], gas[16], brake[16];
-        snprintf(steer, sizeof(steer), "%+.2f", g_car.steer);
-        snprintf(gas, sizeof(gas), "%.2f", g_car.gas);
-        snprintf(brake, sizeof(brake), "%.2f", g_car.brake);
+        snprintf(steer, sizeof(steer), "%+.2f", g_s->car.steer);
+        snprintf(gas, sizeof(gas), "%.2f", g_s->car.gas);
+        snprintf(brake, sizeof(brake), "%.2f", g_s->car.brake);
         ck::statTiles(g_host, {{"Steer", steer}, {"Gas", gas}, {"Brake", brake}});
-        ck::statTiles(g_host, {{"Speed", g_car.haveSpeed ? speedText(g_car.speedKmh) : "-"},
-                               {"Gear", g_car.haveGear ? std::to_string(g_car.gear) : "-"},
-                               {"RPM", g_car.haveRpm ? std::to_string(static_cast<int>(g_car.rpm)) : "-"}});
+        ck::statTiles(g_host, {{"Speed", g_s->car.haveSpeed ? speedText(g_s->car.speedKmh) : "-"},
+                               {"Gear", g_s->car.haveGear ? std::to_string(g_s->car.gear) : "-"},
+                               {"RPM", g_s->car.haveRpm ? std::to_string(static_cast<int>(g_s->car.rpm)) : "-"}});
         ck::note(g_host, "%s", pedalsAnalog() ? "Pedals: analog" : "Pedals: on/off");
     } else {
         ck::note(g_host, "%s", whyEmpty());
     }
-    if (g_fromReplay && g_car.ok) ck::note(g_host, "From replay, %.2f s", g_replay->timeMs() / 1000.0);
+    if (g_s->fromReplay && g_s->car.ok) ck::note(g_host, "From replay, %.2f s", g_replay->timeMs() / 1000.0);
     ck::note(g_host, "Read only");
 }
 
@@ -626,13 +720,13 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
     if (!cmd || !g_host) return -1;
     char b[256];
     if (!strcmp(cmd, "state")) {
-        snprintf(b, sizeof(b), "car=%d race=%d steer=%.2f gas=%.2f brake=%.2f speed=%d gear=%d rpm=%d replay=%d rt=%d editor=%d", g_car.ok ? 1 : 0,
-                 g_inRace ? 1 : 0, g_car.steer, g_car.gas, g_car.brake, g_car.haveSpeed ? static_cast<int>(g_car.speedKmh) : -1,
-                 g_car.haveGear ? g_car.gear : -1, g_car.haveRpm ? static_cast<int>(g_car.rpm) : -1, g_fromReplay ? 1 : 0,
+        snprintf(b, sizeof(b), "car=%d race=%d steer=%.2f gas=%.2f brake=%.2f speed=%d gear=%d rpm=%d replay=%d rt=%d editor=%d", g_s->car.ok ? 1 : 0,
+                 g_s->inRace ? 1 : 0, g_s->car.steer, g_s->car.gas, g_s->car.brake, g_s->car.haveSpeed ? static_cast<int>(g_s->car.speedKmh) : -1,
+                 g_s->car.haveGear ? g_s->car.gear : -1, g_s->car.haveRpm ? static_cast<int>(g_s->car.rpm) : -1, g_s->fromReplay ? 1 : 0,
                  g_replay ? g_replay->timeMs() : -1, g_replay && g_replay->editor() ? 1 : 0);
     } else if (!strcmp(cmd, "view")) {
         // what is drawn: digital inputs held steady, and whether the pedals count as analog
-        snprintf(b, sizeof(b), "steer=%.2f gas=%.2f brake=%.2f analog=%d style=%d graph=%d", g_view.steer, g_view.gas, g_view.brake,
+        snprintf(b, sizeof(b), "steer=%.2f gas=%.2f brake=%.2f analog=%d style=%d graph=%d", g_s->view.steer, g_s->view.gas, g_s->view.brake,
                  pedalsAnalog() ? 1 : 0, styleSetting(), graphOn() ? 1 : 0);
     } else if (!strcmp(cmd, "size")) {
         const ImVec2 sz = contentSize(styleSetting(), ck::uiScale(g_host) * settingF("Size", 1.0f));
@@ -641,14 +735,14 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
         // "fake steer gas brake speed": a car at that state, for previews (the preview never calls DrawOverlay)
         float st = 0, ga = 0, br = 0, sp = 0;
         sscanf_s(cmd + 5, "%f %f %f %f", &st, &ga, &br, &sp);
-        g_car = ck::Car();
-        g_car.ok = true;
-        g_car.steer = st;
-        g_car.gas = ga;
-        g_car.brake = br;
-        g_car.haveSpeed = true;
-        g_car.speedKmh = sp;
-        g_view = g_car;
+        g_s->car = ck::Car();
+        g_s->car.ok = true;
+        g_s->car.steer = st;
+        g_s->car.gas = ga;
+        g_s->car.brake = br;
+        g_s->car.haveSpeed = true;
+        g_s->car.speedKmh = sp;
+        g_s->view = g_s->car;
         snprintf(b, sizeof(b), "ok");
     } else if (!strncmp(cmd, "style ", 6)) {
         g_host->set_int(g_host->plugin, "Style", atoi(cmd + 6));

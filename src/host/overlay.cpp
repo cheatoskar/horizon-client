@@ -34,6 +34,13 @@ namespace horizon {
 namespace {
 
 ImGuiContext* g_ctx = nullptr;
+// HorizonHost_DrawVideoWidgets (ABI 1.13): a context of its own for the widgets drawn into a video's frame or a photo,
+// sharing the screen's font atlas and drawn with the screen's DirectX 9 backend. The screen's context is never touched
+// by it, so its windows, input and frame stay as they are (a second frame in it made every window "appear" again).
+ImGuiContext* g_videoCtx = nullptr;
+bool g_videoPass = false;         // the widgets are being drawn into a video frame (imguiContext() is g_videoCtx)
+HorizonVideoFrame g_videoFrame = {};
+int32_t g_videoLastMs = -1;       // the video clock at the last video frame (ImGui's frame time)
 bool g_uiOff = false;      // the host's own frame threw three times: no Horizon UI, no input taken
 bool g_testFault = false;  // tests\host_test.cpp: the next frame throws in host code
 bool g_backends = false;   // ImGui's DX9/Win32 backends set up on the game's device
@@ -819,9 +826,155 @@ void render(IDirect3DDevice9* dev) {
     if (back) back->Release();
 }
 
+// The video frame's draw data, laid out on a screen screenW x screenH (the game's height), onto the picture's rect: every
+// vertex and clip rect scaled by s and moved by (x, y), the clip rects kept on the target; the display becomes the whole target.
+void placeVideoDrawData(ImDrawData* dd, float s, float x, float y, float targetW, float targetH) {
+    for (int n = 0; n < dd->CmdListsCount; n++) {
+        ImDrawList* list = dd->CmdLists[n];
+        for (int i = 0; i < list->VtxBuffer.Size; i++) {
+            ImDrawVert& v = list->VtxBuffer[i];
+            v.pos.x = v.pos.x * s + x;
+            v.pos.y = v.pos.y * s + y;
+        }
+        for (int i = 0; i < list->CmdBuffer.Size; i++) {
+            ImVec4& c = list->CmdBuffer[i].ClipRect;
+            c = ImVec4(c.x * s + x, c.y * s + y, c.z * s + x, c.w * s + y);
+            // a part of a larger picture (a photo's tile): scissor rects stay on the target (empty ones are skipped)
+            c.x = std::max(0.0f, std::min(targetW, c.x));
+            c.y = std::max(0.0f, std::min(targetH, c.y));
+            c.z = std::max(0.0f, std::min(targetW, c.z));
+            c.w = std::max(0.0f, std::min(targetH, c.w));
+        }
+    }
+    dd->DisplayPos = ImVec2(0.0f, 0.0f);
+    dd->DisplaySize = ImVec2(targetW, targetH);
+}
+
+// Draws the video frame's draw data into target with the screen's DX9 backend (the screen's context current). Inside the
+// game's scene (TMVS calls at its camera end or the frame end) BeginScene fails and the drawing goes into that scene.
+void renderVideo(IDirect3DDevice9* dev, IDirect3DSurface9* target, ImDrawData* dd) {
+    IDirect3DSurface9* saved[4] = {};
+    IDirect3DSurface9* savedDepth = nullptr;
+    for (DWORD i = 0; i < 4; i++) dev->GetRenderTarget(i, &saved[i]);
+    dev->GetDepthStencilSurface(&savedDepth);
+    IDirect3DStateBlock9* game = nullptr;
+    if (FAILED(dev->CreateStateBlock(D3DSBT_ALL, &game))) game = nullptr;
+    dev->SetRenderTarget(0, target);
+    for (DWORD i = 1; i < 4; i++) dev->SetRenderTarget(i, nullptr);
+    dev->SetDepthStencilSurface(nullptr); // the game's may be smaller than the video's frame
+    const bool began = SUCCEEDED(dev->BeginScene());
+    cleanStates(dev);
+    for (DWORD st = 0; st < 8; st++) {
+        dev->SetTextureStageState(st, D3DTSS_TEXCOORDINDEX, st);
+        dev->SetTextureStageState(st, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    }
+    // inside the game's frame: instancing may be left on (the state block gives it back)
+    dev->SetStreamSourceFreq(0, 1);
+    dev->SetStreamSourceFreq(1, 1);
+    ImGui_ImplDX9_RenderDrawData(dd);
+    if (began) dev->EndScene();
+    if (game) {
+        game->Apply();
+        game->Release();
+    }
+    if (saved[0]) dev->SetRenderTarget(0, saved[0]);
+    for (DWORD i = 1; i < 4; i++) dev->SetRenderTarget(i, saved[i]);
+    for (IDirect3DSurface9* t : saved)
+        if (t) t->Release();
+    dev->SetDepthStencilSurface(savedDepth);
+    if (savedDepth) savedDepth->Release();
+}
+
+// HorizonHost_DrawVideoWidgets. -1: nothing possible now (no overlay, lost device, UI off, wrong thread, bad arguments).
+// part (HorizonHost_DrawVideoWidgetsPart): the rect is a larger picture of which the target shows a part (a tile of a
+// hi-res photo): it may reach past the target's edges, only what falls on the target is drawn.
+int drawVideoWidgets(IDirect3DDevice9* dev, IDirect3DSurface9* target, int x, int y, int w, int h, int kind, int timeMs, bool part) {
+    if (!dev || !target || w < 16 || h < 16 || (kind != static_cast<int>(HORIZON_VIDEO_EXPORT) && kind != static_cast<int>(HORIZON_VIDEO_PHOTO)))
+        return -1;
+    if (!g_ctx || !g_backends || g_lost || g_uiOff || g_videoPass) return -1;
+    if (state().mainThread && GetCurrentThreadId() != state().mainThread) return -1;
+    D3DSURFACE_DESC desc = {};
+    if (FAILED(target->GetDesc(&desc)) || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return -1;
+    if (!part && (x < 0 || y < 0 || static_cast<UINT>(x + w) > desc.Width || static_cast<UINT>(y + h) > desc.Height)) return -1;
+    // a part: at most 64k pixels a side, and it must cover some of the target
+    if (part && (w > 65536 || h > 65536 || x > 65536 || y > 65536 || x < -65536 || y < -65536 || x + w <= 0 || y + h <= 0 ||
+                 x >= static_cast<int>(desc.Width) || y >= static_cast<int>(desc.Height)))
+        return -1;
+    ImGuiContext* const before = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(g_ctx);
+    ImGuiIO& screen = ImGui::GetIO();
+    // the font texture comes with the screen's first frame (and again after a Reset)
+    if (!screen.Fonts || !screen.Fonts->IsBuilt() || !screen.Fonts->TexID || !screen.BackendRendererUserData || screen.DisplaySize.y < 1.0f) {
+        ImGui::SetCurrentContext(before);
+        return -1;
+    }
+    if (!g_videoCtx) {
+        g_videoCtx = ImGui::CreateContext(screen.Fonts);
+        ImGui::SetCurrentContext(g_videoCtx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange;
+        io.ConfigErrorRecoveryEnableAssert = false;
+        io.ConfigErrorRecoveryEnableTooltip = false;
+        ImGui::SetCurrentContext(g_ctx);
+        HLOG("video: widgets drawn into %s (%dx%d, the screen %.0fx%.0f)", kind == static_cast<int>(HORIZON_VIDEO_PHOTO) ? "a photo" : "a video's frames", w, h,
+             screen.DisplaySize.x, screen.DisplaySize.y);
+    }
+    const ImGuiStyle style = ImGui::GetStyle();
+    ImFont* const font = screen.FontDefault;
+    const float fontScale = screen.FontGlobalScale;
+    // a screen as tall as the game's, as wide as the picture's aspect: the widgets keep their size to the picture's height
+    const float s = static_cast<float>(h) / screen.DisplaySize.y;
+    const float vw = static_cast<float>(w) / s, vh = screen.DisplaySize.y;
+    g_videoFrame.size = sizeof(g_videoFrame);
+    g_videoFrame.kind = static_cast<uint32_t>(kind);
+    g_videoFrame.serial++;
+    g_videoFrame.time_ms = kind == static_cast<int>(HORIZON_VIDEO_EXPORT) ? timeMs : -1;
+    g_videoFrame.width = static_cast<float>(w);
+    g_videoFrame.height = static_cast<float>(h);
+    g_videoFrame.scale = s;
+    ImGui::SetCurrentContext(g_videoCtx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(vw, vh);
+    io.FontDefault = font;
+    io.FontGlobalScale = fontScale;
+    float dt = 1.0f / 60.0f;
+    if (g_videoFrame.time_ms >= 0 && g_videoLastMs >= 0 && g_videoFrame.time_ms > g_videoLastMs)
+        dt = std::min(1.0f, static_cast<float>(g_videoFrame.time_ms - g_videoLastMs) / 1000.0f);
+    g_videoLastMs = g_videoFrame.time_ms;
+    io.DeltaTime = dt;
+    ImGui::GetStyle() = style;
+    int drawn = 0;
+    g_videoPass = true;
+    try {
+        ImGui::NewFrame();
+        drawn = panelsDrawVideo(static_cast<uint32_t>(kind), vw, vh);
+        ImGui::EndFrame();
+        ImGui::Render();
+    } catch (...) {
+        HERR("video: error while drawing the widgets of a video frame");
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        if (g.WithinFrameScope) {
+            ImGui::ErrorRecoveryTryToRecoverState(&g.StackSizesInNewFrame);
+            ImGui::EndFrame();
+        }
+        drawn = -1;
+    }
+    g_videoPass = false;
+    ImDrawData* dd = drawn > 0 ? ImGui::GetDrawData() : nullptr;
+    if (dd && dd->CmdListsCount > 0)
+        placeVideoDrawData(dd, s, static_cast<float>(x), static_cast<float>(y), static_cast<float>(desc.Width), static_cast<float>(desc.Height));
+    ImGui::SetCurrentContext(g_ctx); // the screen's backend draws it
+    if (dd && dd->CmdListsCount > 0) renderVideo(dev, target, dd);
+    ImGui::SetCurrentContext(before);
+    return drawn;
+}
+
 } // namespace
 
-void* imguiContext() { return g_ctx; }
+void* imguiContext() { return g_videoPass && g_videoCtx ? g_videoCtx : g_ctx; }
+const HorizonVideoFrame* hostVideoFrame() { return g_videoPass ? &g_videoFrame : nullptr; }
 void imguiAllocators(void** a, void** f, void** u) {
     if (a) *a = reinterpret_cast<void*>(&hostAlloc);
     if (f) *f = reinterpret_cast<void*>(&hostFree);
@@ -1342,4 +1495,18 @@ extern "C" __declspec(dllexport) void* __cdecl HorizonHost_BlurNow(void* device,
     if (w) *w = static_cast<int>(bw);
     if (h) *h = static_cast<int>(bh);
     return reinterpret_cast<void*>(static_cast<uintptr_t>(tex));
+}
+
+// ABI minor 13, for mods that make videos and photos (TMVS): draws the widgets the player chose for them ("Show in videos" /
+// "Show in photos", HORIZON_PANEL_VIDEO) into target (an IDirect3DSurface9 render target), into its rect x, y, w, h (the
+// part the picture shows). kind: 1 a video's frame, 2 a photo. time_ms: the video's clock (ms; -1 for a photo). The game's
+// thread, outside or inside BeginScene/EndScene; the device's states and render targets are as before afterwards. Returns
+// how many widgets were drawn (0 none chosen or none on a map), -1 when nothing can be drawn now.
+extern "C" __declspec(dllexport) int __cdecl HorizonHost_DrawVideoWidgets(void* device, void* target, int x, int y, int w, int h, int kind, int time_ms) {
+    return horizon::drawVideoWidgets(static_cast<IDirect3DDevice9*>(device), static_cast<IDirect3DSurface9*>(target), x, y, w, h, kind, time_ms, false);
+}
+// Host 0.4.3: the same for a part of a larger picture (a hi-res photo's tile): the widgets laid out on a picture w x h
+// whose top left corner is at x, y of the target (outside it too); only what falls on the target is drawn.
+extern "C" __declspec(dllexport) int __cdecl HorizonHost_DrawVideoWidgetsPart(void* device, void* target, int x, int y, int w, int h, int kind, int time_ms) {
+    return horizon::drawVideoWidgets(static_cast<IDirect3DDevice9*>(device), static_cast<IDirect3DSurface9*>(target), x, y, w, h, kind, time_ms, true);
 }

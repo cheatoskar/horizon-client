@@ -37,6 +37,10 @@ struct PanelsFrame {
 void panelsBeginFrame();
 bool panelsWantFrame(bool menuOpen);           // a window or a minimised widget's icon has to be drawn
 bool panelsDrawWindows(const PanelsFrame& f);  // true: at least one window was drawn
+// ABI 1.13: the widgets chosen for a video's frames or photos (kind HORIZON_VIDEO_*), drawn into the current (the video
+// frame's) ImGui context, whose display is screenW x screenH: the game window's height, the picture's aspect. Each at its
+// place there (its anchor), as on screen but without input. Returns how many were drawn.
+int panelsDrawVideo(uint32_t kind, float screenW, float screenH);
 // Layout mode: the frames (move, resize, minimise, hide) over every widget and the bar at the top.
 void panelsDrawLayout();
 // Every widget back to its slot, normal size, not minimised.

@@ -10,11 +10,13 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "client_host.h"
 #include "imgui.h"
+#include "legacyreplay.h"
 #include "replayinput.h"
 
 namespace {
@@ -218,6 +220,18 @@ void testTimeline() {
     check(at(t, 7000) == "ok steer=1.00 gas=1.00 brake=0.00", "gas again: " + at(t, 7000));
     check(at(t, -500) == "ok steer=0.00 gas=0.00 brake=0.00", "before the start: nothing");
     check(at(ck::InputTimeline(), 100).find("none") == 0, "no events: no inputs");
+    // respawns (WR Hunter in replays): presses of "Respawn" up to the time; a replay without the action: unknown
+    check(ck::respawnsAt(t, 99999, nullptr) == -1, "no Respawn action in the replay: respawns unknown");
+    {
+        const ck::InputTimeline r = timeline({{100000, "_FakeIsRaceRunning", 1}, {100010, "Accelerate", 1}, {103200, "Respawn", 1},
+                                              {103300, "Respawn", 0}, {108000, "Respawn", 1}, {108050, "Respawn", 0}});
+        std::vector<int> times;
+        check(r.respawnKnown && ck::respawnsAt(r, 3000, &times) == 0 && times.empty(), "before the first respawn: 0");
+        check(ck::respawnsAt(r, 3200, &times) == 1 && times.size() == 1 && times[0] == 3200, "the press counts at its time (3.2 s)");
+        check(ck::respawnsAt(r, 7999, nullptr) == 1 && ck::respawnsAt(r, 9000, &times) == 2 && times[1] == 8000, "the second at 8.0 s; releases don't count");
+        check(ck::respawnsAt(r, -100, nullptr) == 0, "before the start: 0");
+        check(at(r, 3250) == "ok steer=0.00 gas=1.00 brake=0.00", "Respawn changes no control: " + at(r, 3250));
+    }
     // TMInterface's scripted runs: the clock 0xffff later, the marker on a x5 ms
     const ck::InputTimeline s = timeline({{165535, "_FakeIsRaceRunning", 1}, {165545, "Accelerate", 1}, {166545, "SteerLeft", 1}});
     check(at(s, 1100) == "ok steer=-1.00 gas=1.00 brake=0.00", "TMInterface clock offset taken from the start marker: " + at(s, 1100));
@@ -317,6 +331,8 @@ void runReplay(uint32_t game, const char* name) {
           "logged: the viewer's ghost found before its time moved");
     check(chost::logs.find("replay: plays (clip viewer), ghost found at 1.30 s: its inputs shown (") != std::string::npos,
           "logged: the replay plays, its inputs shown");
+    check(chost::logs.find("events, from the ghost's input store ") != std::string::npos && chost::logs.find(" +0x110)") != std::string::npos,
+          "logged: the inputs' path (the ghost's store at +0x110)");
     s = stateAfter(6000);
     check(s.find("steer=1.00 gas=1.00 brake=1.00") != std::string::npos, "later in the replay: " + s);
     s = stateAfter(1300); // the replay editor's clock goes back too
@@ -344,6 +360,9 @@ void runReplay(uint32_t game, const char* name) {
     play({{}}, false, 0);
     s = stateAfter(1300);
     check(s.find("car=0") == 0 && s.find("replay=1") != std::string::npos, "a replay without inputs shows nothing: " + s);
+    check(chost::logs.find("ghost found at 1.30 s: no inputs, the ghost's input store ") != std::string::npos &&
+              chost::logs.find("+0x110 is empty") != std::string::npos,
+          "logged: the ghost's store is empty");
     // the replay editor
     play({kTas}, true, 0);
     s = stateAfter(2000);
@@ -421,6 +440,8 @@ void runReplay(uint32_t game, const char* name) {
     poke(store + 0x2c, 0);
     s = stateAfter(1300);
     check(s.find("car=0") == 0 && s.find("replay=1") != std::string::npos, "inputs not readable: none: " + s);
+    check(chost::logs.find("+0x110 does not read (count ") != std::string::npos && chost::logs.find(", 0 actions, 0 known;") != std::string::npos,
+          "logged: the store does not read, with its header");
     poke(store + 0x2c, nIds);
     for (int i = 0; i < ck::ReplayWatcher::kRetryPolls + 2; i++) s = stateAfter(1301 + i);
     check(s.find("car=1") == 0 && s.find("steer=-1.00 gas=1.00") != std::string::npos, "read again after a failure: " + s);
@@ -431,6 +452,286 @@ void runReplay(uint32_t game, const char* name) {
     chost::clearReplay();
     g_shutdown();
     chost::setReflection(false);
+}
+
+// ---- ESWC, Sunrise, Original: the replay clock (client-common/legacyreplay.h) on fake memory laid out as in the exes
+struct LegacyMem : ck::Mem {
+    std::map<uintptr_t, uint8_t> bytes;
+    std::map<uintptr_t, std::string> cls;
+    bool read(uintptr_t a, void* out, size_t n) override {
+        for (size_t i = 0; i < n; i++) {
+            auto it = bytes.find(a + i);
+            if (it == bytes.end()) return false;
+            static_cast<uint8_t*>(out)[i] = it->second;
+        }
+        return true;
+    }
+    bool isKind(uintptr_t o, const char* c) override {
+        auto it = cls.find(o);
+        return it != cls.end() && it->second == c;
+    }
+    void put(uintptr_t a, const void* p, size_t n) {
+        for (size_t i = 0; i < n; i++) bytes[a + i] = static_cast<const uint8_t*>(p)[i];
+    }
+    void u32(uintptr_t a, uint32_t v) { put(a, &v, 4); }
+};
+
+// ESWC 1.80's members (reflection), as the game's tables give them
+int eswcOffset(const char* c, const char* m) {
+    const std::string k = std::string(c) + "." + m;
+    if (k == "CGameGhost.ReplayMobil") return 0x64;
+    if (k == "CConstructionGhost.RaceTime") return 0xcc;
+    if (k == "CConstructionGame.ReplayRecord") return 0x144;
+    if (k == "CConstructionReplayRecord.Ghosts") return 0x48;
+    if (k == "CConstructionReplayRecord.EventsDuration") return 0x6c;
+    if (k == "CTrackMania.Editor") return 0x1d0;
+    if (k == "CConstructionEditorReplay.GhostRefIndex") return 0x13c;
+    return -1;
+}
+
+// ESWC's replay tick (0x009e3140) as in the exe, and its "now" accessor (0x00718230)
+const uint8_t kEswcTick[0x24] = {0x56, 0x8b, 0xf1, 0x8b, 0x0d, 0xa8, 0x61, 0xc9, 0x00, 0x8b, 0x41, 0x14, 0x85, 0xc0, 0x57, 0x75, 0x06, 0x8d,
+                                 0x81, 0xa8, 0x00, 0x00, 0x00, 0x8b, 0xc8, 0xe8, 0xd2, 0x50, 0xd3, 0xff, 0x8b, 0x38, 0x83, 0x7e, 0x60, 0xff};
+const uint8_t kNow[4] = {0x8d, 0x41, 0x14, 0xc3};
+
+struct LegacyWorld {
+    LegacyMem m;
+    uintptr_t base = 0x400000, delta = 0;
+    uintptr_t core = 0x20000000, app = 0x21000000, record = 0x22000000, items = 0x22100000, editor = 0x23000000;
+    uintptr_t ghosts[2] = {0x24000000, 0x25000000};
+    ck::IdTable ids;
+    void code(uintptr_t at, bool good) {
+        delta = at - 0x400000;
+        base = at;
+        m.put(0x009e3140 + delta, kEswcTick, sizeof(kEswcTick));
+        m.put(0x00718230 + delta, kNow, sizeof(kNow));
+        if (!good) m.bytes[0x009e3140 + delta + 0x0b] = 0x18; // another core field
+    }
+    void build(int nGhosts) {
+        code(0x400000, true);
+        m.u32(0x00c961a8, static_cast<uint32_t>(core)); // the core global (as linked: no relocations in these exes)
+        m.u32(core + 0x14, 0);                           // no Time block running
+        setNow(5000);
+        m.u32(app + 0x144, static_cast<uint32_t>(record));
+        m.u32(app + 0x1d0, 0);
+        m.cls[record] = "CConstructionReplayRecord";
+        m.u32(record + 0x48, static_cast<uint32_t>(nGhosts));
+        m.u32(record + 0x4c, static_cast<uint32_t>(items));
+        for (int i = 0; i < nGhosts; i++) {
+            const uintptr_t g = ghosts[i];
+            m.u32(items + i * 4u, static_cast<uint32_t>(g));
+            m.cls[g] = "CConstructionGhost";
+            replaying(i, 0x009e3140 + delta);
+            m.u32(g + 0x60, 2000);                  // the clock started at 2000: race time = now - 2000
+            m.u32(g + 0x64, static_cast<uint32_t>(g + 0x800)); // ReplayMobil
+            m.u32(g + 0xcc, 61410);                  // RaceTime
+            // checkpoint times {count, items} of {time, score}, the finish last
+            const uint32_t cps[] = {12670, 0, 21470, 0, 31850, 0, 50900, 0, 61410, 0};
+            m.u32(g + 0x88, 5);
+            m.u32(g + 0x8c, static_cast<uint32_t>(g + 0x900));
+            m.put(g + 0x900, cps, sizeof(cps));
+        }
+        m.u32(record + 0x6c, nGhosts == 1 ? 61500 : 0); // EventsDuration: inputs only with one ghost
+        // the input store behind it: {count, items, capacity, head}, the action names at +0x2c
+        const uintptr_t store = record + 0x70, ev = 0x26000000;
+        const uint32_t raw[][2] = {{116530, 4u << 24 | 1}, {106000, 3u << 24 | 1}, {105000, 2u << 24 | 1},
+                                   {100010, 1u << 24 | 1}, {100000, 0u << 24 | 1}}; // newest first
+        m.put(ev, raw, sizeof(raw));
+        m.u32(store, 5);
+        m.u32(store + 4, static_cast<uint32_t>(ev));
+        m.u32(store + 8, 5);
+        m.u32(store + 0xc, 0);
+        const char* names[] = {"_FakeIsRaceRunning", "Accelerate", "SteerLeft", "Brake", "_FakeFinishLine"};
+        const uintptr_t idItems = 0x26100000, table = 0x26200000, pool = 0x26300000, data = 0x26400000;
+        uint32_t off = 0;
+        for (uint32_t i = 0; i < 5; i++) {
+            m.u32(idItems + i * 4, 0x40000000u | i);
+            m.u32(data + i * 4, off);
+            m.put(pool + off, names[i], strlen(names[i]) + 1);
+            off += static_cast<uint32_t>(strlen(names[i])) + 1;
+        }
+        m.u32(store + 0x2c, 5);
+        m.u32(store + 0x30, static_cast<uint32_t>(idItems));
+        m.u32(0x00c9639c, static_cast<uint32_t>(table));
+        m.u32(table + 4, static_cast<uint32_t>(pool));
+        m.u32(table + 0x14, static_cast<uint32_t>(data));
+        ids.global = 0x00c9639c;
+        ids.stride = 12;
+        ids.base = 0x14;
+    }
+    void setNow(int ms) { m.u32(core + 0xa8 + 0x14, static_cast<uint32_t>(ms)); }
+    void replaying(int i, uintptr_t fn) {
+        const uintptr_t g = ghosts[i], tick = g + 0x400;
+        m.u32(g + 0x5c, fn ? static_cast<uint32_t>(tick) : 0);
+        m.u32(tick + 0x1c, static_cast<uint32_t>(fn));
+        m.u32(tick + 0x20, static_cast<uint32_t>(g));
+    }
+    ck::LegacyReplayLayout layout(uint32_t stamp = 0x5ce7272f) {
+        std::string log;
+        return ck::legacyReplayLayout(m, &eswcOffset, stamp, base, &log);
+    }
+};
+
+std::string legacyCar(const ck::ReplayWatcher& w) {
+    char out[96];
+    snprintf(out, sizeof(out), "%s steer=%.2f gas=%.2f brake=%.2f", w.watching() ? "ok" : "none", w.car().steer, w.car().gas, w.car().brake);
+    return out;
+}
+
+void testLegacyReplay() {
+    printf("===== ESWC/Sunrise/Original: the replay clock and its ghost\n");
+    {
+        uint8_t b[0x24];
+        memcpy(b, kEswcTick, sizeof(b));
+        ck::LegacyReplayCode c;
+        check(ck::parseLegacyReplayTick(b, kNow, &c) && c.core == 0x00c961a8 && c.timer == 0xa8 && c.start == 0x60,
+              "ESWC's tick: core 00c961a8, timer +0xa8, start +0x60");
+        check(ck::legacyReplayNowVa(b, 0x009e3140) == 0x00718230, "the call goes to ESWC's now (00718230)");
+        const uint8_t sun[0x24] = {0x56, 0x8b, 0xf1, 0x8b, 0x0d, 0xf8, 0xb4, 0xb8, 0x00, 0x8b, 0x41, 0x14, 0x85, 0xc0, 0x57, 0x75, 0x06, 0x8d,
+                                   0x81, 0xb0, 0x00, 0x00, 0x00, 0x8b, 0xc8, 0xe8, 0xa2, 0x0c, 0x09, 0x00, 0x8b, 0x38, 0x83, 0x7e, 0x60, 0xff};
+        check(ck::parseLegacyReplayTick(sun, kNow, &c) && c.core == 0x00b8b4f8 && c.timer == 0xb0 &&
+                  ck::legacyReplayNowVa(sun, 0x00521270) == 0x005b1f30,
+              "Sunrise's tick: core 00b8b4f8, timer +0xb0, now 005b1f30");
+        const uint8_t ret[4] = {0x8d, 0x41, 0x18, 0xc3};
+        check(!ck::parseLegacyReplayTick(b, ret, &c), "a different now accessor: refused");
+        b[0x0b] = 0x18;
+        check(!ck::parseLegacyReplayTick(b, kNow, &c), "a different tick: refused");
+        int t = 0;
+        check(ck::legacyReplayTime(7000, 2000, &t) && t == 5000 && !ck::legacyReplayTime(7000, -1, &t), "time = now - start; start -1: not yet");
+    }
+    {
+        LegacyWorld w;
+        w.build(1);
+        check(!w.layout(0x12345678).ok, "an exe I have not read: no replays");
+        w.code(0x400000, false);
+        check(!w.layout().ok, "tick code that differs: no replays");
+    }
+    {
+        LegacyWorld w;
+        w.build(1);
+        const ck::LegacyReplayLayout L = w.layout();
+        check(L.ok && L.core == 0x00c961a8 && L.timer == 0xa8 && L.replayTick == 0x009e3140, "ESWC: layout from the code and the members");
+        ck::ReplayWatcher r(L);
+        r.poll(w.m, w.ids, w.app);
+        check(!r.playing() && r.stage() == ck::ReplayWatcher::Stage::Waiting && r.seenTime() == 3000, "first poll: ghost found, not shown until its time moves");
+        w.setNow(5000 + 1000);
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing() && r.timeMs() == 4000 && r.ghost() == w.ghosts[0], "time moved: plays at now - start (4.00 s)");
+        check(legacyCar(r) == "ok steer=0.00 gas=1.00 brake=0.00", "its inputs at 4.00 s: gas: " + legacyCar(r));
+        w.setNow(2000 + 5500);
+        r.poll(w.m, w.ids, w.app);
+        check(legacyCar(r) == "ok steer=-1.00 gas=1.00 brake=0.00", "at 5.50 s: left and gas: " + legacyCar(r));
+        // a Time block of the MediaTracker runs: its own timer
+        w.m.u32(w.core + 0x14, 0x20100000);
+        w.m.u32(0x20100000 + 0x14, 2000 + 6500);
+        r.poll(w.m, w.ids, w.app);
+        check(r.timeMs() == 6500 && legacyCar(r) == "ok steer=-1.00 gas=1.00 brake=1.00", "a Time block's timer counts while it runs: " + legacyCar(r));
+        w.m.u32(w.core + 0x14, 0);
+        std::vector<int> cps;
+        int rt = 0;
+        check(r.ghostRun(w.m, &cps, &rt) && cps.size() == 5 && cps[0] == 12670 && cps.back() == 61410 && rt == 61410,
+              "the ghost's checkpoint times (+0x88), finish = RaceTime");
+        // my own race records into the app's replay: its ghost has the record tick, not the replay tick
+        w.replaying(0, 0x009e30c0);
+        w.setNow(9000);
+        r.poll(w.m, w.ids, w.app);
+        check(!r.playing() && r.stage() == ck::ReplayWatcher::Stage::NoGhost, "a ghost that records: no replay");
+        // stopped (the ghost's stop clears +0x5c): no replay
+        w.replaying(0, 0);
+        r.poll(w.m, w.ids, w.app);
+        check(!r.playing(), "a stopped ghost: no replay");
+        // a ghost whose tick object belongs to another ghost
+        w.replaying(0, 0x009e3140);
+        w.m.u32(w.ghosts[0] + 0x400 + 0x20, 0x29000000);
+        r.poll(w.m, w.ids, w.app);
+        check(!r.playing(), "a tick object of another ghost: no replay");
+        w.replaying(0, 0x009e3140);
+        // standing still: shown a while, then no longer (a paused game, an ended replay the game did not stop)
+        r.poll(w.m, w.ids, w.app);
+        w.setNow(9100);
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing(), "plays again once its time moves");
+        for (int i = 0; i < ck::ReplayWatcher::kStillPolls + 1; i++) r.poll(w.m, w.ids, w.app);
+        check(!r.playing(), "stood still for long: no longer shown");
+        // not a replay record in the app
+        w.m.cls[w.record] = "CConstructionChallenge";
+        w.setNow(9200);
+        r.poll(w.m, w.ids, w.app);
+        check(!r.playing() && r.stage() == ck::ReplayWatcher::Stage::None, "the app's record is not a CConstructionReplayRecord: nothing");
+    }
+    {
+        // two ghosts: the replay editor's followed one; no inputs (the game keeps none with more than one ghost)
+        LegacyWorld w;
+        w.build(2);
+        w.m.u32(w.ghosts[1] + 0x60, 1000);
+        w.m.u32(w.app + 0x1d0, static_cast<uint32_t>(w.editor));
+        w.m.cls[w.editor] = "CConstructionEditorReplay";
+        w.m.u32(w.editor + 0x13c, 1);
+        ck::ReplayWatcher r(w.layout());
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing() && r.editor() && r.ghost() == w.ghosts[1] && r.timeMs() == 4000 && !r.watching(),
+              "replay editor: its GhostRefIndex ghost at once, no inputs with two ghosts");
+        check(r.noInputs() == ck::ReplayWatcher::NoInputs::ManyGhosts && r.source().ghosts == 2 && r.source().duration == 0,
+              "two ghosts: said so (2 ghosts, EventsDuration 0)");
+        w.m.u32(w.editor + 0x13c, 0xffffffffu);
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing() && r.ghost() == w.ghosts[0], "no followed ghost: the first that replays");
+        // rebased exe (TMLoader): the tick at its address in memory
+        LegacyWorld z;
+        z.build(1);
+        z.code(0x10400000, true);
+        z.replaying(0, 0x009e3140 + z.delta);
+        const ck::LegacyReplayLayout L = z.layout();
+        ck::ReplayWatcher q(L);
+        q.poll(z.m, z.ids, z.app);
+        z.setNow(7000);
+        q.poll(z.m, z.ids, z.app);
+        check(L.ok && L.replayTick == 0x109e3140 && q.playing() && q.timeMs() == 5000, "an exe at another base: the tick moved with it");
+    }
+    {
+        // a replay file without inputs: the games' own Autosaves (Replays\Autosaves\<login>_<map>.Replay.Gbx) are written
+        // with EventsDuration 0 and no events (all of mine in ESWC, Sunrise and Original); the loader then reads no store
+        using Why = ck::ReplayWatcher::NoInputs;
+        LegacyWorld w;
+        w.build(1);
+        w.m.u32(w.record + 0x6c, 0);
+        w.m.u32(w.record + 0x70, 0);
+        ck::ReplayWatcher r(w.layout());
+        r.poll(w.m, w.ids, w.app);
+        w.setNow(6000);
+        r.poll(w.m, w.ids, w.app);
+        check(r.playing() && r.timeMs() == 4000 && !r.watching() && r.noInputs() == Why::NoEvents && r.source().duration == 0 &&
+                  r.source().ghosts == 1 && r.source().owner == w.record && r.source().offset == 0x70,
+              "an autosave (EventsDuration 0, one ghost): plays, no inputs, said why");
+        // the same replay saved with "Save replay" (My Replays): its inputs, from the record's store at +0x70
+        w.m.u32(w.record + 0x6c, 61500);
+        w.m.u32(w.record + 0x70, 5);
+        w.setNow(7000);
+        r.poll(w.m, w.ids, w.app);
+        check(r.watching() && r.noInputs() == Why::Shown && r.source().owner == w.record && r.source().offset == 0x70 && r.source().count == 5 &&
+                  r.source().duration == 61500 && legacyCar(r) == "ok steer=-1.00 gas=1.00 brake=0.00",
+              "a saved replay with inputs: shown at 5.00 s (left and gas), from the record's store (+0x70): " + legacyCar(r));
+        // a store whose header does not fit (capacity below count): not read, its header kept for the log
+        LegacyWorld z;
+        z.build(1);
+        z.m.u32(z.record + 0x70 + 8, 3);
+        ck::ReplayWatcher q(z.layout());
+        q.poll(z.m, z.ids, z.app);
+        z.setNow(6000);
+        q.poll(z.m, z.ids, z.app);
+        check(q.playing() && !q.watching() && q.noInputs() == Why::Unreadable && q.source().count == 5 && q.source().capacity == 3 &&
+                  q.source().actions == 5 && q.source().known == 5,
+              "a store that does not read: no inputs, its header for the log (count 5, capacity 3, 5 known names)");
+        // without the id table: not yet
+        LegacyWorld y;
+        y.build(1);
+        ck::ReplayWatcher u(y.layout());
+        const ck::IdTable none;
+        u.poll(y.m, none, y.app);
+        y.setNow(6000);
+        u.poll(y.m, none, y.app);
+        check(u.playing() && !u.watching() && u.noInputs() == Why::NoNames, "no id table yet: no inputs, the names not known");
+    }
 }
 } // namespace
 
@@ -479,6 +780,7 @@ int main(int argc, char** argv) {
         }
     }
     testTimeline();
+    testLegacyReplay();
     printf("input_display_fakehost: %s (%d failed)\n", g_fail ? "FAILED" : "all passed", g_fail);
     ImGui::DestroyContext();
     return g_fail;

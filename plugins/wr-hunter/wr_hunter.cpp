@@ -37,6 +37,7 @@
 #include "gameread.h"
 #include "mapident.h"
 #include "replayfile.h"
+#include "replayinput.h"
 #include "src/splits.h"
 
 namespace {
@@ -82,6 +83,15 @@ wrh::CpEvents g_cpEvents;    // ESWC/Sunrise/Original: the host's CHECKPOINT eve
 uint64_t g_testClock = 0;    // test hook "clock <ms>": a fixed wall clock instead of GetTickCount64
 wrh::FinishResult g_lastFinish;
 uint64_t g_flashUntil = 0;
+// TMNF/TMUF: the run a watched replay shows (replay viewer, replay editor, a video being shot). The run widgets follow its
+// ghost there (its checkpoint list, its respawn presses) at the replay's time, instead of hiding as since 0.4.3.
+std::unique_ptr<ck::ReplayWatcher> g_replay;
+bool g_replayOn = false;           // a replay's run is what the run widgets show now
+wrh::ReplayRun g_replayRun;
+uintptr_t g_replayGhost = 0;       // the ghost whose checkpoint list is in g_replayCps
+std::vector<int> g_replayCps;      // its checkpoint times, the finish last (unfinished: INT_MAX last)
+bool g_runInRace = true;           // the run widgets are registered with HORIZON_PANEL_IN_RACE (hidden in replays)
+uint32_t g_videoSerial = 0;        // the video frame read last (ABI 1.13)
 // the detailed table: at most this many split lines, then it scrolls
 const size_t kRowsShown = 8;
 int g_rowsShown = 0;         // lines in the last drawn table (test hook)
@@ -139,20 +149,24 @@ void save() {
 }
 
 // ---------------------------------------------------------------- the map's identity
+// The engine's id table (map UIDs; in replays the input action names), searched in the exe once.
+void ensureIds() {
+    if (g_idsTried) return;
+    g_idsTried = true;
+    const HorizonGameInfo* gi = g_host->game_info();
+    const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
+    if (size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids))
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table found (stride %d)", g_ids.stride);
+    else
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table not found; maps are kept by name");
+    if (g_forever) g_uidOffset = 0xdc;
+}
+
 std::string readMapUid(const HorizonEvent* e) {
     if (e && e->map && e->map->uid && *e->map->uid) return e->map->uid;
     const uintptr_t challenge = reinterpret_cast<uintptr_t>(e && e->engine_challenge ? e->engine_challenge : g_host->engine_pointer(HORIZON_ENGINE_CHALLENGE));
     if (!challenge) return std::string();
-    if (!g_idsTried) {
-        g_idsTried = true;
-        const HorizonGameInfo* gi = g_host->game_info();
-        const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
-        if (size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids))
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table found (stride %d)", g_ids.stride);
-        else
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table not found; maps are kept by name");
-        if (g_forever) g_uidOffset = 0xdc;
-    }
+    ensureIds();
     return ck::challengeUid(g_mem, g_ids, challenge, &g_uidOffset);
 }
 
@@ -528,6 +542,60 @@ void pollForever() {
     }
 }
 
+// In a replay: the watched ghost's run at the replay's time (read only, as Input Display reads its inputs). Its checkpoint
+// list (TMNF/TMUF CGameCtnGhost +0x94, the one the race's ghosts have; ESWC/Sunrise/Original CConstructionGhost +0x88,
+// client-common/legacyreplay.h), checked against its race time; the respawns from its recorded "Respawn" presses.
+// Nothing found: g_replayOn stays false and the run widgets stay hidden. Sunrise and Original count as a replay from
+// host 0.4.3 (before, the host said "Loading" there).
+void pollReplay() {
+    const bool was = g_replayOn;
+    g_replayOn = false;
+    if (!g_replay || !g_reader || !g_host->get_game_state || g_host->get_game_state() != HORIZON_STATE_REPLAY) {
+        if (was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets show the player's run again");
+        return;
+    }
+    ensureIds();
+    g_replay->poll(g_mem, g_ids, reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP)));
+    const uintptr_t ghost = g_replay->playing() ? g_replay->ghost() : 0;
+    if (ghost && (ghost != g_replayGhost || g_replayCps.empty())) {
+        g_replayGhost = ghost;
+        g_replayCps.clear();
+        std::vector<int> cps;
+        int raceTime = -1;
+        if (g_replay->ghostRun(g_mem, &cps, &raceTime) && !cps.empty()) {
+            if (raceTime > 0 && cps.back() == raceTime) g_replayCps = cps;      // a finished run: the finish last
+            else if (raceTime <= 0) {                                            // not finished: no finish to reach
+                g_replayCps = cps;
+                g_replayCps.push_back(0x7fffffff);
+            }
+        }
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found, %u checkpoint times%s", static_cast<unsigned>(cps.size()),
+                    g_replayCps.empty() ? " (not usable: the run widgets stay hidden)" : "");
+    }
+    if (!ghost || ghost != g_replayGhost || g_replayCps.empty()) return;
+    std::vector<int> respawnTimes;
+    const int respawns = g_replay->watching() ? ck::respawnsAt(g_replay->timeline(), 0x7fffffff, &respawnTimes) : -1;
+    g_replayRun = wrh::replayRunAt(g_replayCps, g_replay->timeMs(), respawnTimes, respawns);
+    g_replayOn = true;
+    if (!was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets follow the replay (%s)", respawns < 0 ? "respawns not in its inputs" : "with its respawns");
+}
+
+// What the run widgets show: a replay's run while one plays (pollReplay), else the player's own.
+const std::vector<int>& shownLive() { return g_replayOn ? g_replayRun.live : g_live; }
+int shownState() { return g_replayOn ? g_replayRun.state : g_runState; }
+int shownNow() { return g_replayOn ? g_replayRun.nowMs : g_nowMs; }
+// In a replay without its run (not found yet, a clip without a ghost): the run widgets draw nothing.
+bool replayWithoutRun() { return !g_replayOn && g_replay && g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_REPLAY; }
+
+// A video's frame (ABI 1.13, HORIZON_PANEL_VIDEO): the replay read again for that frame, once per frame of it (the export
+// renders the frame before the host's own frame reads the game).
+void videoPoll() {
+    const HorizonVideoFrame* v = horizon_video_frame(g_host);
+    if (!v || v->serial == g_videoSerial) return;
+    g_videoSerial = v->serial;
+    pollReplay();
+}
+
 // ---------------------------------------------------------------- drawing
 // text cut with "..." to a pixel width (map names can be long)
 std::string fitText(const std::string& text, float maxW) {
@@ -752,7 +820,7 @@ void drawCompact(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
     ImFont* mono = ck::font(g_host, 2);
     ImFont* title = ck::font(g_host, 1);
     const int n = static_cast<int>(rows.size());
-    const int done = static_cast<int>(g_live.size());
+    const int done = static_cast<int>(shownLive().size());
     // the last split's delta (target first, else PB)
     int delta = kNoDelta, prev = kNoDelta;
     bool gold = false;
@@ -771,9 +839,9 @@ void drawCompact(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
         }
     }
     // running: show the delta once behind the next split
-    if (g_runState == 1 && g_nowMs >= 0) {
+    if (shownState() == 1 && shownNow() >= 0) {
         const std::vector<int>& cmp = !g_target.splits.empty() ? g_target.splits : g_stats.pb;
-        const int run = wrh::runningDelta(g_live, g_nowMs, cmp);
+        const int run = wrh::runningDelta(shownLive(), shownNow(), cmp);
         if (run != kNoDelta && (delta == kNoDelta || run > delta)) {
             delta = run;
             prev = kNoDelta;
@@ -812,7 +880,7 @@ void drawCompact(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
         const bool haveSplit = done > 0 && done <= n;
         // a delta known: the split time it belongs to; else the clock
         const std::string timeStr = haveSplit && delta != kNoDelta ? fmtTime(rows[static_cast<size_t>(done - 1)].time)
-                                    : (g_runState == 1 && g_nowMs >= 0 ? fmtTime(g_nowMs) : (haveSplit ? fmtTime(rows[static_cast<size_t>(done - 1)].time) : std::string("--")));
+                                    : (shownState() == 1 && shownNow() >= 0 ? fmtTime(shownNow()) : (haveSplit ? fmtTime(rows[static_cast<size_t>(done - 1)].time) : std::string("--")));
         const std::string diffStr = delta == kNoDelta ? std::string() : fmtDelta(delta);
         const float tw = mono->CalcTextSizeA(msz, 1e9f, 0.0f, timeStr.c_str()).x;
         const float dw = diffStr.empty() ? 0.0f : title->CalcTextSizeA(dsz, 1e9f, 0.0f, diffStr.c_str()).x;
@@ -854,7 +922,7 @@ void drawCompact(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
         }
     } else {
         ImGui::PushStyleColor(ImGuiCol_Text, p.text2);
-        ImGui::TextUnformatted(g_runState == 1 ? "Go!" : "Waiting for start");
+        ImGui::TextUnformatted(shownState() == 1 ? "Go!" : "Waiting for start");
         ImGui::PopStyleColor();
     }
     if (setting("CpStrip", 1)) drawCpStrip(p, rows, std::min(done, n), lineW);
@@ -884,7 +952,7 @@ void drawDetailed(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
     const bool haveTarget = !g_target.splits.empty();
     const int cols = haveTarget ? 5 : 4;
     // only the checkpoints this run crossed, at most kRowsShown lines (scrolls, follows the latest); fixed width
-    const size_t crossed = std::min(g_live.size(), rows.size());
+    const size_t crossed = std::min(shownLive().size(), rows.size());
     g_rowsShown = static_cast<int>(crossed);
     ImGui::PushFont(mono);
     if (crossed == 0) {
@@ -921,7 +989,7 @@ void drawDetailed(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
                 const wrh::Row& r = rows[k];
                 ImGui::TableNextRow();
                 // the latest row: checkpoints blue, the finish red (TrackMania's split colours, not the menu accent)
-                if (k + 1 == crossed && (g_runState == 1 || (g_runState == 2 && r.finish)))
+                if (k + 1 == crossed && (shownState() == 1 || (shownState() == 2 && r.finish)))
                     ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, r.finish ? ck::u32(p.behindLose, 0.22f) : ck::u32(p.widgetGhost));
                 if (k + 1 == crossed && crossed != g_rowsFollowed) {
                     ImGui::SetScrollHereY(1.0f); // the latest split stays in view
@@ -972,7 +1040,7 @@ void drawDetailed(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
     ImGui::Separator();
     ImGui::PushFont(mono);
     ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
-    if (g_runState == 1 && g_nowMs >= 0) ImGui::Text("Time %s", fmtTime(g_nowMs).c_str());
+    if (shownState() == 1 && shownNow() >= 0) ImGui::Text("Time %s", fmtTime(shownNow()).c_str());
     ImGui::Text("PB  %s", fmtTime(g_stats.pbTime()).c_str());
     if (setting("ShowSob", 1)) {
         ImGui::SameLine(0, 14.0f * s);
@@ -987,6 +1055,7 @@ void drawDetailed(const ck::Palette& p, const std::vector<wrh::Row>& rows) {
 
 // Race time now: Forever polls the game's timer; the other games count from the start event.
 int raceNowMs() {
+    if (g_replayOn) return g_replayRun.state == 1 ? g_replayRun.nowMs : -1;
     if (g_runState != 1) return -1;
     if (g_forever) return g_nowMs;
     return g_runClock0 ? static_cast<int>(clockMs() - g_runClock0) : -1;
@@ -1004,6 +1073,18 @@ RunView runView() {
     RunView v;
     const size_t known = !g_stats.pb.empty() ? g_stats.pb.size() : g_target.splits.size();
     v.total = known > 1 ? static_cast<int>(known) - 1 : -1;
+    if (g_replayOn) {
+        // a replay's run: its own checkpoint count, its respawns (-1: the replay does not say)
+        const wrh::ReplayRun& r = g_replayRun;
+        if (g_replayCps.size() > 1 && g_replayCps.back() != 0x7fffffff) v.total = static_cast<int>(g_replayCps.size()) - 1;
+        v.finished = r.state == 2;
+        v.passed = std::max(0, static_cast<int>(r.live.size()) - (v.finished ? 1 : 0));
+        v.respawns = r.respawns;
+        v.lost = r.respawns > 0 ? wrh::lostToRespawns(r.live, r.respawnAt) : 0;
+        if (v.finished && !r.live.empty()) v.clean = r.live.back() - v.lost;
+        else if (r.state == 1 && r.nowMs >= 0) v.clean = r.nowMs - v.lost;
+        return v;
+    }
     v.finished = g_runState == 2;
     v.passed = std::max(0, static_cast<int>(g_live.size()) - (v.finished ? 1 : 0));
     v.respawns = std::max(static_cast<int>(g_respawnAt.size()), g_respawns < 0 ? 0 : g_respawns);
@@ -1020,6 +1101,9 @@ RunView runView() {
 
 void HORIZON_CALL drawRunCp(void*) {
     if (!g_ui) return;
+    HorizonImGuiFrame frame(g_host); // a video's frame: its own ImGui context (HORIZON_PANEL_VIDEO)
+    videoPoll();
+    if (replayWithoutRun()) return;
     const RunView v = runView();
     char b[48];
     if (v.finished) snprintf(b, sizeof(b), "Finished");
@@ -1032,15 +1116,22 @@ void HORIZON_CALL drawRunCp(void*) {
 
 void HORIZON_CALL drawRunRespawns(void*) {
     if (!g_ui) return;
+    HorizonImGuiFrame frame(g_host);
+    videoPoll();
+    if (replayWithoutRun()) return;
     const ck::Palette p = ck::palette(g_host);
     const RunView v = runView();
     ImGui::PushStyleColor(ImGuiCol_Text, v.respawns > 0 ? p.text : p.muted);
-    ImGui::Text("Respawns %d", v.respawns);
+    if (v.respawns < 0) ImGui::TextUnformatted("Respawns -"); // a replay whose inputs don't say
+    else ImGui::Text("Respawns %d", v.respawns);
     ImGui::PopStyleColor();
 }
 
 void HORIZON_CALL drawRunClean(void*) {
     if (!g_ui) return;
+    HorizonImGuiFrame frame(g_host);
+    videoPoll();
+    if (replayWithoutRun()) return;
     const ck::Palette p = ck::palette(g_host);
     const RunView v = runView();
     ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
@@ -1059,13 +1150,16 @@ void HORIZON_CALL drawRunClean(void*) {
 
 void HORIZON_CALL drawSplits(void*) {
     if (!g_ui) return;
+    HorizonImGuiFrame frame(g_host);
+    videoPoll();
+    if (replayWithoutRun()) return;
     const ck::Palette p = ck::palette(g_host);
-    const std::vector<wrh::Row> rows = wrh::buildRows(g_live, g_stats, g_target, g_runState == 2);
+    const std::vector<wrh::Row> rows = wrh::buildRows(shownLive(), g_stats, g_target, shownState() == 2);
     ImGui::PushID("wrh-splits");
     g_rowsShown = 0;
     if (setting("Layout", 0) == 1) drawDetailed(p, rows);
     else drawCompact(p, rows);
-    if (g_runState == 2 && GetTickCount64() < g_flashUntil && g_lastFinish.pb) {
+    if (!g_replayOn && g_runState == 2 && GetTickCount64() < g_flashUntil && g_lastFinish.pb) {
         ImGui::PushStyleColor(ImGuiCol_Text, p.gold);
         ImGui::TextUnformatted(g_lastFinish.firstRun ? "First finish" : "Personal best!");
         ImGui::PopStyleColor();
@@ -1511,6 +1605,7 @@ void pollRaceRecord() {
 
 void HORIZON_CALL drawTop(void*) {
     if (!g_ui) return;
+    HorizonImGuiFrame frame(g_host); // a video's frame: its own ImGui context (HORIZON_PANEL_VIDEO, off by default)
     const ck::Palette p = ck::palette(g_host);
     const float s = ck::uiScale(g_host);
     ImFont* body = ck::font(g_host, 0);
@@ -1716,6 +1811,55 @@ void startScan() {
     g_scanThread = std::thread(scanReplays, replaysFolder(), g_scanUid);
 }
 
+// Splits and the run widgets (Checkpoints, Respawns, No respawns). Only on a map (host 0.3.4; older hosts ignore ON_MAP);
+// in replays only where a replay's run is read (g_runInRace false: while pollReplay finds one), else
+// HORIZON_PANEL_IN_RACE hides them there (host 0.4.3). In videos by default (ABI 1.13). Registered again when that changes
+// (the host keeps each widget's place and options).
+void registerRunPanels() {
+    if (!ck::abiAtLeast(g_host, 2) || !g_host->register_panel) return;
+    const uint32_t flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP | (g_runInRace ? HORIZON_PANEL_IN_RACE : 0u) |
+                           HORIZON_PANEL_VIDEO | HORIZON_PANEL_VIDEO_ON;
+    HorizonPanelDef d = {};
+    d.size = sizeof(d);
+    d.key = "splits";
+    d.title = "Splits";
+    d.icon = HZ_ICON_TIMER;
+    d.flags = flags;
+    d.draw = &drawSplits;
+    d.default_x = 0.70f; // the detailed table is about 480 px wide
+    d.default_y = 0.22f;
+    g_host->register_panel(g_host->plugin, &d);
+    // the run widgets, each on its own (the host moves a 0.4.x "run" widget's place to the three, stacked)
+    struct RunPanel {
+        const char* key;
+        const char* title;
+        void(HORIZON_CALL* draw)(void*);
+        float y;
+    };
+    const RunPanel runs[] = {{"run-cp", "Checkpoints", &drawRunCp, 0.10f}, {"run-respawns", "Respawns", &drawRunRespawns, 0.14f},
+                             {"run-clean", "No respawns", &drawRunClean, 0.18f}};
+    for (const RunPanel& r : runs) {
+        d.key = r.key;
+        d.title = r.title;
+        d.icon = HZ_ICON_TIMER;
+        d.flags = flags;
+        d.default_bg = 55; // own background by default, like the records strip
+        d.draw = r.draw;
+        d.default_x = 0.70f;
+        d.default_y = r.y;
+        g_host->register_panel(g_host->plugin, &d);
+    }
+}
+
+// The run widgets in replays: registered without IN_RACE while a replay's run is shown (outside a replay IN_RACE changes
+// nothing). On screen only (DrawOverlay), never while the host draws a video frame.
+void syncRunPanels() {
+    const bool inRace = !g_replayOn;
+    if (inRace == g_runInRace) return;
+    g_runInRace = inRace;
+    registerRunPanels();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- exports
@@ -1725,7 +1869,7 @@ HORIZON_EXPORT const HorizonPluginInfo* HORIZON_CALL HorizonPlugin_Info(void) {
     static const HorizonPluginInfo info = {HORIZON_ABI,
                                            "wr-hunter",
                                            "WR Hunter",
-                                           "0.2.1",
+                                           "0.2.3",
                                            HORIZON_GAME_ALL,
                                            HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS,
                                            HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,
@@ -1774,6 +1918,26 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     std::string missing;
     const ck::Layout L = ck::resolveLayout(g_forever ? ck::Engine::Forever : ck::Engine::Legacy, &ck::liveOffset, &missing);
     g_reader.reset(new ck::Reader(L));
+    g_replay.reset();
+    g_replayOn = false;
+    g_replayGhost = 0;
+    g_replayCps.clear();
+    g_runInRace = true;
+    g_videoSerial = 0;
+    if (g_forever && reflect) {
+        // replays: the watched ghost's run (without the class names any readable object would pass as a clip viewer)
+        std::string rmissing;
+        g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
+        host->log(host->plugin, HORIZON_LOG_INFO, "replays: the run widgets follow the replay's ghost; %s", rmissing.c_str());
+    } else if (reflect) {
+        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        std::string rlog;
+        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
+                                             : ck::LegacyReplayLayout();
+        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
+        host->log(host->plugin, HORIZON_LOG_INFO, "replays: %s", gi ? rlog.c_str() : "no game info: the run widgets stay hidden in replays");
+    }
     host->log(host->plugin, HORIZON_LOG_INFO, "times from %s; reflection %s; %s",
               g_forever ? "the player's checkpoint list (read only, once a frame)" : "the host's checkpoint events", reflect ? "ready" : "not available",
               missing.c_str());
@@ -1781,41 +1945,14 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_CHECKPOINT) | HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_RESPAWN) | HORIZON_EVENT_BIT(HORIZON_EVENT_MENU_ENTERED));
     if (ck::abiAtLeast(host, 2) && host->register_panel) {
+        registerRunPanels();
         HorizonPanelDef d = {};
         d.size = sizeof(d);
-        d.key = "splits";
-        d.title = "Splits";
-        d.icon = HZ_ICON_TIMER;
-        // only on a map (host 0.3.4; older hosts ignore ON_MAP and show them everywhere, as before)
-        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
-        d.draw = &drawSplits;
-        d.default_x = 0.70f; // the detailed table is about 480 px wide
-        d.default_y = 0.22f;
-        host->register_panel(host->plugin, &d);
-        // the run widgets, each on its own (the host moves a 0.4.x "run" widget's place to the three, stacked)
-        struct RunPanel {
-            const char* key;
-            const char* title;
-            void(HORIZON_CALL* draw)(void*);
-            float y;
-        };
-        const RunPanel runs[] = {{"run-cp", "Checkpoints", &drawRunCp, 0.10f}, {"run-respawns", "Respawns", &drawRunRespawns, 0.14f},
-                                 {"run-clean", "No respawns", &drawRunClean, 0.18f}};
-        for (const RunPanel& r : runs) {
-            d.key = r.key;
-            d.title = r.title;
-            d.icon = HZ_ICON_TIMER;
-            d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
-            d.default_bg = 55; // own background by default, like the records strip
-            d.draw = r.draw;
-            d.default_x = 0.70f;
-            d.default_y = r.y;
-            host->register_panel(host->plugin, &d);
-        }
         d.key = "tmx-top";
         d.title = "TMX top";
         d.icon = HZ_ICON_TROPHY;
-        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP;
+        // in videos if the player wants it (ABI 1.13; off by default)
+        d.flags = HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE | HORIZON_PANEL_ON_MAP | HORIZON_PANEL_VIDEO;
         d.default_bg = 55; // a clean strip on the left by default; "Own background" changes it (host 0.3.4)
         d.draw = &drawTop;
         d.default_x = 0.0001f; // a strip glued to the left edge (0 would mean "unset"), like the records widget of TrackMania 2020
@@ -1838,6 +1975,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
+    g_replay.reset();
     save();
     g_generation++;
     if (g_scanThread.joinable()) g_scanThread.join();
@@ -1892,6 +2030,8 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (!g_host || !g_enabled) return;
     pollForever();
+    pollReplay();
+    syncRunPanels();
     pollGhost();
     pollRaced();
     pollRaceRecord();

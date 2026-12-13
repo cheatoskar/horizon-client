@@ -45,6 +45,18 @@
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.2/Horizon-Client-0.4.2-TMLoader.zip",
           "hash_sha256": "eaec02b98e4f87b7001f007a2890c8bf148f6b62fcd0084109c19496f7444ec4",
           "changelog": "Horizon Client 0.4.2: fast track lists (Refresh reuses an index of unchanged files, on by default, off in Horizon > General), Input Display 0.3.0 shows a watched replay's inputs, the Horizon pointer no longer jumps on Forever, clicks work again after the menu closes. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.2"
+        },
+        "0.4.3": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.3/Horizon-Client-0.4.3-TMLoader.zip",
+          "hash_sha256": "c6d6dc9eb2767bf795371a3728a4c809e947a575b378bc47d9991a23cb6cbc00",
+          "changelog": "Horizon Client 0.4.3: TMX Upload follows TM Horizon's upload switch (off there means off in the game), widgets in TM Vibrant Shaders 2.1.1's videos and photos (Show in videos / Show in photos), WR Hunter's run widgets and Input Display follow a replay, also on ESWC, Sunrise and Original, Input Display says when a replay was saved without inputs. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.3"
         }
       }
     }

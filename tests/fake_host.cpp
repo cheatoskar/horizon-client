@@ -220,6 +220,9 @@ HorizonEvent makeEvent(uint32_t type) {
 // ---------------------------------------------------------------- TMX Upload: acts as the launcher over real HTTP ----
 namespace tmxtest {
 
+// The tests move the plugin's bridge to 27411-27415 (test hook op 10): a game on this PC may hold 27311.
+constexpr int kTestBase = 27411;
+
 struct HttpResp {
     int status = 0; // 0 = no connection
     std::string body;
@@ -227,7 +230,7 @@ struct HttpResp {
 };
 
 HttpResp httpCall(int port, const char* method, const std::string& path, const std::string& key = "", const std::string& body = "",
-                  const char* hostHeader = nullptr, const char* ua = "ureq/2.9") {
+                  const char* hostHeader = nullptr, const char* ua = "ureq/2.9", const char* origin = nullptr) {
     HttpResp r;
     const auto t0 = std::chrono::steady_clock::now();
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -245,6 +248,7 @@ HttpResp httpCall(int port, const char* method, const std::string& path, const s
     std::string req = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + (hostHeader ? std::string(hostHeader) : "127.0.0.1:" + std::to_string(port)) +
                       "\r\nUser-Agent: " + ua + "\r\n";
     if (!key.empty()) req += "X-TMX-Key: " + key + "\r\n";
+    if (origin) req += std::string("Origin: ") + origin + "\r\n";
     if (!body.empty()) req += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
     req += "Connection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
@@ -288,7 +292,7 @@ struct FakeBridge {
     std::atomic<bool> run{true};
     std::thread t;
     bool start() {
-        for (int p = 27311; p < 27316; p++) {
+        for (int p = kTestBase; p < kTestBase + 5; p++) {
             SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             sockaddr_in a = {};
             a.sin_family = AF_INET;
@@ -330,6 +334,68 @@ struct FakeBridge {
     }
 };
 
+// A stand-in for TM Horizon's handover endpoint (GET /v1/uploader) on a free port of 27390-27399; the answer can change.
+struct FakeHandover {
+    SOCKET l = INVALID_SOCKET;
+    int port = 0;
+    std::atomic<bool> run{true};
+    std::mutex mu;
+    std::string body;
+    std::thread t;
+    std::atomic<int> answered{0}; // requests answered so far (the module's looks)
+    void set(const std::string& b) {
+        std::lock_guard<std::mutex> lk(mu);
+        body = b;
+    }
+    bool start() {
+        for (int p = 27390; p < 27400; p++) {
+            SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            sockaddr_in a = {};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = htons(static_cast<u_short>(p));
+            if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(s, 4) == 0) {
+                l = s;
+                port = p;
+                break;
+            }
+            closesocket(s);
+        }
+        if (l == INVALID_SOCKET) return false;
+        t = std::thread([this]() {
+            while (run) {
+                fd_set rs;
+                FD_ZERO(&rs);
+                FD_SET(l, &rs);
+                timeval tv = {0, 100000};
+                if (select(0, &rs, nullptr, nullptr, &tv) <= 0) continue;
+                SOCKET c = accept(l, nullptr, nullptr);
+                if (c == INVALID_SOCKET) continue;
+                char b[2048];
+                recv(c, b, sizeof(b), 0);
+                std::string bd;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    bd = body;
+                }
+                const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(bd.size()) +
+                                         "\r\nConnection: close\r\n\r\n" + bd;
+                send(c, resp.data(), static_cast<int>(resp.size()), 0);
+                closesocket(c);
+                answered++;
+            }
+        });
+        return true;
+    }
+    void stop() {
+        run = false;
+        if (t.joinable()) t.join();
+        if (l != INVALID_SOCKET) closesocket(l);
+        l = INVALID_SOCKET;
+    }
+    ~FakeHandover() { stop(); } // the test returns early when a real bridge holds the ports
+};
+
 } // namespace tmxtest
 
 typedef int32_t(__cdecl* TmxTestHookFn)(int32_t op, int32_t arg, char* out, int32_t outSize);
@@ -361,10 +427,21 @@ static void tmxUploadTests(HMODULE mod, HorizonPlugin_InitFn init, HorizonPlugin
         }
         return false;
     };
+    hook(10, kTestBase, nullptr, 0);
     hook(3, 300, nullptr, 0);
+    FakeHandover hz;
+    check(hz.start(), "fake TM Horizon handover started");
+    hz.set("");
+    hook(9, 150, nullptr, 0);
+    hook(7, hz.port, nullptr, 0);
+    auto horizon = [&]() {
+        char b[32];
+        hook(8, 0, b, sizeof(b));
+        return std::string(b);
+    };
     if (!waitMode("serving", 6000)) {
         if (status().rfind("passive", 0) == 0) {
-            printf("  SKIPPED: a real bridge answers on 27311-27315 (%s), nothing to test against\n", status().c_str());
+            printf("  SKIPPED: a real bridge answers on 27411-27415 (%s), nothing to test against\n", status().c_str());
             return;
         }
         check(false, "bridge serving after Init");
@@ -372,12 +449,12 @@ static void tmxUploadTests(HMODULE mod, HorizonPlugin_InitFn init, HorizonPlugin
     }
     const int port = atoi(between(status() + ":", ":", ":").c_str());
     printf("  bridge on port %d\n", port);
-    check(port >= 27311 && port <= 27315, "port in 27311-27315");
+    check(port >= kTestBase && port < kTestBase + 5, "port in 27411-27415 (test range)");
     const std::string expectSite = !strcmp(gameName, "eswc") ? "tmn" : !strcmp(gameName, "sunrise") ? "tms" : !strcmp(gameName, "original") ? "tmo" : "tmnf";
 
     HttpResp r = httpCall(port, "GET", "/v1/ping");
     check(r.status == 200 && has(r.body, "\"ok\":true") && has(r.body, "\"mod\""), "ping");
-    r = httpCall(port, "GET", "/v1/ping", "", "", "evil.example:27311");
+    r = httpCall(port, "GET", "/v1/ping", "", "", "evil.example:27411");
     check(r.status == 403, "rebound Host header refused");
     r = httpCall(port, "GET", "/v1/hello");
     check(r.status == 401, "hello without key: 401");
@@ -525,11 +602,85 @@ static void tmxUploadTests(HMODULE mod, HorizonPlugin_InitFn init, HorizonPlugin
     check(waitMode("passive", 6000), "passive while another bridge answers the ping");
     check(status() == "passive:0:" + std::to_string(fb.port), "passive status names that port");
     int listening = 0;
-    for (int p = 27311; p < 27316; p++)
+    for (int p = kTestBase; p < kTestBase + 5; p++)
         if (p != fb.port && httpCall(p, "GET", "/v1/ping").status != 0) listening++;
     check(listening == 0, "no second bridge was started");
     fb.stop();
     check(waitMode("serving", 8000), "takes over after the other bridge is gone");
+
+    // TM Horizon's switch for this game (its handover endpoint): off there means nothing is queued or offered.
+    const int port3 = atoi(between(status() + ":", ":", ":").c_str());
+    const char* myHost = expectSite == "tmn" ? "nations.tm-exchange.com" : expectSite == "tms" ? "sunrise.tm-exchange.com"
+                         : expectSite == "tmo" ? "original.tm-exchange.com" : "tmnf.exchange";
+    auto waitHorizon = [&](const char* want) {
+        for (int n = 0; n < 60; n++) {
+            if (horizon() == want) return true;
+            Sleep(50);
+        }
+        return false;
+    };
+    auto queuedCount = [&]() { return atoi(state().substr(state().find_last_of(':') + 1).c_str()); };
+    check(horizon() == "unknown", "TM Horizon not answering: unknown, the old behaviour");
+    hz.set(R"({"app":"tm-horizon","version":"0.5.7","uploading":true,"sites":["some.other.exchange"],"last":null})");
+    check(waitHorizon("off"), "TM Horizon on for other games only: off for this one");
+    ev(HORIZON_EVENT_FINISH, 24000, nullptr);
+    ev(HORIZON_EVENT_REPLAY_SAVED, -1, f1.c_str());
+    check(queuedCount() == 0, "off in TM Horizon: a new replay is not queued");
+    hook(6, 0, nullptr, 0);
+    check(queuedCount() == 0, "off in TM Horizon: Upload last offers nothing");
+    r = httpCall(port3, "GET", "/v1/next?wait=0", key);
+    check(has(r.body, "\"upload\":null"), "off in TM Horizon: nothing for TM Horizon to pull");
+    hz.set(R"({"app":"tm-horizon","version":"0.5.7","uploading":false,"sites":[],"last":null})");
+    Sleep(400);
+    check(horizon() == "off", "every switch off in TM Horizon: off");
+    hz.set(std::string(R"({"app":"tm-horizon","version":"0.5.7","uploading":true,"sites":[")") + myHost + R"("],"last":null})");
+    check(waitHorizon("on"), "switched on in TM Horizon: on");
+    ev(HORIZON_EVENT_FINISH, 23000, nullptr);
+    ev(HORIZON_EVENT_REPLAY_SAVED, -1, f1.c_str());
+    check(queuedCount() == 1, "on: queued as before");
+    hz.set(R"({"app":"tm-horizon","version":"0.5.7","uploading":false,"sites":[],"last":null})");
+    check(waitHorizon("off"), "switched off again");
+    check(queuedCount() == 0, "the waiting replay is no longer offered once TM Horizon is off");
+    // The real interval (5 s) and TM Horizon 0.5.7's own answer (serde_json, keys sorted, a last upload in it): switched
+    // off right after a look (the worst moment), the status line says so within one interval.
+    auto statusText = [&]() {
+        char b[96];
+        hook(11, 0, b, sizeof(b));
+        return std::string(b);
+    };
+    const std::string launcherOn = std::string(R"({"app":"tm-horizon","last":{"at":1,"detail":"Uploaded to A01 [x]","link":null,"map":"A01","ok":true,"result":"ok","site":")") +
+                                   myHost + R"("},"sites":["tmuf.exchange",")" + myHost + R"("],"uploading":true,"version":"0.5.7"})";
+    const std::string launcherOff = R"({"app":"tm-horizon","last":{"at":1,"detail":"Uploaded","link":null,"map":"A01","ok":true,"result":"ok","site":"tmuf.exchange"},"sites":["tmuf.exchange"],"uploading":true,"version":"0.5.7"})";
+    hz.set(launcherOn);
+    check(waitHorizon("on"), "TM Horizon's own answer read: on");
+    check(statusText() != "Uploader: off in TM Horizon", "on: the usual status line");
+    hook(9, 5000, nullptr, 0);
+    {
+        const int before = hz.answered.load();
+        for (int n = 0; n < 200 && hz.answered.load() == before; n++) Sleep(10); // a look just happened
+        hz.set(launcherOff);
+        const auto tOff = std::chrono::steady_clock::now();
+        while (horizon() != "off" && std::chrono::steady_clock::now() - tOff < std::chrono::milliseconds(8000)) Sleep(20);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tOff).count();
+        printf("  switch-off seen after %.0f ms (poll interval 5000 ms)\n", ms);
+        check(horizon() == "off" && ms <= 5300, "switched off in TM Horizon: seen within the 5 s interval");
+        check(statusText() == "Uploader: off in TM Horizon", "status line: Uploader: off in TM Horizon");
+    }
+    hook(9, 150, nullptr, 0);
+    hook(7, hz.port, nullptr, 0);
+    check(waitHorizon("off"), "back to the short test interval");
+    // The browser extension is a separate uploader: while it is around, replays are still offered to it.
+    r = httpCall(port3, "GET", "/v1/hello", key, "", nullptr, "Mozilla/5.0", "chrome-extension://abcdefghijklmnop");
+    check(r.status == 200, "extension hello");
+    ev(HORIZON_EVENT_FINISH, 22000, nullptr);
+    ev(HORIZON_EVENT_REPLAY_SAVED, -1, f1.c_str());
+    check(queuedCount() == 1, "extension connected: queued for it");
+    r = httpCall(port3, "GET", "/v1/next?wait=0", key);
+    check(has(r.body, "\"upload\":null"), "... but not offered to TM Horizon, which has the game off");
+    r = httpCall(port3, "GET", "/v1/next?wait=0", key, "", nullptr, "Mozilla/5.0", "chrome-extension://abcdefghijklmnop");
+    check(has(r.body, "\"fileName\":\"tmxtest1.Replay.Gbx\""), "... and offered to the extension");
+    hz.stop();
+    check(waitHorizon("unknown"), "TM Horizon gone: unknown again");
     printf("tmx-upload tests done\n");
     WSACleanup();
 }
