@@ -24,6 +24,7 @@
 #include "host/game/trackindex_core.h"
 #include "host/game/trackindex_sites.h"
 #include "host/bridge_logic.h"
+#include "host/d3dchain.h"
 #include "host/exe_known.h"
 #include "host/keepbindings_sites.h"
 #include "host/onlinefix_names.h"
@@ -2552,6 +2553,184 @@ static void run() {
 }
 } // namespace tidx_test
 
+// The device's Present/Reset slot (src/host/d3dchain.h) on a model of the method table: d3d9's method, our detour
+// as d3dhook.cpp has it (re-entry goes on to the slot's first value), TM Vibrant Shaders' table detour (in front of
+// what it found, calls on into it; its own re-entry passes through) and a mod that replaces the slot without calling
+// on. watchStep is the 500 ms check. Every call must reach each hook in the chain exactly once, and the slot must
+// settle (no two hooks taking turns in it). Plain functions: one slot stands for Present and Reset alike.
+namespace chainmodel {
+using Fn = void (*)();
+Fn g_slot = nullptr;
+Fn g_hostNext = nullptr, g_hostFirst = nullptr;
+Fn g_modNext = nullptr;
+int g_d3d9 = 0, g_host = 0, g_mod = 0, g_hostDepth = 0, g_modDepth = 0;
+long g_reached = 0, g_reachedBefore = 0;
+Fn g_before = nullptr; // the slot at the last check
+int g_writes = 0;
+
+void d3d9() { g_d3d9++; }
+void d3d9Again() { g_d3d9++; } // the device's own method after a new table (not the first value)
+void host() {
+    if (g_hostDepth) {
+        g_hostFirst();
+        return;
+    }
+    g_hostDepth++;
+    g_host++;
+    g_reached++;
+    g_hostNext();
+    g_hostDepth--;
+}
+void mod() {
+    if (g_modDepth) {
+        g_modNext();
+        return;
+    }
+    g_modDepth++;
+    g_mod++;
+    g_modNext();
+    g_modDepth--;
+}
+void replacer() { // a mod that took the slot and calls d3d9 itself (an old wrapper)
+    g_mod++;
+    d3d9();
+}
+
+void reset() {
+    g_slot = &d3d9;
+    g_hostNext = g_hostFirst = nullptr;
+    g_modNext = nullptr;
+    g_reached = g_reachedBefore = 0;
+    g_before = nullptr;
+    g_writes = 0;
+}
+void hostHook() {
+    if (!g_hostFirst) g_hostFirst = g_slot;
+    g_hostNext = g_slot;
+    g_slot = &host;
+    g_writes++;
+}
+void modHook() {
+    g_modNext = g_slot;
+    g_slot = &mod;
+    g_writes++;
+}
+// One frame of the game: a call through the slot. Returns d3d9 / host / mod counts as 100s/10s/1s.
+int call() {
+    g_d3d9 = g_host = g_mod = 0;
+    g_slot();
+    return g_d3d9 * 100 + g_host * 10 + g_mod;
+}
+// The 500 ms check: newRule as d3dhook.cpp now, else 0.4.3's (ours in front of anything else).
+void watchStep(bool newRule) {
+    const bool reached = g_reached != g_reachedBefore;
+    g_reachedBefore = g_reached;
+    const Fn before = g_before;
+    g_before = g_slot;
+    if (g_slot == &host) return;
+    const d3dchain::Holder h = d3dchain::classify(reinterpret_cast<void*>(g_slot), reinterpret_cast<void*>(&host),
+                                                  reinterpret_cast<void*>(g_hostFirst), reinterpret_cast<void*>(before), reached);
+    if (!newRule || d3dchain::oursInFront(h)) {
+        hostHook();
+        g_before = nullptr;
+    }
+}
+} // namespace chainmodel
+
+static void testDeviceChain() {
+    using namespace chainmodel;
+    using d3dchain::Holder;
+    int ours = 0, first = 0, other = 0;
+    void* o = &ours;
+    void* f = &first;
+    void* x = &other;
+    CHECK(d3dchain::classify(o, o, f, x, false) == Holder::Ours);
+    CHECK(d3dchain::classify(o, o, f, o, true) == Holder::Ours);
+    CHECK(d3dchain::classify(f, o, f, o, true) == Holder::TakenOut); // put back: ours in front even while Presents still came
+    CHECK(d3dchain::classify(x, o, f, o, true) == Holder::Fresh);    // new since the last check: the next one tells
+    CHECK(d3dchain::classify(x, o, f, o, false) == Holder::GoesAround); // and none reached ours: no waiting
+    CHECK(d3dchain::classify(x, o, f, x, true) == Holder::CallsUs);
+    CHECK(d3dchain::classify(x, o, f, x, false) == Holder::GoesAround);
+    CHECK(!d3dchain::oursInFront(Holder::Ours) && !d3dchain::oursInFront(Holder::CallsUs) && !d3dchain::oursInFront(Holder::Fresh));
+    CHECK(d3dchain::oursInFront(Holder::TakenOut) && d3dchain::oursInFront(Holder::GoesAround));
+
+    // Host first, then TM Vibrant Shaders in front of ours (my session 2026-12-17 after its fix): left, no fight.
+    // The first check after it came still counts Presents from before it (Fresh): the second tells.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    modHook();
+    for (int i = 0; i < 20; i++) {
+        CHECK(call() == 111); // a frame, then the check
+        watchStep(true);
+    }
+    CHECK(g_slot == &mod && g_writes == 2);
+    // 0.4.3's rule on the same: ours on top again once; still each once (our re-entry goes to the first value).
+    watchStep(false);
+    CHECK(g_slot == &host && call() == 111);
+    watchStep(false);
+    CHECK(g_writes == 3); // the mod leaves a hook on top of its own alone: settled
+
+    // The mod first, ours in front of it (the other start-up order): each once, nothing to do.
+    reset();
+    modHook();
+    hostHook();
+    for (int i = 0; i < 5; i++) {
+        CHECK(call() == 111);
+        watchStep(true);
+    }
+    CHECK(g_slot == &host && g_writes == 2);
+
+    // The table holds d3d9's method again (the slot's first value, as after the failed Resets of my log 20:01):
+    // ours in front again at once, even though Presents reached ours in the same half second.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    g_slot = &d3d9;
+    CHECK(call() == 100);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 110);
+
+    // A new d3d9 method there that does not call ours: no Present reaches ours in the next half second, ours in front.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    watchStep(true);
+    g_slot = &d3d9Again;
+    CHECK(call() == 100);
+    watchStep(true); // the call above came after the last check: none reached ours
+    CHECK(g_slot == &host && call() == 110);
+
+    // A mod that replaces the slot and calls d3d9 itself: ours in front of it, it keeps running, settled.
+    reset();
+    hostHook();
+    watchStep(true);
+    g_slot = &replacer;
+    g_writes++;
+    CHECK(call() == 101);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 111);
+    for (int i = 0; i < 5; i++) {
+        watchStep(true);
+        CHECK(call() == 111);
+    }
+    CHECK(g_writes == 3);
+
+    // The game not presenting (loading, minimised) with a mod in front of ours that calls ours: ours goes on top
+    // of it once, still each once, then settled.
+    reset();
+    hostHook();
+    modHook();
+    watchStep(true);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 111);
+    for (int i = 0; i < 5; i++) {
+        watchStep(true);
+        CHECK(call() == 111);
+    }
+    CHECK(g_writes == 3);
+}
+
 int main() {
     testForeverVariant();
     testProfile();
@@ -2585,6 +2764,7 @@ int main() {
     testCpWatch();
     testExitSafeThread();
     testThemes();
+    testDeviceChain();
     testMenuLook();
     testClassicAndBackground();
     tidx_test::run();

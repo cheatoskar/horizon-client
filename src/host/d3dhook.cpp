@@ -9,9 +9,11 @@
 //    checked every 50 ms until the game's device exists, and ours goes in front of whatever is there
 //    (TM Vibrant Shaders 1.5.0 does the same after its CenterSpeed clash).
 // 2. On the game's device (HAL with a depth buffer): Present (17) and Reset (16) in its method table.
-//    Checked every 500 ms; written over by another mod (CenterSpeed rewrites the device table), ours
-//    goes in front again. A hook that chains back into ours (re-entry on the same thread) goes on to
-//    the slot's first value, so every hook in the chain runs once.
+//    Checked every 500 ms (src/host/d3dchain.h): the slot's first value back (CenterSpeed rewrites the
+//    device table, d3d9 puts it back) or another hook while no Present reached ours, ours goes in front
+//    again; another hook while the game's Presents still reach ours calls ours: it stays. A hook that
+//    chains back into ours (re-entry on the same thread) goes on to the slot's first value, so every hook
+//    in the chain runs once.
 #include "host/host.h"
 
 #include <d3d9.h>
@@ -20,6 +22,7 @@
 #include <cstring>
 
 #include "common/util.h"
+#include "host/d3dchain.h"
 
 namespace horizon {
 namespace {
@@ -47,7 +50,9 @@ FactoryTable g_factories[kMaxTables];
 volatile LONG g_factoryCount = 0;
 DeviceTable g_devices[kMaxTables];
 volatile LONG g_deviceCount = 0;
-volatile LONG g_rewrites = 0;
+volatile LONG g_rewrites = 0;        // the factory slot written over (log lines)
+volatile LONG g_deviceRewrites = 0;  // the device's slots: ours put in front again (log lines)
+volatile LONG g_presentsReached = 0; // the game's Presents that reached our detour (the 500 ms check)
 Create9Fn g_importCreate9 = nullptr;  // the exe's import
 Create9Fn g_dynCreate9 = nullptr;     // what the exe's GetProcAddress returned
 GetProcFn g_getProc = nullptr;
@@ -85,6 +90,7 @@ HRESULT APIENTRY presentDetour(IDirect3DDevice9* dev, const RECT* src, const REC
     if (t_inPresent) return (t->firstPresent ? t->firstPresent : t->nextPresent)(dev, src, dst, wnd, dirty);
     t_inPresent++;
     if (dev == g_game) {
+        InterlockedIncrement(&g_presentsReached);
         // A plugin that throws is caught where it is called and switched off alone. An exception that
         // still gets here is the host's: close the menu, hand the input back, keep going. Three times:
         // the Horizon UI stays off until the next start (the game keeps running with its input).
@@ -123,7 +129,8 @@ HRESULT APIENTRY resetDetour(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* param
     return hr;
 }
 
-void hookDevice(IDirect3DDevice9* dev) {
+// Ours in front of what the slots hold now (each slot only when asked: one may hold a hook that calls ours).
+void hookDevice(IDirect3DDevice9* dev, bool present = true, bool reset = true) {
     void** table = nullptr;
     if (!readPointer(dev, reinterpret_cast<void**>(&table)) || !table) return;
     DeviceTable* t = nullptr;
@@ -140,15 +147,18 @@ void hookDevice(IDirect3DDevice9* dev) {
         t->firstReset = t->nextReset = reinterpret_cast<ResetFn>(table[kReset]);
         InterlockedIncrement(&g_deviceCount);
     }
-    if (table[kPresent] != reinterpret_cast<void*>(&presentDetour)) {
+    if (present && table[kPresent] != reinterpret_cast<void*>(&presentDetour)) {
         t->nextPresent = reinterpret_cast<PresentFn>(table[kPresent]);
         writePointer(&table[kPresent], reinterpret_cast<void*>(&presentDetour));
     }
-    if (table[kReset] != reinterpret_cast<void*>(&resetDetour)) {
+    if (reset && table[kReset] != reinterpret_cast<void*>(&resetDetour)) {
         t->nextReset = reinterpret_cast<ResetFn>(table[kReset]);
         writePointer(&table[kReset], reinterpret_cast<void*>(&resetDetour));
     }
-    HLOG("d3d: device %p hooked: Present and Reset in its method table at %s (Present was %s)", static_cast<void*>(dev), where, pres);
+    static volatile LONG s_lines = 0;
+    if (InterlockedIncrement(&s_lines) <= 10)
+        HLOG("d3d: device %p hooked: %s in its method table at %s (Present was %s)", static_cast<void*>(dev),
+             present && reset ? "Present and Reset" : present ? "Present" : "Reset", where, pres);
 }
 
 HRESULT APIENTRY createDeviceDetour(IDirect3D9* self, UINT adapter, D3DDEVTYPE type, HWND window, DWORD flags,
@@ -248,21 +258,56 @@ DWORD WINAPI watch(LPVOID) {
         }
     }
     if (!g_game) HWARN("d3d: no game device seen in 60 s after the host started: no menu this start (see the lines above)");
-    // then the device's slots, every 500 ms
+    // then the device's slots, every 500 ms (src/host/d3dchain.h)
+    LONG presentsBefore = g_presentsReached;
+    void* leftPresent = nullptr; // the hook that calls ours, last logged
+    void* leftReset = nullptr;
+    void* beforePresent = nullptr; // the slots at the last check
+    void* beforeReset = nullptr;
+    int leftLines = 0; // two hooks taking turns in a slot would log every check
     for (;;) {
         Sleep(500);
+        const LONG presents = g_presentsReached;
+        const bool reached = presents != presentsBefore;
+        presentsBefore = presents;
         IDirect3DDevice9* dev = g_game;
         if (!dev) continue;
         void** table = nullptr;
         if (!readPointer(dev, reinterpret_cast<void**>(&table)) || !table) continue;
+        DeviceTable* t = deviceOf(dev);
         void* p = nullptr;
         void* r = nullptr;
-        if (!readPointer(&table[kPresent], &p) || !readPointer(&table[kReset], &r)) continue;
-        if (p == reinterpret_cast<void*>(&presentDetour) && r == reinterpret_cast<void*>(&resetDetour)) continue;
+        if (!t || !readPointer(&table[kPresent], &p) || !readPointer(&table[kReset], &r)) continue;
+        using d3dchain::Holder;
+        const Holder hp =
+            d3dchain::classify(p, reinterpret_cast<void*>(&presentDetour), reinterpret_cast<void*>(t->firstPresent), beforePresent, reached);
+        const Holder hr = d3dchain::classify(r, reinterpret_cast<void*>(&resetDetour), reinterpret_cast<void*>(t->firstReset), beforeReset, reached);
+        beforePresent = p;
+        beforeReset = r;
+        for (int s = 0; s < 2; s++) {
+            const Holder h = s ? hr : hp;
+            void* now = s ? r : p;
+            void*& left = s ? leftReset : leftPresent;
+            if (h != Holder::CallsUs || now == left) continue;
+            left = now;
+            if (++leftLines > 10) continue;
+            char holder[160];
+            describeAddress(now, holder, sizeof(holder));
+            HLOG("d3d: another hook sits on our %s in the device's method table (%s) and the game's Presents still reach ours: "
+                 "left in place",
+                 s ? "Reset" : "Present", holder);
+        }
+        const bool present = d3dchain::oursInFront(hp), reset = d3dchain::oursInFront(hr);
+        if (!present && !reset) continue;
         char holder[160];
-        describeAddress(p != reinterpret_cast<void*>(&presentDetour) ? p : r, holder, sizeof(holder));
-        if (InterlockedIncrement(&g_rewrites) <= 10) HLOG("d3d: the device's Present/Reset slot was written over (now %s): ours in front again", holder);
-        hookDevice(dev);
+        describeAddress(present ? p : r, holder, sizeof(holder));
+        if (InterlockedIncrement(&g_deviceRewrites) <= 10)
+            HLOG("d3d: the device's %s slot %s (now %s): ours in front again", present ? "Present" : "Reset",
+                 (present ? hp : hr) == Holder::TakenOut ? "holds the method it held before ours again" : "was written over and no Present reached ours",
+                 holder);
+        hookDevice(dev, present, reset);
+        if (present) leftPresent = beforePresent = nullptr;
+        if (reset) leftReset = beforeReset = nullptr;
     }
 }
 
