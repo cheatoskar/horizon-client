@@ -237,6 +237,21 @@ Im Log suchen: `[legacy-randomizer] widgets of scripts w-clock-clock- hidden for
 5. Hi-Res-Foto (gekachelt) mit einem Widget auf "Show in photos": das Widget steht im großen Foto einmal an seinem Platz, in der richtigen Größe, ohne Kachelkanten.
 6. Instant Replay (TMVS, nicht "Without HUD"): gespeicherter Clip enthält die Widgets mit "Show in videos".
 
+## 0.4.4: Suche in Track- und Replay-Liste (TMNF/TMUF, Branch `browser-search`)
+
+Worum es geht: Die Replay-Liste des Spiels (Replays und Editoren › Replay bearbeiten) hat keine Suche. Mit **/** öffnet sich jetzt der spieleigene Dialog "Search filter:", nach Ok zeigt die Liste nur Treffer. In der Track-Liste ist **/** schon die eigene Suche des Spiels; sie findet jetzt jedes Wort einzeln, ohne Akzente, auch Dateiname, Autor und Umgebung. Log: `...\products\Horizon Host\logs\<neuestes>.log`, Zeilen mit `browser search:`.
+
+1. **Start (TMNF über TMLoader):** Im Log `browser search: on (TMNF 2.11.26 / TMLoader 2.12.0)`. Steht dort `off: game code not known`, die ganze Zeile notieren.
+2. **Replays:** Hauptmenü › Replays. Einmalig erscheint "Press / to search". **/** drücken (deutsche Tastatur: Shift+7 oder Ziffernblock /). Der Dialog des Spiels erscheint. Einen Teil eines Replay-Namens eingeben, Ok. Die Liste zeigt nur passende Replays, oben die Anzahl. Log: `replay list: "..."` und `N entries listed`.
+3. **Mehrere Wörter:** **/**, z. B. Spielername und Mapname (`speedy a01`), Ok: nur Replays mit beiden Wörtern. Dann eine Zeit wie `0:45` und ein Wort mit Akzent ohne Akzent (`ecole` für `École`).
+4. **Ordner und Flat:** Mit aktiver Suche in einen Ordner wechseln, Flat an und aus, Refresh: die Suche bleibt. Ein Treffer lässt sich öffnen (View), Shoot video und Löschen gehen wie vorher.
+5. **Leeren:** **/**, Feld leeren, Ok: alle Replays wieder da. **/** und Abbrechen: Suche bleibt wie sie war.
+6. **Replay-Editor:** Editoren › Replay bearbeiten: dieselbe Liste, **/** wie in 2.
+7. **Track-Liste:** Spielen › Tracks (und Editoren › Track bearbeiten). **/** öffnet den Dialog des Spiels ("Search filter:"). Zwei Wörter (`a01 race`) und ein Autor-Login: nur passende Tracks. Log: `track list filtered by the game's own search`. Erscheint der Dialog erst kurz verzögert, steht im Log `the game did not open its track search on '/': opened it` (dann kennt die Tastenbelegung des Spiels das / nicht; bitte melden).
+8. **Schalter:** Horizon › General › Track lists › Search in lists aus: Log `off (switched off), original code back`, Liste wieder vollständig, **/** in Replays tut nichts. Wieder an: geht ohne Neustart.
+9. **Competition Patch:** Mit CP starten: Log `Competition Patch is loaded: off, nothing hooked`, Schalter ausgegraut. Online (Server-Liste) und im Rennen tut **/** nichts.
+10. **TMUF:** Dasselbe auf TMUF standalone, falls installiert: Log `on (TMUF 2.11.26)`.
+
 ## Entfernen
 
 `Horizon-Uninstall.cmd` im Spielordner (macht aus `dinput8.chain.dll` wieder `dinput8.dll`), danach den Ordner `horizon` löschen. Oder einfach die Testkopie löschen.

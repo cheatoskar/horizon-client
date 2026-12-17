@@ -22,6 +22,8 @@
 // Fast track lists (trackindex.cpp, host setting TrackIndex, on by default since 0.4.2) is the one place that hooks
 // game code: not when I turn it off (TrackIndex 0), only on the exe whose code it knows byte for byte, never with
 // Competition Patch loaded (not installed, and the original bytes go back when it shows up later).
+// Search in lists (browsersearch.cpp, host setting BrowserSearch, on by default since 0.4.4) is the second: two jumps
+// on the track and replay list filters, the same rules (off with Competition Patch, only on code it knows).
 #include "host/host.h"
 
 #include <cstdio>
@@ -122,6 +124,7 @@ public:
 
     void install() override {
         trackIndexStart(); // fast track lists: on unless host.json TrackIndex is 0 (trackindex.cpp)
+        browserSearchStart(); // search in the track and replay lists: on unless host.json BrowserSearch is 0
         known_ = (gamectl::game() == gamectl::Game::Tmnf || gamectl::game() == gamectl::Game::Tmuf) && reflect::ready();
         if (!known_) {
             HLOG("game: Forever adapter (%s): %s: solo-only plugins stay paused, no game events", gamectl::gameName(),
@@ -365,6 +368,7 @@ void ForeverAdapter::dispatch(HorizonEventType type, const fpoll::Obs& o, int32_
 
 void ForeverAdapter::frame() {
     trackIndexFrame();
+    browserSearchFrame();
     if (!known_) return;
     gamectl::tick(); // a returnToMenu() in progress presses the quit dialog's Quit
     fpoll::Obs o;

@@ -211,6 +211,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         hostConfigSave(true);
     }
     if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) hotkeysKeyMessage(msg, w, l);
+    // '/' in the game's replay list (TMNF/TMUF): the search dialog, opened in the next frame; not while Horizon types
+    if (msg == WM_KEYDOWN && !keyboardCaptured()) browserSearchKeyMessage(msg, static_cast<uintptr_t>(w), static_cast<intptr_t>(l));
     bool keysCaptured = false;
     if (g_backends && g_ctx && !g_uiOff && !captureActive()) {
         ImGui::SetCurrentContext(g_ctx);
@@ -384,6 +386,7 @@ ui::Model buildModel() {
     m.onlineFix = (s.game.game & HORIZON_GAME_LEGACY) ? (hostSettingInt("OnlineFix", 1) ? 1 : 0) : -1;
     m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? trackIndexSetting() : -1;
     m.trackIndexBlocked = s.competitionPatch;
+    m.browserSearch = (s.game.game & HORIZON_GAME_FOREVER) ? browserSearchSetting() : -1;
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {
         ui::GroupView gv;
@@ -501,6 +504,7 @@ ui::Actions makeActions() {
         hostSetSettingInt("TrackIndex", on ? 1 : 0);
         HLOG("menu: fast track lists %s from the next start", on ? "on" : "off");
     };
+    a.setBrowserSearch = [](bool on) { browserSearchSetOn(on); };
     a.drawPanelTab = [](const std::string& pluginId, const std::string& key) { panelDrawTab(pluginId, key); };
     a.setDnd = [](bool on) { toastsSetDnd(on); };
     a.setHoldToasts = [](bool on) { toastsSetHold(on); };

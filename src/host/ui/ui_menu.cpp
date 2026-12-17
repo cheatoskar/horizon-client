@@ -1340,6 +1340,13 @@ void drawGeneral(const Model& model, const Actions& actions) {
             if (hSwitch("##trackindex", model.trackIndex != 0, !model.trackIndexBlocked) && actions.setTrackIndex)
                 actions.setTrackIndex(model.trackIndex == 0);
             hRowEnd();
+            // search (browsersearch.cpp): '/' in the game's track and replay lists, the game's own dialog
+            if (model.browserSearch >= 0) {
+                hRowBegin("Search in lists", model.trackIndexBlocked ? "Off with Competition Patch" : "Press / in the track or replay list");
+                if (hSwitch("##browsersearch", model.browserSearch != 0, !model.trackIndexBlocked) && actions.setBrowserSearch)
+                    actions.setBrowserSearch(model.browserSearch == 0);
+                hRowEnd();
+            }
         }
 
         // ---- menu key
