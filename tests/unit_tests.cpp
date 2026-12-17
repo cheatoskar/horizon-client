@@ -23,6 +23,7 @@
 #include "horizon_plugin.h"
 #include "host/game/browsersearch_core.h"
 #include "host/game/browsersearch_sites.h"
+#include "host/game/gamefont_core.h"
 #include "host/game/forever_poll.h"
 #include "host/game/trackindex_core.h"
 #include "host/game/trackindex_sites.h"
@@ -2726,16 +2727,102 @@ static void testBarGeometry() {
     corner.y0 = corner.y1 = 0.75f;
     const PixRect cp = menuToPixels(corner, 2560, 1369);
     CHECK(std::fabs(cp.l) < 0.01f && std::fabs(cp.t) < 0.01f);
-    const BarLayout L = barLayout(head, nav, 2560, 1369);
-    CHECK(L.ok);
+    // replays: "Replays" (7 letters) ends at 1017 px, the count starts at 1782 px (my screenshot of that run)
+    BarInput in;
+    in.header = head;
+    in.navBar = nav;
+    in.titleChars = 7;
+    const BarLayout L = barLayout(in, 2560, 1369);
+    CHECK(L.ok && L.buttons == 2);
     CHECK(L.title.l > np.l && L.title.r < np.r && L.title.t >= hp.t && L.title.b <= hp.b);
-    CHECK(L.field.l > L.title.l + L.title.w() * 0.2f && L.field.r < L.btnX[0] - L.btnR);    // after "Replays", before the buttons
-    CHECK(L.btnX[1] + L.btnR < L.title.l + L.title.w() * 0.85f);                             // the count keeps its place
+    CHECK(L.field.l > 1017.0f && L.field.r < L.btnX[0] - L.btnRx);     // after "Replays", before the buttons
+    CHECK(L.btnX[1] + L.btnRx < 1782.0f - 20.0f && L.btnRx > L.btnR * 1.3f);                       // the count keeps its place
     CHECK(L.field.t > L.title.t && L.field.b < L.title.b && L.btnR * 2 < L.title.h());
+    CHECK(L.field.w() <= L.title.w() * 0.5f + 0.5f);
     // the same menu on a 1280x720 window scales with it; a tiny window gets no bar
-    const BarLayout S = barLayout(head, nav, 1280, 720);
+    const BarLayout S = barLayout(in, 1280, 720);
     CHECK(S.ok && std::fabs(S.field.w() - L.field.w() * 0.5f) < 1.0f);
-    CHECK(!barLayout(head, nav, 320, 200).ok);
+    CHECK(!barLayout(in, 320, 200).ok);
+    // without the title's text: the field from a quarter of the width
+    in.titleChars = 0;
+    const BarLayout N = barLayout(in, 2560, 1369);
+    CHECK(N.ok && std::fabs(N.field.l - (N.title.l + N.title.w() * 0.24f + N.title.h() * 0.3f)) < 0.5f);
+
+    // tracks (FramePlayChallenge2): "Verfügbare Challenges:" ends at about 1287 px, "151" starts at about 1577 px;
+    // the order switch goes to Select all's free slot in the path row (-0.1406, 0.5781), the game's button size
+    const float tNavBox[6] = {-0.3281f, -0.0312f, 0.25f, 0.3281f, 0.0312f, 0.0f};
+    const float tHeadBox[6] = {-0.2344f, -0.0156f, -0.01f, 0.2344f, 0.0156f, 0.0f};
+    const float slotBox[6] = {0, 0, 0, 0.0312f, 0.0312f, 0};
+    BarInput t;
+    t.navBar = controlRect(0.3594f, 0.6094f, tNavBox);
+    t.header = controlRect(0.3594f, 0.6875f, tHeadBox);
+    t.titleChars = 22;
+    t.startFrac = 0.62f;
+    t.slot = true;
+    t.slotRect = controlRect(-0.1406f, 0.5781f, slotBox);
+    const BarLayout T = barLayout(t, 2560, 1369);
+    CHECK(T.ok && T.buttons == 1);
+    CHECK(T.field.l > 1287.0f + 10.0f && T.field.r < 1577.0f - 10.0f && T.field.w() >= T.title.h() * 3.5f);
+    CHECK(std::fabs(T.title.t - L.title.t) < 0.5f && std::fabs(T.title.b - L.title.b) < 0.5f); // the same title row
+    CHECK(std::fabs(T.btnX[0] - 1460.0f) < 1.0f && std::fabs(T.btnY - 157.0f) < 1.0f && std::fabs(T.btnR - 25.1f) < 0.5f &&
+          std::fabs(T.btnRx - 35.2f) < 0.5f);
+    // a longer title leaves too little room: no bar ('/' stays the game's dialog)
+    t.titleChars = 30;
+    CHECK(!barLayout(t, 2560, 1369).ok);
+    CHECK(visibleLetters(L"$o$fffReplays ", 14) == 7 && visibleLetters(L"Verf\u00fcgbare Challenges:", 22) == 22);
+}
+
+// The game's menu font (gamefont_core.h): the table covers Latin-1, and against the file of the game on this PC
+// (when it is there) the decoder and every glyph's place and ink width match.
+static void testGameFont() {
+    using namespace horizon::gamefont;
+    size_t n = 0;
+    const Glyph* g = glyphs(&n);
+    CHECK(n == 188);
+    bool all = true;
+    for (unsigned cp = 0x21; cp <= 0xff; cp++) {
+        if (cp >= 0x7f && cp <= 0xa0) continue;
+        if (cp == 0xad) continue;
+        bool found = false;
+        for (size_t i = 0; i < n; i++) found = found || g[i].cp == cp;
+        all = all && found;
+    }
+    CHECK(all);
+    bool inside = true;
+    for (size_t i = 0; i < n; i++)
+        inside = inside && g[i].x + g[i].w <= kAtlasW && g[i].y + g[i].h <= kAtlasH && g[i].ink + 2 <= g[i].w && g[i].base <= kAscent + 1;
+    CHECK(inside);
+    const uint8_t abc[3] = {'a', 'b', 'c'};
+    CHECK(fnv1a(abc, 3) == 0x1a47e90bu);
+    const wchar_t* files[] = {L"C:\\Program Files (x86)\\TmUnitedForever\\GameData\\Menu\\Media\\Font\\United_Textures\\United_00.dds",
+                              L"C:\\Program Files (x86)\\TmNationsForever\\GameData\\Menu\\Media\\Font\\United_Textures\\United_00.dds"};
+    std::string file;
+    for (const wchar_t* f : files)
+        if (file.empty()) horizon::readFile(f, file);
+    if (file.empty()) {
+        std::printf("note  game font: no United_00.dds on this PC, file checks skipped\n");
+        return;
+    }
+    const auto* f = reinterpret_cast<const uint8_t*>(file.data());
+    CHECK(file.size() == kAtlasBytes && fnv1a(f, file.size()) == kAtlasFnv && atlasHeaderOk(f, file.size()));
+    if (file.size() != kAtlasBytes) return;
+    std::vector<uint8_t> a(static_cast<size_t>(kAtlasW) * kAtlasH);
+    decodeDxt5Alpha(f + 128, kAtlasW, kAtlasH, a.data());
+    bool ink = true;
+    for (size_t i = 0; i < n; i++) {
+        int x0 = 9999, x1 = -1;
+        for (int y = g[i].y; y < g[i].y + g[i].h; y++)
+            for (int x = g[i].x; x < g[i].x + g[i].w; x++)
+                if (a[static_cast<size_t>(y) * kAtlasW + x] > 30) {
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                }
+        if (x1 < 0 || x1 - x0 + 1 != g[i].ink || x0 != g[i].x + 1) {
+            if (ink) std::printf("FAIL  game font: glyph %02x ink %d-%d, table %d+%d\n", g[i].cp, x0, x1, g[i].x + 1, g[i].ink);
+            ink = false;
+        }
+    }
+    CHECK(ink);
 }
 
 static void testReaders() {
@@ -2943,6 +3030,7 @@ static void run() {
     testFilterList();
     testOrder();
     testBarGeometry();
+    testGameFont();
     testReaders();
     testSiteTables();
 }

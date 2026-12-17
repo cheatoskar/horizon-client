@@ -1342,7 +1342,7 @@ void drawGeneral(const Model& model, const Actions& actions) {
             hRowEnd();
             // search (browsersearch.cpp): '/' in the game's track and replay lists, the game's own dialog
             if (model.browserSearch >= 0) {
-                hRowBegin("Search in lists", model.trackIndexBlocked ? "Off with Competition Patch" : "Press / in the track or replay list");
+                hRowBegin("Search in lists", model.trackIndexBlocked ? "Off with Competition Patch" : "Search field in the track and replay list");
                 if (hSwitch("##browsersearch", model.browserSearch != 0, !model.trackIndexBlocked) && actions.setBrowserSearch)
                     actions.setBrowserSearch(model.browserSearch == 0);
                 hRowEnd();
@@ -1351,7 +1351,7 @@ void drawGeneral(const Model& model, const Actions& actions) {
                     if (hSwitch("##replaysnewest", model.replaysNewest == 1, !model.trackIndexBlocked) && actions.setListOrder)
                         actions.setListOrder(true, model.replaysNewest != 1);
                     hRowEnd();
-                    hRowBegin("Newest tracks first", "Applies when the list opens again");
+                    hRowBegin("Newest tracks first", "Folders stay on top");
                     if (hSwitch("##tracksnewest", model.tracksNewest == 1, !model.trackIndexBlocked) && actions.setListOrder)
                         actions.setListOrder(false, model.tracksNewest != 1);
                     hRowEnd();

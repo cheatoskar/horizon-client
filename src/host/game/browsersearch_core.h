@@ -269,35 +269,87 @@ inline PixRect menuToPixels(const MenuRect& m, float winW, float winH) {
     return p;
 }
 
-// The search bar in the replay list's orange title bar: across the title row (FrameHeader) as wide as the path row
-// (QuadBgNavBar), between the title ("Replays", the first fifth) and the count (the last eighth). The field from 24 %
-// to 70 % of the width, then the two round order buttons; nothing of the game's is covered.
+// The search bar in a list's orange title (replays and tracks, measured from my layout log and screenshots): the title
+// row is as wide as the path row under it (QuadBgNavBar) and 0.0625 high under the top of FrameHeader. The field
+// starts after the title's text and leaves room for the count at the right end; the game's title font is about 0.44
+// of the title's height per letter, its text starts at most 0.75 of the height in. The order buttons: two round ones
+// right of the field, or (tracks) one in the free round slot of the path row (the game's hidden Select all button).
+struct BarInput {
+    MenuRect header, navBar;     // FrameHeader (its top edge), QuadBgNavBar (its x range)
+    int titleChars = 0;          // letters of the title's text, 0: not read (then startFrac)
+    float startFrac = 0.24f;     // where the field may start without the text: share of the title's width
+    bool slot = false;           // a free round slot in the path row for one order button
+    MenuRect slotRect;
+};
+
 struct BarLayout {
     bool ok = false;
     PixRect title, field;
-    float btnX[2] = {0, 0}, btnY = 0, btnR = 0;
+    int buttons = 0;             // 2: by name and newest in the title; 1: one switch in the path row's slot
+    float btnX[2] = {0, 0}, btnY = 0, btnR = 0, btnRx = 0; // the buttons' vertical and horizontal radius: the menu is
+                                                             // stretched to the window, the game's round buttons too
 };
 
-inline BarLayout barLayout(const MenuRect& header, const MenuRect& navBar, float winW, float winH) {
+constexpr float kTitleLetter = 0.44f, kTitleIndent = 0.75f, kCountRoom = 2.4f; // in title heights
+
+inline BarLayout barLayout(const BarInput& in, float winW, float winH) {
     BarLayout L;
-    const PixRect hp = menuToPixels(header, winW, winH), np = menuToPixels(navBar, winW, winH);
+    MenuRect tm;
+    tm.x0 = in.navBar.x0;
+    tm.x1 = in.navBar.x1;
+    tm.y1 = in.header.y1;
+    tm.y0 = in.header.y1 - 0.0625f;
+    const PixRect tp = menuToPixels(tm, winW, winH);
     PixRect t;
-    t.l = np.l + np.w() * 0.017f; // the orange bar sits a little inside the path row's quad
-    t.r = np.r - np.w() * 0.009f;
-    t.t = hp.t + hp.h() * 0.05f;
-    t.b = hp.b - hp.h() * 0.12f;
+    t.l = tp.l + tp.w() * 0.017f; // the orange bar sits a little inside the path row's quad
+    t.r = tp.r - tp.w() * 0.009f;
+    t.t = tp.t + tp.h() * 0.05f;
+    t.b = tp.b - tp.h() * 0.12f;
     if (t.w() < 240.0f || t.h() < 14.0f || t.h() > t.w()) return L;
     L.title = t;
-    L.field.l = t.l + t.w() * 0.24f;
-    L.field.r = t.l + t.w() * 0.70f;
-    L.field.t = t.t + t.h() * 0.13f;
-    L.field.b = t.b - t.h() * 0.13f;
-    L.btnR = t.h() * 0.42f;
+    const float h = t.h();
+    const float aspect = 0.75f * winW / winH; // pixels per menu unit across / up
+    const float textEnd = in.titleChars > 0 ? t.l + h * (kTitleIndent + kTitleLetter * static_cast<float>(in.titleChars))
+                                            : t.l + t.w() * in.startFrac;
+    const float start = textEnd + h * 0.3f, end = t.r - h * kCountRoom;
+    L.field.t = t.t + h * 0.13f;
+    L.field.b = t.b - h * 0.13f;
+    L.field.l = start;
     L.btnY = (t.t + t.b) * 0.5f;
-    L.btnX[0] = L.field.r + t.w() * 0.012f + L.btnR;
-    L.btnX[1] = L.btnX[0] + L.btnR * 2.0f + t.w() * 0.01f;
-    L.ok = L.btnX[1] + L.btnR < t.l + t.w() * 0.85f; // the count needs the last 15 %
+    if (in.slot) {
+        const PixRect sp = menuToPixels(in.slotRect, winW, winH);
+        L.buttons = 1;
+        L.btnX[0] = (sp.l + sp.r) * 0.5f;
+        L.btnY = (sp.t + sp.b) * 0.5f;
+        L.btnR = sp.h() * 0.5f * 0.88f; // the game's disk fills about 0.88 of its square
+        L.btnRx = sp.w() * 0.5f * 0.88f;
+        L.field.r = end;
+    } else {
+        L.buttons = 2;
+        L.btnR = h * 0.42f;
+        L.btnRx = L.btnR * aspect;
+        L.btnX[1] = end - L.btnRx;
+        L.btnX[0] = L.btnX[1] - L.btnRx * 2.0f - h * 0.2f;
+        L.field.r = L.btnX[0] - L.btnRx - h * 0.25f;
+    }
+    L.field.r = L.field.r < L.field.l + t.w() * 0.5f ? L.field.r : L.field.l + t.w() * 0.5f; // not wider than half the title
+    if (!in.slot) {
+        // the buttons right after the field
+        const float shift = (L.btnX[0] - L.btnRx - h * 0.25f) - L.field.r;
+        L.btnX[0] -= shift;
+        L.btnX[1] -= shift;
+    }
+    L.ok = L.field.w() >= h * 3.5f;
     return L;
+}
+
+// Letters a label shows: format codes out, spaces at both ends out.
+inline int visibleLetters(const wchar_t* s, size_t n) {
+    const std::wstring t = stripCodes(s, n);
+    size_t a = 0, b = t.size();
+    while (a < b && t[a] == L' ') a++;
+    while (b > a && t[b - 1] == L' ') b--;
+    return static_cast<int>(b - a);
 }
 
 // ------------------------------------------------------------------ reading the game's objects
