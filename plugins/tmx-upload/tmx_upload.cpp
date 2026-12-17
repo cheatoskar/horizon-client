@@ -40,7 +40,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.1.2";
+constexpr char kVersion[] = "0.1.3";
 constexpr char kId[] = "tmx-upload";
 constexpr int kBasePort = 27311; // same five ports as the 100% TMX mod and the browser extension
 std::atomic<int> g_basePort{kBasePort}; // only the test hook moves it (a game on this PC may hold 27311)
@@ -119,6 +119,21 @@ std::atomic<DWORD> g_hzEveryMs{5000};
 std::atomic<bool> g_hzRunning{false};
 horizon::ExitSafeThread g_hzThread;
 HANDLE g_hzWake = nullptr;
+
+// Switching this module off switches TM Horizon's upload for this game off too (0.1.3). The module tells TM Horizon over
+// the host's paired bridge (bridge_request, POST /v1/upload/switch, the key TM Horizon handed out after Allow), only when
+// TM Horizon's handover answer says it understands it ("gameSwitch", TM Horizon 0.5.8). Switching the module on again
+// asks TM Horizon to undo it; TM Horizon only does that for a switch the game turned off. While the module is off the
+// host drops bridge answers, so the handover answer (next look, 5 s) tells whether the switch-off arrived.
+enum SyncWant { kSyncNone = 0, kSyncOff = 1, kSyncOn = 2 };
+constexpr int kSyncTries = 3;          // sends per switch, kSyncEveryMs apart while TM Horizon still says otherwise
+constexpr DWORD kSyncEveryMs = 10000;
+std::atomic<bool> g_hzCanSwitch{false}; // the last handover answer had "gameSwitch"
+std::atomic<int> g_syncWant{kSyncNone}; // written on the game thread, read by the handover thread
+int g_syncTries = 0;                    // game thread
+DWORD g_syncAt = 0;
+int g_syncSerial = 0;
+bool g_syncDone = false;                // the last switch-off reached TM Horizon (page note)
 
 double nowSeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -787,8 +802,9 @@ void supervisor() {
 }
 
 // GET /v1/uploader of TM Horizon on one port. -1: nothing answers like TM Horizon there, else kHzOff / kHzOn for
-// `host` (the exchange of this game in its "sites" list).
-int askHorizon(int port, const std::string& host) {
+// `host` (the exchange of this game in its "sites" list). `canSwitch`: the answer has "gameSwitch" (1 or more).
+int askHorizon(int port, const std::string& host, bool* canSwitch) {
+    *canSwitch = false;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
     u_long nb = 1;
@@ -828,6 +844,8 @@ int askHorizon(int port, const std::string& host) {
     for (char ch : answer)
         if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') c.push_back(ch);
     if (c.rfind("HTTP/1.1200", 0) != 0 || c.find("\"app\":\"tm-horizon\"") == std::string::npos) return -1;
+    const size_t gs = c.find("\"gameSwitch\":");
+    *canSwitch = gs != std::string::npos && atoi(c.c_str() + gs + 13) >= 1;
     const size_t at = c.find("\"sites\":[");
     const size_t end = at == std::string::npos ? std::string::npos : c.find(']', at);
     if (end == std::string::npos) return kHzOff;
@@ -855,6 +873,86 @@ void setHorizon(int v) {
     if (!note.empty()) setNote(note);
 }
 
+// ---------------------------------------------------------------- TM Horizon's switch from here (game thread) ----
+// The host's bridge to TM Horizon is there and paired (ABI 1.3; the key stays with the host).
+bool bridgeUsable() {
+    return g_host && g_host->abi_minor >= 3 && g_host->size >= offsetof(HorizonHostApi, bridge_state) + sizeof(void*) &&
+           g_host->bridge_request && g_host->bridge_state && g_host->bridge_state() == HORIZON_BRIDGE_CONNECTED;
+}
+
+void HORIZON_CALL syncAnswer(void* user, int32_t status, const char*, const void* body, uint32_t len) {
+    if (static_cast<int>(reinterpret_cast<intptr_t>(user)) != g_syncSerial || !g_host) return; // an older request
+    const int want = g_syncWant.load();
+    if (want == kSyncNone) return;
+    const std::string b = body && len ? std::string(static_cast<const char*>(body), len) : std::string();
+    if (status == 200 && jsonBool(b, "ok")) {
+        g_syncWant = kSyncNone;
+        if (want == kSyncOn) {
+            g_host->set_int(g_host->plugin, "LauncherOff", 0);
+            qlog("TM Horizon upload for this game after the switch-on: %s", jsonBool(b, "uploading") ? "on" : "off");
+        } else {
+            g_syncDone = true;
+            qlog("TM Horizon switched upload for this game off");
+        }
+        return;
+    }
+    // Switched off: the host drops the answer, the next handover look tells whether it arrived.
+    if (status == HORIZON_BRIDGE_ERR_CANCELLED) return;
+    if (status >= 400 && status < 500) {
+        qlog("TM Horizon refused the upload switch (HTTP %d)", static_cast<int>(status));
+        g_syncWant = kSyncNone;
+        if (want == kSyncOn) g_host->set_int(g_host->plugin, "LauncherOff", 0); // not asked again at every start
+    }
+    // not connected, time-out, rate limit, 5xx: the next look sends it again (at most kSyncTries times)
+}
+
+// Sends the waiting switch when TM Horizon can take it; a switch-off is done once TM Horizon's handover answer no
+// longer lists this game.
+void syncTick() {
+    const int want = g_syncWant.load();
+    if (want == kSyncNone || !g_host) return;
+    if (want == kSyncOff && g_syncTries > 0 && g_horizon.load() == kHzOff) {
+        g_syncWant = kSyncNone;
+        g_syncDone = true;
+        qlog("TM Horizon upload for this game: off there too");
+        return;
+    }
+    // Older TM Horizon, not running or not paired: nothing is sent, the page shows where to switch it.
+    if (!g_hzCanSwitch || !bridgeUsable() || g_syncTries >= kSyncTries) return;
+    if (g_syncTries > 0 && GetTickCount() - g_syncAt < kSyncEveryMs) return;
+    std::string site;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        site = g_site;
+    }
+    const std::string body = "{\"site\":" + jsonQuote(site) + ",\"on\":" + (want == kSyncOn ? "true" : "false") + "}";
+    const int serial = ++g_syncSerial;
+    const HorizonResult r = g_host->bridge_request(g_host->plugin, "POST", "/v1/upload/switch", body.data(), static_cast<uint32_t>(body.size()),
+                                                   syncAnswer, reinterpret_cast<void*>(static_cast<intptr_t>(serial)));
+    g_syncTries++;
+    g_syncAt = GetTickCount();
+    if (r != HORIZON_OK) {
+        qlog("upload switch for TM Horizon not sent (%d)", static_cast<int>(r));
+        return;
+    }
+    if (want == kSyncOff) g_host->set_int(g_host->plugin, "LauncherOff", 1); // switch it on again with the module
+    qlog("asked TM Horizon to switch upload for this game %s", want == kSyncOn ? "on" : "off");
+}
+
+void HORIZON_CALL syncTickCb(void*) {
+    syncTick();
+    flushLog();
+}
+
+void startSync(int want) {
+    g_syncWant = want;
+    g_syncTries = 0;
+    g_syncAt = 0;
+    g_syncDone = false;
+    ++g_syncSerial; // answers to an earlier switch no longer count
+    syncTick();
+}
+
 void horizonLoop() {
     WSADATA wsa = {};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
@@ -868,12 +966,17 @@ void horizonLoop() {
         if (WaitForSingleObject(g_hzWake, g_hzEveryMs) == WAIT_OBJECT_0) ResetEvent(g_hzWake);
         if (!g_hzRunning) break;
         int v = kHzUnknown;
+        bool can = false;
         const int base = g_hzBase, tries = g_hzTries;
         for (int i = 0; i < tries && g_hzRunning && v == kHzUnknown; i++) {
-            const int r = askHorizon(base + i, host);
+            const int r = askHorizon(base + i, host, &can);
             if (r >= 0) v = r;
         }
-        if (g_hzRunning) setHorizon(v);
+        if (!g_hzRunning) break;
+        g_hzCanSwitch = v != kHzUnknown && can;
+        setHorizon(v);
+        // A switch for TM Horizon is waiting: look at it on the game thread (bridge_request is game thread only).
+        if (g_syncWant.load() != kSyncNone && g_host && g_host->run_on_game_thread) g_host->run_on_game_thread(g_host->plugin, syncTickCb, nullptr);
     }
     WSACleanup();
 }
@@ -1105,6 +1208,20 @@ std::string statusLine(const Snap& s, int* tone) {
     }
 }
 
+// The line under "Uploader: off" while the module is switched off: what TM Horizon does with this game's replays.
+// 0 = muted, 2 = warn. Game thread.
+std::string offLine(int horizon, int* tone) {
+    *tone = 0;
+    if (g_syncWant.load() == kSyncOff && g_hzCanSwitch && bridgeUsable() && g_syncTries < kSyncTries) return "Switching off in TM Horizon...";
+    if (horizon == kHzOn) {
+        // Older TM Horizon, not paired, or it did not take it: TM Horizon finds new replays in the replay folder by itself.
+        *tone = 2;
+        return "TM Horizon still uploads this game's new replays. Turn that off in TM Horizon: Settings > TMX upload.";
+    }
+    if (g_syncDone && horizon == kHzOff) return "Off in TM Horizon too.";
+    return "";
+}
+
 } // namespace
 
 // ================================================================= plugin exports ================
@@ -1154,7 +1271,12 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     }
     loadTokens();
     g_horizon = kHzUnknown;
+    g_hzCanSwitch = false;
+    g_syncWant = kSyncNone;
+    g_syncDone = false;
     startHorizonWatch();
+    // On (again) after this module switched TM Horizon's upload off: ask TM Horizon to undo that once it answers.
+    if (host->get_int(host->plugin, "LauncherOff", 0)) startSync(kSyncOn);
     host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MAP_LOADED) | HORIZON_EVENT_BIT(HORIZON_EVENT_RACE_START) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) | HORIZON_EVENT_BIT(HORIZON_EVENT_REPLAY_SAVED));
     g_enabled = true;
@@ -1181,12 +1303,13 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) {
+    const bool was = g_enabled;
     g_enabled = enabled != 0;
     if (g_enabled) startBridge();
-    else {
-        stopBridge();
-        flushLog();
-    }
+    else stopBridge();
+    // The player switched the module: TM Horizon's upload for this game follows (off always, on only its own off).
+    if (g_host && was != g_enabled) startSync(g_enabled ? kSyncOn : kSyncOff);
+    if (!g_enabled) flushLog();
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
@@ -1249,11 +1372,14 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     if (s.mode == Mode::Passive && ImGui::IsItemHovered()) ImGui::SetTooltip("Checked again every 30 s.");
     if (s.mode == Mode::NoPort && ImGui::IsItemHovered()) ImGui::SetTooltip("Ports 27311-27315 are taken.");
     if (g_enabled && s.blocked && ImGui::IsItemHovered()) ImGui::SetTooltip("Turn it on in TM Horizon: Settings > TMX upload.");
-    if (!g_enabled && s.horizon == kHzOn) {
-        // This switch is only the module; TM Horizon also finds new replays in the replay folder by itself.
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(warnc, "TM Horizon still uploads this game's new replays. Turn that off in TM Horizon: Settings > TMX upload.");
-        ImGui::PopTextWrapPos();
+    if (!g_enabled) {
+        int offTone = 0;
+        const std::string line = offLine(s.horizon, &offTone);
+        if (!line.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(offTone == 2 ? warnc : mutedc, "%s", line.c_str());
+            ImGui::PopTextWrapPos();
+        }
     }
     ImGui::Spacing();
 
@@ -1323,6 +1449,9 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
 //   op 9: how often TM Horizon is asked, in ms (arg)
 //   op 10: first bridge port (arg, five ports from there); a running bridge starts again on it
 //   op 11: out = the status line the module's page shows
+//   op 12: out = the line under it while the module is off ("" when none)
+//   op 13: out = the switch for TM Horizon: "<none|off|on>:<sends>:<done>:<gameSwitch 0|1>"
+//   op 14: look at that switch now (what a handover look does on the game thread)
 HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t arg, char* out, int32_t outSize) {
     if (out && outSize > 0) out[0] = 0;
     switch (op) {
@@ -1369,6 +1498,21 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_TestHook(int32_t op, int32_t a
         if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), line.c_str(), _TRUNCATE);
         return 0;
     }
+    case 12: {
+        int tone = 0;
+        const std::string line = offLine(g_horizon.load(), &tone);
+        if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), line.c_str(), _TRUNCATE);
+        return 0;
+    }
+    case 13: {
+        const int w = g_syncWant.load();
+        char b[64];
+        _snprintf_s(b, sizeof(b), _TRUNCATE, "%s:%d:%d:%d", w == kSyncOff ? "off" : w == kSyncOn ? "on" : "none", g_syncTries, g_syncDone ? 1 : 0,
+                    g_hzCanSwitch ? 1 : 0);
+        if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), b, _TRUNCATE);
+        return 0;
+    }
+    case 14: syncTick(); return 0;
     case 10: {
         const bool was = g_thread.joinable();
         stopBridge();
