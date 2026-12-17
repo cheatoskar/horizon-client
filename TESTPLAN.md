@@ -253,6 +253,7 @@ Worum es geht: Die Replay-Liste des Spiels (Replays und Editoren › Replay bear
 10. **TMUF:** Dasselbe auf TMUF standalone, falls installiert: Log `on (TMUF 2.11.26)`.
 11. **Neueste zuerst:** Horizon › General › Track lists › Newest replays first an: die Replay-Liste springt sofort um, Ordner oben, darunter das zuletzt gespeicherte Replay zuerst. Aus: wieder nach Name. Newest tracks first: gilt beim nächsten Öffnen der Track-Liste.
 12. **Layout für die Suchleiste (einmal):** Replays öffnen, die Maus langsam über die vier Ecken des Fensters „Replays“ und über den orangen Titel bewegen. Dann einen Screenshot (ganzes Fenster) und das Log schicken (Zeilen `browser search: layout` und `browser search: pointer`).
+13. **Suchleiste in Replays:** Im orangen Titel zwischen „Replays“ und der Anzahl steht ein dunkles Feld „Search“ mit Lupe, rechts daneben zwei runde Knöpfe (A-Z, Uhr). Prüfen: sitzt es genau im Balken, verdeckt es nichts, auch nach Fenstergröße ändern? Tippen filtert nach kurzer Pause, die Anzahl ändert sich; Enter sofort; Esc oder x leert. Während des Tippens darf das Spiel nichts tun (Enter öffnet kein Replay, Esc geht nicht zurück). **/** setzt den Cursor ins Feld. Uhr-Knopf: neueste zuerst (blauer Ring), A-Z: wieder nach Name. Mit offenem Spiel-Dialog, im Horizon-Menü und in anderen Menüs ist die Leiste weg. Log: `bar in the title at ...`. Bitte Screenshot schicken.
 
 ## Entfernen
 

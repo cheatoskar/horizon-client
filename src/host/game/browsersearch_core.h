@@ -236,6 +236,70 @@ inline int compareEntries(Order o, bool aFolder, bool bFolder, int nameCmp, uint
     return nameCmp;
 }
 
+// ------------------------------------------------------------------ where the game draws its menu
+
+// The menu's scene (measured 2026-12-17 on my 2560x1369 window, the layout log and the game's own picker): x from +1
+// at the window's left edge to -1 at its right edge (mirrored), y from +0.75 at the top to -0.75 at the bottom,
+// stretched over the whole window. A control's rectangle: its place (GetLocation, translation) plus its box (centre
+// and half size at +0x94 and +0xa0, both relative to the place).
+struct MenuRect {
+    float x0 = 0, x1 = 0, y0 = 0, y1 = 0; // x0 < x1, y0 < y1 (menu units)
+};
+struct PixRect {
+    float l = 0, t = 0, r = 0, b = 0; // window pixels
+    float w() const { return r - l; }
+    float h() const { return b - t; }
+};
+
+inline MenuRect controlRect(float placeX, float placeY, const float box[6]) {
+    MenuRect m;
+    m.x0 = placeX + box[0] - box[3];
+    m.x1 = placeX + box[0] + box[3];
+    m.y0 = placeY + box[1] - box[4];
+    m.y1 = placeY + box[1] + box[4];
+    return m;
+}
+
+inline PixRect menuToPixels(const MenuRect& m, float winW, float winH) {
+    PixRect p;
+    p.l = winW * 0.5f * (1.0f - m.x1);
+    p.r = winW * 0.5f * (1.0f - m.x0);
+    p.t = winH * 0.5f * (1.0f - m.y1 / 0.75f);
+    p.b = winH * 0.5f * (1.0f - m.y0 / 0.75f);
+    return p;
+}
+
+// The search bar in the replay list's orange title bar: across the title row (FrameHeader) as wide as the path row
+// (QuadBgNavBar), between the title ("Replays", the first fifth) and the count (the last eighth). The field from 24 %
+// to 70 % of the width, then the two round order buttons; nothing of the game's is covered.
+struct BarLayout {
+    bool ok = false;
+    PixRect title, field;
+    float btnX[2] = {0, 0}, btnY = 0, btnR = 0;
+};
+
+inline BarLayout barLayout(const MenuRect& header, const MenuRect& navBar, float winW, float winH) {
+    BarLayout L;
+    const PixRect hp = menuToPixels(header, winW, winH), np = menuToPixels(navBar, winW, winH);
+    PixRect t;
+    t.l = np.l + np.w() * 0.017f; // the orange bar sits a little inside the path row's quad
+    t.r = np.r - np.w() * 0.009f;
+    t.t = hp.t + hp.h() * 0.05f;
+    t.b = hp.b - hp.h() * 0.12f;
+    if (t.w() < 240.0f || t.h() < 14.0f || t.h() > t.w()) return L;
+    L.title = t;
+    L.field.l = t.l + t.w() * 0.24f;
+    L.field.r = t.l + t.w() * 0.70f;
+    L.field.t = t.t + t.h() * 0.13f;
+    L.field.b = t.b - t.h() * 0.13f;
+    L.btnR = t.h() * 0.42f;
+    L.btnY = (t.t + t.b) * 0.5f;
+    L.btnX[0] = L.field.r + t.w() * 0.012f + L.btnR;
+    L.btnX[1] = L.btnX[0] + L.btnR * 2.0f + t.w() * 0.01f;
+    L.ok = L.btnX[1] + L.btnR < t.l + t.w() * 0.85f; // the count needs the last 15 %
+    return L;
+}
+
 // ------------------------------------------------------------------ reading the game's objects
 
 // Guarded reads of the game (browsersearch.cpp), fake memory in the tests.

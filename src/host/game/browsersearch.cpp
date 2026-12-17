@@ -42,11 +42,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <unordered_map>
 
 #include "common/util.h"
 #include "gamectl/gamectl.h"
+#include "imgui.h"
+#include "host/ui/ui.h"
 #include "host/game/browsersearch_core.h"
 #include "host/game/browsersearch_sites.h"
 #include "host/game/trackindex_core.h"
@@ -658,8 +661,9 @@ void logControl(uintptr_t ctl, int depth, int* budget) {
 }
 
 void logLayout(const Screen& sc) {
-    if (g_layoutLogged || !g_getLocation) return;
-    g_layoutLogged = true;
+    static std::set<std::string> s_logged; // each list frame once per start
+    if (!g_getLocation || !s_logged.insert(sc.frameName).second) return;
+    if (sc.kind == Kind::Replays) g_layoutLogged = true; // the pointer samples follow
     RECT rc = {};
     HWND w = overlayWindow();
     if (w) GetClientRect(w, &rc);
@@ -714,6 +718,253 @@ void screenEntered(Kind k, const Screen& sc) {
     }
 }
 
+// ------------------------------------------------------------------ the search bar in the replay list's title
+// Drawn by Horizon over the game's orange title bar (no game memory written for it), placed from the game's own
+// controls every frame (FrameHeader: the title row, QuadBgNavBar: the path row's width) and the menu's mapping to the
+// window (browsersearch_core.h). Typing filters the list after a short pause; '/' puts the cursor into it.
+
+struct BarControls {
+    uintptr_t frame = 0, header = 0, navBar = 0;
+    uint32_t headerId = 0, navBarId = 0;
+};
+BarControls g_barCtl;
+bool g_barVisible = false;      // shown this frame (game thread, read by the draw)
+MenuRect g_barHeader, g_barNav; // menu units, this frame
+char g_barText[256] = {};
+bool g_barTextInit = false;
+std::wstring g_barSeen; // the search the field shows (trimmed): another one (the dialog) is copied into it
+bool g_barPending = false, g_barApplyNow = false, g_barFocusReq = false, g_barHovered = false;
+DWORD g_barChangedAt = 0;
+int g_barOrderReq = -1;         // a click on an order button, done in the next frame (0 name, 1 newest)
+uintptr_t g_barMenus = 0;
+bool g_barLogged = false;
+
+uintptr_t findControl(uintptr_t ctl, const char* name, int depth) {
+    if (depth > 5 || ctl < 0x10000) return 0;
+    std::string n;
+    uint32_t id = 0;
+    if (rd32(ctl + kNodId, &id) && idName(g_mem, g_nameTable, id, &n) && n == name) return ctl;
+    uint32_t count = 0, items = 0;
+    if (!isContainer(ctl) || !rd32(ctl + 0x144, &count) || count > 64 || !rd32(ctl + 0x148, &items)) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t child = 0;
+        if (!rd32(items + i * 4, &child)) continue;
+        if (const uintptr_t f = findControl(child, name, depth + 1)) return f;
+    }
+    return 0;
+}
+
+bool rectOf(uintptr_t ctl, MenuRect* out) {
+    float box[6] = {}, loc[12] = {};
+    if (!copyBytes(box, ctl + 0x94, sizeof(box)) || !locationOf(ctl, loc)) return false;
+    if (box[3] <= 0.0f || box[4] <= 0.0f || box[3] > 2.0f || box[4] > 2.0f) return false;
+    *out = controlRect(loc[9], loc[10], box);
+    return true;
+}
+
+// The bar's place for this frame; false when the frame is not the one I measured (then '/' opens the dialog).
+bool placeBar(const Screen& sc) {
+    if (sc.frame != g_barCtl.frame) {
+        g_barCtl = BarControls();
+        g_barCtl.frame = sc.frame;
+        g_barCtl.header = findControl(sc.frame, "FrameHeader", 0);
+        g_barCtl.navBar = findControl(sc.frame, "QuadBgNavBar", 0);
+        rd32(g_barCtl.header + kNodId, &g_barCtl.headerId);
+        rd32(g_barCtl.navBar + kNodId, &g_barCtl.navBarId);
+        g_barLogged = false;
+    }
+    uint32_t id = 0;
+    if (!g_barCtl.header || !g_barCtl.navBar || !rd32(g_barCtl.header + kNodId, &id) || id != g_barCtl.headerId ||
+        !rd32(g_barCtl.navBar + kNodId, &id) || id != g_barCtl.navBarId)
+        return false;
+    if (!rectOf(g_barCtl.header, &g_barHeader) || !rectOf(g_barCtl.navBar, &g_barNav)) return false;
+    if (!g_barLogged) {
+        g_barLogged = true;
+        RECT rc = {};
+        if (HWND w = overlayWindow()) GetClientRect(w, &rc);
+        const BarLayout L = barLayout(g_barHeader, g_barNav, static_cast<float>(rc.right), static_cast<float>(rc.bottom));
+        HLOG("browser search: bar in the title at %.0f,%.0f-%.0f,%.0f (window %ldx%ld)%s", L.title.l, L.title.t, L.title.r, L.title.b, rc.right,
+             rc.bottom, L.ok ? "" : ", too small: not shown");
+    }
+    return true;
+}
+
+void applyBar() {
+    g_barPending = false;
+    g_barApplyNow = false;
+    const Query q = parseQuery(widen(g_barText, strnlen(g_barText, sizeof(g_barText))));
+    g_barSeen = q.text; // the field keeps what was typed (spaces at the end too)
+    if (q.text == g_replayQuery.text) return;
+    g_replayQuery = q;
+    hostSetSettingInt("BrowserSearchUsed", 1);
+    g_mapNamesCount = 0xffffffffu;
+    HLOG("browser search: replay list: \"%s\" (%zu words, bar)", narrow(q.text).c_str(), q.words.size());
+    redrawReplays(g_barMenus);
+    if (!q.empty()) {
+        uint32_t count = 0;
+        rd32(g_barMenus + 0x510, &count);
+        HLOG("browser search: %u entries listed", count);
+    }
+}
+
+// Game thread, every frame: whether the bar shows, its place, the pause after typing, the order buttons.
+void barStep(const Screen& sc, Kind shown, bool allowed) {
+    g_barVisible = false;
+    if (shown != Kind::Replays || !allowed || !g_getLocation || !placeBar(sc)) return;
+    g_barVisible = true;
+    g_barMenus = sc.menus;
+    if (!g_barTextInit || (!g_barPending && g_replayQuery.text != g_barSeen)) {
+        // the start, or the dialog changed the search: the bar shows it
+        const std::string t = narrow(g_replayQuery.text);
+        strncpy_s(g_barText, t.c_str(), _TRUNCATE);
+        g_barSeen = g_replayQuery.text;
+        g_barTextInit = true;
+    }
+    if (g_barOrderReq >= 0) {
+        const int o = g_barOrderReq;
+        g_barOrderReq = -1;
+        if (o != static_cast<int>(InterlockedCompareExchange(&g_orderReplays, 0, 0))) browserSearchSetOrder(true, o == 1);
+    }
+    if (g_barPending && (g_barApplyNow || GetTickCount() - g_barChangedAt >= 350)) applyBar();
+}
+
+ImU32 rgba(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
+
+// One round button like the game's (silver, dark rim); on: the game's blue selection ring.
+bool roundButton(const char* id, ImVec2 c, float r, bool on, int icon, const char* tip) {
+    ImGui::SetCursorScreenPos(ImVec2(c.x - r, c.y - r));
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(r * 2, r * 2));
+    const bool hover = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(ImVec2(c.x, c.y + r * 0.06f), r, rgba(0, 0, 0, 110), 32);                // shadow
+    dl->AddCircleFilled(c, r, hover ? rgba(236, 236, 236) : rgba(206, 206, 206), 32);           // body
+    dl->AddCircleFilled(ImVec2(c.x, c.y - r * 0.28f), r * 0.68f, rgba(255, 255, 255, 70), 32);  // top light
+    dl->AddCircle(c, r, rgba(60, 60, 60), 32, r * 0.08f);
+    if (on) dl->AddCircle(c, r * 1.04f, rgba(40, 150, 255), 32, r * 0.16f);
+    const ImU32 ink = rgba(48, 48, 48);
+    if (icon == 0) {
+        // A-Z: two letters and a down arrow
+        ImFont* f = ui::fonts().bodyBold ? ui::fonts().bodyBold : ImGui::GetFont();
+        const float fs = r * 0.78f;
+        dl->AddText(f, fs, ImVec2(c.x - r * 0.62f, c.y - r * 0.72f), ink, "A");
+        dl->AddText(f, fs, ImVec2(c.x - r * 0.62f, c.y - r * 0.02f), ink, "Z");
+        const float ax = c.x + r * 0.36f;
+        dl->AddLine(ImVec2(ax, c.y - r * 0.55f), ImVec2(ax, c.y + r * 0.5f), ink, r * 0.12f);
+        dl->AddTriangleFilled(ImVec2(ax - r * 0.24f, c.y + r * 0.28f), ImVec2(ax + r * 0.24f, c.y + r * 0.28f), ImVec2(ax, c.y + r * 0.62f), ink);
+    } else {
+        // newest: a clock
+        dl->AddCircle(c, r * 0.56f, ink, 24, r * 0.12f);
+        dl->AddLine(c, ImVec2(c.x, c.y - r * 0.36f), ink, r * 0.12f);
+        dl->AddLine(c, ImVec2(c.x + r * 0.28f, c.y + r * 0.1f), ink, r * 0.12f);
+    }
+    if (hover) ImGui::SetTooltip("%s", tip);
+    return clicked;
+}
+
+} // namespace
+
+// ImGui frame (overlay.cpp): the bar over the title, when barStep placed it this frame.
+bool browserSearchDrawBar() {
+    g_barHovered = false;
+    if (!g_barVisible) return false;
+    ImGuiIO& io = ImGui::GetIO();
+    const BarLayout L = barLayout(g_barHeader, g_barNav, io.DisplaySize.x, io.DisplaySize.y);
+    if (!L.ok) return false;
+    const PixRect& f = L.field;
+    const float winL = f.l - 2.0f, winR = L.btnX[1] + L.btnR + 4.0f;
+    ImGui::SetNextWindowPos(ImVec2(winL, L.title.t));
+    ImGui::SetNextWindowSize(ImVec2(winR - winL, L.title.h()));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                                   ImGuiWindowFlags_NoScrollWithMouse;
+    const bool open = ImGui::Begin("##hz-browser-search", nullptr, flags);
+    ImGui::PopStyleVar(2);
+    if (!open) {
+        ImGui::End();
+        return false;
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float h = f.h(), rad = h * 0.5f;
+    // the field: dark and rounded like the game's path row, a thin dark rim, a light lower edge
+    dl->AddRectFilled(ImVec2(f.l, f.t + 1.5f), ImVec2(f.r, f.b + 1.5f), rgba(255, 255, 255, 40), rad);
+    dl->AddRectFilled(ImVec2(f.l, f.t), ImVec2(f.r, f.b), rgba(44, 40, 38, 245), rad);
+    dl->AddRectFilled(ImVec2(f.l + 2, f.t + 2), ImVec2(f.r - 2, f.t + h * 0.45f), rgba(255, 255, 255, 14), rad);
+    dl->AddRect(ImVec2(f.l, f.t), ImVec2(f.r, f.b), rgba(20, 17, 15, 255), rad, 0, 1.5f);
+    // magnifier
+    const ImU32 soft = rgba(184, 176, 168);
+    const ImVec2 mc(f.l + rad * 0.95f, f.t + h * 0.46f);
+    dl->AddCircle(mc, h * 0.17f, soft, 20, h * 0.065f);
+    dl->AddLine(ImVec2(mc.x + h * 0.12f, mc.y + h * 0.12f), ImVec2(mc.x + h * 0.27f, mc.y + h * 0.27f), soft, h * 0.08f);
+    // the text field itself
+    ImFont* font = ui::fonts().body ? ui::fonts().body : ImGui::GetFont();
+    ImGui::PushFont(font);
+    const float want = h * 0.6f;
+    ImGui::SetWindowFontScale(want / font->FontSize);
+    const bool hasText = g_barText[0] != 0;
+    const float textL = f.l + rad * 1.8f, textR = f.r - (hasText ? rad * 1.6f : rad * 0.7f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, rgba(240, 240, 240));
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, rgba(160, 152, 144));
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, rgba(40, 150, 255, 110));
+    ImGui::SetCursorScreenPos(ImVec2(textL, f.t + (h - ImGui::GetFrameHeight()) * 0.5f));
+    ImGui::SetNextItemWidth(textR - textL);
+    if (g_barFocusReq) {
+        ImGui::SetKeyboardFocusHere();
+        g_barFocusReq = false;
+    }
+    if (ImGui::InputTextWithHint("##q", "Search", g_barText, sizeof(g_barText), ImGuiInputTextFlags_EscapeClearsAll)) {
+        g_barPending = true;
+        g_barChangedAt = GetTickCount();
+    }
+    const bool active = ImGui::IsItemActive() || ImGui::IsItemDeactivated();
+    // Enter and Esc belong to the field: the game would open the selected replay or go back
+    if (active && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        dinputHoldUntilReleased(VK_RETURN);
+        g_barPending = true;
+        g_barApplyNow = true;
+    }
+    if (active && ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+        dinputHoldUntilReleased(VK_RETURN);
+        g_barPending = true;
+        g_barApplyNow = true;
+    }
+    if (active && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) dinputHoldUntilReleased(VK_ESCAPE);
+    ImGui::PopStyleColor(6);
+    ImGui::PopStyleVar();
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PopFont();
+    // clear
+    if (hasText) {
+        const ImVec2 xc(f.r - rad * 0.95f, (f.t + f.b) * 0.5f);
+        ImGui::SetCursorScreenPos(ImVec2(xc.x - rad * 0.6f, xc.y - rad * 0.6f));
+        if (ImGui::InvisibleButton("##clear", ImVec2(rad * 1.2f, rad * 1.2f))) {
+            g_barText[0] = 0;
+            g_barPending = true;
+            g_barApplyNow = true;
+        }
+        const ImU32 xcol = ImGui::IsItemHovered() ? rgba(240, 240, 240) : soft;
+        const float k = rad * 0.28f;
+        dl->AddLine(ImVec2(xc.x - k, xc.y - k), ImVec2(xc.x + k, xc.y + k), xcol, h * 0.07f);
+        dl->AddLine(ImVec2(xc.x - k, xc.y + k), ImVec2(xc.x + k, xc.y - k), xcol, h * 0.07f);
+    }
+    // the order
+    const bool newest = InterlockedCompareExchange(&g_orderReplays, 0, 0) == static_cast<LONG>(Order::Newest);
+    if (roundButton("##byname", ImVec2(L.btnX[0], L.btnY), L.btnR, !newest, 0, "By name")) g_barOrderReq = 0;
+    if (roundButton("##newest", ImVec2(L.btnX[1], L.btnY), L.btnR, newest, 1, "Newest first")) g_barOrderReq = 1;
+    g_barHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    ImGui::End();
+    return true;
+}
+
+bool browserSearchBarWanted() { return g_barVisible; }
+bool browserSearchBarHovered() { return g_barHovered; }
+
+namespace {
 } // namespace
 
 // ------------------------------------------------------------------ host side
@@ -782,29 +1033,32 @@ void browserSearchFrame() {
     }
     const Kind shown = sc.mainShown && !sc.dialog ? sc.kind : Kind::None;
     if (shown != Kind::None && shown != g_lastKind) screenEntered(shown, sc);
-    if (shown == Kind::Replays) {
-        logLayout(sc);
-        samplePicker();
-    }
+    if (shown != Kind::None) logLayout(sc);
+    if (shown == Kind::Replays) samplePicker();
     if (sc.mainShown && !sc.dialog) g_lastKind = sc.kind;
     else if (!sc.mainShown) g_lastKind = Kind::None;
-    if (g_dialogOpen) {
-        dialogStep();
-        return;
-    }
     // the screen check above is the real one (the main menu shows the list, nothing in front); the game state only
     // rules out a race, an editor and a replay (it says Loading while the last map is still set)
     const HorizonGameState gs = game().gameState();
     const bool inRun = gs == HORIZON_STATE_SOLO_RACE || gs == HORIZON_STATE_NET_RACE || gs == HORIZON_STATE_END_RACE ||
                        gs == HORIZON_STATE_EDITOR || gs == HORIZON_STATE_REPLAY;
     const bool allowed = !menuOpen() && !layoutModeOn() && !game().isOnline() && !inRun;
+    barStep(sc, shown, allowed && !g_dialogOpen);
+    if (g_dialogOpen) {
+        dialogStep();
+        return;
+    }
     if (g_mapSlashWait > 0) {
         if (shown != Kind::Maps || gameDialogPending() || !allowed) g_mapSlashWait = 0; // the game took it, or gone
         else if (--g_mapSlashWait == 0) mapSearchFallback(sc);
     }
     if (!slash || !allowed || gameDialogPending()) return;
-    if (shown == Kind::Replays) openReplayDialog(sc);
-    else if (shown == Kind::Maps) g_mapSlashWait = 4;
+    if (shown == Kind::Replays) {
+        if (g_barVisible) g_barFocusReq = true; // the bar takes the text; the dialog only when there is no bar
+        else openReplayDialog(sc);
+    } else if (shown == Kind::Maps) {
+        g_mapSlashWait = 4;
+    }
 }
 
 void browserSearchSetOn(bool on) {

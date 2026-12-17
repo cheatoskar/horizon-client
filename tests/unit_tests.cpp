@@ -2710,6 +2710,34 @@ static void testOrder() {
           !wcscmp(v[4].name, L"a.Replay"));
 }
 
+// The menu's mapping and the bar's place, with the numbers of my layout log (2026-12-17, 2560x1369 window).
+static void testBarGeometry() {
+    const float navBox[6] = {-0.3906f, -0.0312f, 0.25f, 0.3906f, 0.0312f, 0.0f};    // QuadBgNavBar
+    const float headBox[6] = {-0.4531f, -0.0312f, -0.01f, 0.4531f, 0.0312f, 0.0f};  // FrameHeader
+    const MenuRect nav = controlRect(0.3594f, 0.6094f, navBox), head = controlRect(0.3594f, 0.6875f, headBox);
+    CHECK(nav.x0 < nav.x1 && nav.y0 < nav.y1 && std::fabs(nav.x1 - 0.3594f) < 1e-4f && std::fabs(nav.y0 - 0.547f) < 1e-4f);
+    const PixRect np = menuToPixels(nav, 2560, 1369), hp = menuToPixels(head, 2560, 1369);
+    // mirrored x: the menu's +x is the window's left; the path row is 820..1820 px, the title row 57..114 px
+    CHECK(std::fabs(np.l - 820.0f) < 1.0f && std::fabs(np.r - 1820.0f) < 1.0f);
+    CHECK(std::fabs(hp.t - 57.0f) < 1.0f && std::fabs(hp.b - 114.0f) < 1.0f);
+    // the game's picker: the window centre is (0, 0), the top left corner (+1, +0.75)
+    MenuRect corner;
+    corner.x0 = corner.x1 = 1.0f;
+    corner.y0 = corner.y1 = 0.75f;
+    const PixRect cp = menuToPixels(corner, 2560, 1369);
+    CHECK(std::fabs(cp.l) < 0.01f && std::fabs(cp.t) < 0.01f);
+    const BarLayout L = barLayout(head, nav, 2560, 1369);
+    CHECK(L.ok);
+    CHECK(L.title.l > np.l && L.title.r < np.r && L.title.t >= hp.t && L.title.b <= hp.b);
+    CHECK(L.field.l > L.title.l + L.title.w() * 0.2f && L.field.r < L.btnX[0] - L.btnR);    // after "Replays", before the buttons
+    CHECK(L.btnX[1] + L.btnR < L.title.l + L.title.w() * 0.85f);                             // the count keeps its place
+    CHECK(L.field.t > L.title.t && L.field.b < L.title.b && L.btnR * 2 < L.title.h());
+    // the same menu on a 1280x720 window scales with it; a tiny window gets no bar
+    const BarLayout S = barLayout(head, nav, 1280, 720);
+    CHECK(S.ok && std::fabs(S.field.w() - L.field.w() * 0.5f) < 1.0f);
+    CHECK(!barLayout(head, nav, 320, 200).ok);
+}
+
 static void testReaders() {
     FakeMem f;
     FakeNames names;
@@ -2914,6 +2942,7 @@ static void run() {
     testQuery();
     testFilterList();
     testOrder();
+    testBarGeometry();
     testReaders();
     testSiteTables();
 }
