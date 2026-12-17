@@ -251,6 +251,8 @@ Worum es geht: Die Replay-Liste des Spiels (Replays und Editoren › Replay bear
 8. **Schalter:** Horizon › General › Track lists › Search in lists aus: Log `off (switched off), original code back`, Liste wieder vollständig, **/** in Replays tut nichts. Wieder an: geht ohne Neustart.
 9. **Competition Patch:** Mit CP starten: Log `Competition Patch is loaded: off, nothing hooked`, Schalter ausgegraut. Online (Server-Liste) und im Rennen tut **/** nichts.
 10. **TMUF:** Dasselbe auf TMUF standalone, falls installiert: Log `on (TMUF 2.11.26)`.
+11. **Neueste zuerst:** Horizon › General › Track lists › Newest replays first an: die Replay-Liste springt sofort um, Ordner oben, darunter das zuletzt gespeicherte Replay zuerst. Aus: wieder nach Name. Newest tracks first: gilt beim nächsten Öffnen der Track-Liste.
+12. **Layout für die Suchleiste (einmal):** Replays öffnen, die Maus langsam über die vier Ecken des Fensters „Replays“ und über den orangen Titel bewegen. Dann einen Screenshot (ganzes Fenster) und das Log schicken (Zeilen `browser search: layout` und `browser search: pointer`).
 
 ## Entfernen
 

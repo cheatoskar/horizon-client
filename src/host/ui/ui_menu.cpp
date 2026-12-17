@@ -1346,6 +1346,16 @@ void drawGeneral(const Model& model, const Actions& actions) {
                 if (hSwitch("##browsersearch", model.browserSearch != 0, !model.trackIndexBlocked) && actions.setBrowserSearch)
                     actions.setBrowserSearch(model.browserSearch == 0);
                 hRowEnd();
+                if (model.browserSearch == 1) {
+                    hRowBegin("Newest replays first", "Folders stay on top");
+                    if (hSwitch("##replaysnewest", model.replaysNewest == 1, !model.trackIndexBlocked) && actions.setListOrder)
+                        actions.setListOrder(true, model.replaysNewest != 1);
+                    hRowEnd();
+                    hRowBegin("Newest tracks first", "Applies when the list opens again");
+                    if (hSwitch("##tracksnewest", model.tracksNewest == 1, !model.trackIndexBlocked) && actions.setListOrder)
+                        actions.setListOrder(false, model.tracksNewest != 1);
+                    hRowEnd();
+                }
             }
         }
 

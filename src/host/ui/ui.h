@@ -172,6 +172,8 @@ struct Model {
     int trackIndex = -1;                       // General: fast track lists (TMNF/TMUF), -1 = not this game, else host.json TrackIndex (next start)
     bool trackIndexBlocked = false;            // Competition Patch loaded: the switch is shown but cannot be used
     int browserSearch = -1;                    // General: search in the game's lists (TMNF/TMUF), -1 = not this game, 0 off, 1 on (now)
+    int replaysNewest = 0;                     // General: replay list newest first (1) or by name (0)
+    int tracksNewest = 0;                      // General: track list newest first (1) or by name (0)
     int onlineFix = -1;                        // General: online login fix (ESWC, Sunrise, Original), -1 = not this game, 0 off, 1 on (next start)
     // Notifications (toasts, ABI minor 3) and the TM Horizon bridge
     bool dnd = false;                          // do not disturb: toasts only go to the list below
@@ -234,6 +236,7 @@ struct Actions {
     std::function<void(bool on)> setOnlineFix;
     std::function<void(bool on)> setTrackIndex;
     std::function<void(bool on)> setBrowserSearch;
+    std::function<void(bool replays, bool newest)> setListOrder;
     std::function<void(const std::string& groupId, bool on)> setGroupEnabled; // every feature of the group
     std::function<void(const std::string& pluginId, const std::string& key)> drawPanelTab; // body or window options
     std::function<void(bool on)> setDnd;

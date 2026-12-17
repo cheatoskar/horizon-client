@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #pragma comment(lib, "shell32.lib")
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -2681,6 +2682,34 @@ struct FakeNames {
     }
 };
 
+static void testOrder() {
+    // by name: the game's answer, whatever the times
+    CHECK(compareEntries(Order::Name, false, false, 1, 500, 100) == 1);
+    // folders keep the game's rule (they come first and by name) in both orders
+    CHECK(compareEntries(Order::Newest, true, false, -1, 0, 900) == -1);
+    CHECK(compareEntries(Order::Newest, false, true, 1, 900, 0) == 1);
+    CHECK(compareEntries(Order::Newest, true, true, -1, 100, 900) == -1);
+    // newest first, the same time by name, an unknown time last
+    CHECK(compareEntries(Order::Newest, false, false, 1, 900, 100) == -1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 100, 900) == 1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 500, 500) == -1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 0, 500) == 1);
+    CHECK(orderFromSetting(1) == Order::Newest && orderFromSetting(0) == Order::Name && orderFromSetting(7) == Order::Name);
+    // a list sorted with it: folders first by name, then files newest first
+    struct F {
+        const wchar_t* name;
+        bool folder;
+        uint64_t t;
+    };
+    std::vector<F> v = {{L"b.Replay", false, 300}, {L"Zfolder", true, 0}, {L"a.Replay", false, 100}, {L"Afolder", true, 0}, {L"c.Replay", false, 300}};
+    std::sort(v.begin(), v.end(), [](const F& a, const F& b) {
+        const int n = a.folder != b.folder ? (a.folder ? -1 : 1) : _wcsicmp(a.name, b.name);
+        return compareEntries(Order::Newest, a.folder, b.folder, n, a.t, b.t) < 0;
+    });
+    CHECK(!wcscmp(v[0].name, L"Afolder") && !wcscmp(v[1].name, L"Zfolder") && !wcscmp(v[2].name, L"b.Replay") && !wcscmp(v[3].name, L"c.Replay") &&
+          !wcscmp(v[4].name, L"a.Replay"));
+}
+
 static void testReaders() {
     FakeMem f;
     FakeNames names;
@@ -2815,6 +2844,15 @@ static void testSiteTables() {
         CHECK(s[kAskStringFilterFn].bytes[0] == 0x6a && s[kAskStringFilterFn].bytes[1] == 0xff);
         // the prompt text the replay dialog borrows: push imm32 at the start of the AskStringFilter site
         CHECK(s[kAskStringFilter].bytes[0] == 0x68 && s[kAskStringFilter].nrelocs >= 1 && s[kAskStringFilter].relocs[0] == 1);
+        // the order switch: the push's operand is the game's comparator, relocated; the call after it is QSort
+        CHECK(s[kSortPush].bytes[kSortPushImm - 1] == 0x68 && dwordAt(s[kSortPush], kSortPushImm) == s[kCompareNames].link);
+        bool sortReloc = false;
+        for (uint8_t r = 0; r < s[kSortPush].nrelocs; r++) sortReloc |= s[kSortPush].relocs[r] == kSortPushImm;
+        CHECK(sortReloc && s[kSortPush].bytes[kSortPushImm + 4] == 0xe8);
+        // the picker's address: mov eax, [imm32] at +0x22, relocated
+        bool pickReloc = false;
+        for (uint8_t r = 0; r < s[kMousePosInZone].nrelocs; r++) pickReloc |= s[kMousePosInZone].relocs[r] == kPickerAt;
+        CHECK(s[kMousePosInZone].bytes[kPickerAt - 1] == 0xa1 && pickReloc);
         // the name table address sits at +0x28 of the id lookup, relocated
         bool tableReloc = false;
         for (uint8_t r = 0; r < s[kIdName].nrelocs; r++) tableReloc |= s[kIdName].relocs[r] == kIdNameTableAt;
@@ -2855,6 +2893,17 @@ static void testSiteTables() {
         CHECK(prompt - delta > link && prompt - delta - link + 30 < img.size());
         if (prompt - delta > link && prompt - delta - link + 30 < img.size())
             CHECK(!memcmp(img.data() + (prompt - base), L"Search filter:", 30));
+        // the folder method tables hold the checked GetFullName functions at +0x98 (relocated)
+        uint32_t vf = 0;
+        memcpy(&vf, img.data() + (b[k].vtFolder + 0x98 - link), 4);
+        CHECK(vf == b[k].sites[kFolderFullName].link + delta);
+        memcpy(&vf, img.data() + (b[k].vtDrive + 0x98 - link), 4);
+        CHECK(vf == b[k].sites[kDriveFullName].link + delta);
+        // the replay list global is the one the redraw passes to the list code
+        bool pushesInfos = false;
+        for (size_t o = 0; o + 5 <= b[k].sites[kReplayRedraw].len; o++)
+            if (b[k].sites[kReplayRedraw].bytes[o] == 0x68 && dwordAt(b[k].sites[kReplayRedraw], o + 1) == b[k].replayInfos) pushesInfos = true;
+        CHECK(pushesInfos);
         // the track list global is inside the image's data
         CHECK(b[k].challengeInfos - link < img.size());
     }
@@ -2864,6 +2913,7 @@ static void run() {
     testText();
     testQuery();
     testFilterList();
+    testOrder();
     testReaders();
     testSiteTables();
 }

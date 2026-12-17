@@ -289,6 +289,8 @@ void browserSearchFrame();
 void browserSearchKeyMessage(unsigned msg, uintptr_t w, intptr_t l);
 void browserSearchSetOn(bool on); // the menu switch: saved, applied now
 int browserSearchSetting();        // 1 on, 0 off
+void browserSearchSetOrder(bool replays, bool newest); // the list order (replays now, tracks when next built)
+int browserSearchOrder(bool replays); // 1 newest first, 0 by name (the game's)
 std::string browserSearchStatus();
 
 } // namespace horizon

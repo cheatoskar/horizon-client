@@ -221,6 +221,21 @@ inline std::vector<size_t> filterList(const std::vector<ListItem>& items, const 
     return kept;
 }
 
+// ------------------------------------------------------------------ the order of the list
+
+// The game sorts every list by name (CGameFid::sCompareNames: folders first, then the names without case). Newest:
+// folders stay first and by name, files by their last write time, the newest first, the same time by name.
+enum class Order { Name = 0, Newest = 1 };
+inline Order orderFromSetting(int v) { return v == 1 ? Order::Newest : Order::Name; }
+inline const char* orderText(Order o) { return o == Order::Newest ? "newest first" : "by name"; }
+
+// nameCmp: the game's answer for the two entries; aTime/bTime: last write (0 = not known: such a file goes last).
+inline int compareEntries(Order o, bool aFolder, bool bFolder, int nameCmp, uint64_t aTime, uint64_t bTime) {
+    if (o == Order::Name || aFolder || bFolder) return nameCmp; // the game's rule for folders and for names
+    if (aTime != bTime) return aTime > bTime ? -1 : 1;
+    return nameCmp;
+}
+
 // ------------------------------------------------------------------ reading the game's objects
 
 // Guarded reads of the game (browsersearch.cpp), fake memory in the tests.

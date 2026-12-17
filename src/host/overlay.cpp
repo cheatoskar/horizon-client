@@ -387,6 +387,8 @@ ui::Model buildModel() {
     m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? trackIndexSetting() : -1;
     m.trackIndexBlocked = s.competitionPatch;
     m.browserSearch = (s.game.game & HORIZON_GAME_FOREVER) ? browserSearchSetting() : -1;
+    m.replaysNewest = browserSearchOrder(true);
+    m.tracksNewest = browserSearchOrder(false);
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {
         ui::GroupView gv;
@@ -505,6 +507,7 @@ ui::Actions makeActions() {
         HLOG("menu: fast track lists %s from the next start", on ? "on" : "off");
     };
     a.setBrowserSearch = [](bool on) { browserSearchSetOn(on); };
+    a.setListOrder = [](bool replays, bool newest) { browserSearchSetOrder(replays, newest); };
     a.drawPanelTab = [](const std::string& pluginId, const std::string& key) { panelDrawTab(pluginId, key); };
     a.setDnd = [](bool on) { toastsSetDnd(on); };
     a.setHoldToasts = [](bool on) { toastsSetHold(on); };

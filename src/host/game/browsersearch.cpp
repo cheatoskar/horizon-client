@@ -41,12 +41,15 @@
 #include "host/host.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <unordered_map>
 
 #include "common/util.h"
 #include "gamectl/gamectl.h"
 #include "host/game/browsersearch_core.h"
 #include "host/game/browsersearch_sites.h"
+#include "host/game/trackindex_core.h"
 #include "host/toasts.h"
 
 namespace horizon {
@@ -57,6 +60,8 @@ using namespace bsearch;
 using FilterFn = int(__thiscall*)(void* menus, void* fid);
 using RedrawFn = void(__thiscall*)(void* menus);
 using AskFilterFn = int(__thiscall*)(void* menus);
+using CompareFn = int(__cdecl*)(void* const* a, void* const* b);
+using GetLocationFn = const float*(__thiscall*)(void* mobil, void* sector);
 // CGameDialogs::AskString(prompt, nod, param, okNod, okMethod, cancelNod, cancelMethod, showCancel, startText, maxLength,
 // password, flags); a null nod binds the entry to the dialogs' own String, null ok/cancel to AskYesNo_Yes/_No.
 using AskStringFn = void(__thiscall*)(void* dialogs, const void* prompt, void* nod, const char* param, void* okNod, const char* okMethod,
@@ -109,6 +114,23 @@ std::string g_status = "off";
 FilterFn g_origChallenge = nullptr;
 RedrawFn g_redraw = nullptr;
 AskFilterFn g_askFilter = nullptr;
+CompareFn g_origCompare = nullptr;
+GetLocationFn g_getLocation = nullptr;
+uintptr_t g_picker = 0;       // &CControlBase::s_PickerManager (layout log)
+uintptr_t g_replayInfos = 0;  // &s_ReplayRecordInfos
+// the order switch: the operand of FilterGameFidsForDisplay's `push sCompareNames`
+uintptr_t g_sortImmAt = 0;
+uint32_t g_sortSaved = 0;
+bool g_sortIn = false;
+volatile LONG g_orderReplays = 0, g_orderMaps = 0; // Order values
+uintptr_t g_vtReplay = 0, g_vtMap = 0;              // method tables of the two info classes (learnt from the lists)
+std::unordered_map<uintptr_t, uint64_t> g_mtimes;   // info -> last write time, for one sort
+DWORD g_mtimesAt = 0;
+tindex::FidLayout g_fidLayout;
+// layout log: the replay list's controls and a few pointer samples, once per start
+bool g_layoutLogged = false;
+int g_pickerSamples = 0;
+POINT g_lastSample = {-10000, -10000};
 AskStringFn g_ask = nullptr;
 uintptr_t g_prompt = 0;    // the game's L"Search filter:"
 uintptr_t g_nameTable = 0; // &CMwId::s_NameTable
@@ -226,6 +248,74 @@ int __fastcall detChallengeFilter(void* menus, void* /*edx*/, void* fid) {
     return mapMatches(reinterpret_cast<uintptr_t>(fid)) ? 1 : 0;
 }
 
+// ------------------------------------------------------------------ the order (comparator of the game's QSort)
+
+class TindexMem final : public tindex::Mem {
+public:
+    bool read32(uintptr_t addr, uint32_t* out) override { return rd32(addr, out); }
+    bool readWide(uintptr_t addr, uint32_t len, wchar_t* out) override { return copyBytes(out, addr, len * sizeof(wchar_t)); }
+};
+
+uint64_t infoTime(uintptr_t info) {
+    auto it = g_mtimes.find(info);
+    if (it != g_mtimes.end()) return it->second;
+    uint64_t t = 0;
+    uint32_t file = 0;
+    TindexMem m;
+    std::wstring path;
+    tindex::Stat st;
+    if (rd32(info + kFidFile, &file) && file > 0x10000 && tindex::fidPath(m, g_fidLayout, file, &path) && tindex::statPath(path.c_str(), &st))
+        t = st.mtime;
+    g_mtimes[info] = t;
+    return t;
+}
+
+// The method table of the first file entry (not a folder) of a list {count, items}: which class its infos are.
+uintptr_t learnVt(uintptr_t list) {
+    uint32_t count = 0, items = 0;
+    if (!rd32(list, &count) || !rd32(list + 4, &items)) return 0;
+    for (uint32_t i = 0; i < count && i < 256; i++) {
+        uint32_t info = 0, folder = 1, vt = 0;
+        if (rd32(items + i * 4, &info) && rd32(info + kFidFolder, &folder) && !folder && rd32(info, &vt)) return vt;
+    }
+    return 0;
+}
+
+Order orderOf(uintptr_t info) {
+    uint32_t vt = 0;
+    if (!rd32(info, &vt)) return Order::Name;
+    if (!g_vtReplay) g_vtReplay = learnVt(g_replayInfos);
+    if (!g_vtMap) g_vtMap = learnVt(g_infos);
+    if (vt && vt == g_vtReplay) return static_cast<Order>(InterlockedCompareExchange(&g_orderReplays, 0, 0));
+    if (vt && vt == g_vtMap) return static_cast<Order>(InterlockedCompareExchange(&g_orderMaps, 0, 0));
+    return Order::Name;
+}
+
+int compareInfos(void* const* a, void* const* b, int nameCmp) {
+    const uintptr_t ia = reinterpret_cast<uintptr_t>(*a), ib = reinterpret_cast<uintptr_t>(*b);
+    const Order o = orderOf(ia);
+    if (o == Order::Name) return nameCmp;
+    uint32_t fa = 1, fb = 1;
+    rd32(ia + kFidFolder, &fa);
+    rd32(ib + kFidFolder, &fb);
+    if (fa || fb) return nameCmp;
+    const DWORD now = GetTickCount();
+    if (now - g_mtimesAt > 1000) g_mtimes.clear(); // a new sort: files may have changed since the last one
+    g_mtimesAt = now;
+    return compareEntries(o, false, false, nameCmp, infoTime(ia), infoTime(ib));
+}
+
+int __cdecl detCompare(void* const* a, void* const* b) {
+    const int nameCmp = g_origCompare(a, b);
+    if (!g_active) return nameCmp;
+    try {
+        return compareInfos(a, b, nameCmp);
+    } catch (...) {
+        InterlockedIncrement(&g_matchErrors);
+        return nameCmp;
+    }
+}
+
 // ------------------------------------------------------------------ hooks in and out
 
 bool patch(uintptr_t target, const uint8_t* bytes, size_t n) {
@@ -262,6 +352,15 @@ const Build* findBuild(std::string* why) {
 }
 
 bool installHooks(std::string* why) {
+    // the order: the operand of `push sCompareNames` points at our comparator (which calls the game's)
+    g_sortImmAt = at(g_build->sites[kSortPush].link) + kSortPushImm;
+    memcpy(&g_sortSaved, reinterpret_cast<const void*>(g_sortImmAt), 4);
+    const uint32_t ours = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&detCompare));
+    if (!patch(g_sortImmAt, reinterpret_cast<const uint8_t*>(&ours), 4)) {
+        *why = "cannot write the code of the list sort";
+        return false;
+    }
+    g_sortIn = true;
     for (Patch& p : g_patches) {
         const uintptr_t target = at(g_build->sites[p.site].link);
         memcpy(p.saved, reinterpret_cast<const void*>(target), kHookLen);
@@ -280,6 +379,11 @@ bool installHooks(std::string* why) {
 // Original bytes back where our jump still is (another mod may have hooked over it: then it stays, and our detour
 // does what the game's code does while g_active is 0).
 void removeHooks() {
+    if (g_sortIn) {
+        uint32_t now = 0;
+        const uint32_t ours = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&detCompare));
+        if (rd32(g_sortImmAt, &now) && now == ours && patch(g_sortImmAt, reinterpret_cast<const uint8_t*>(&g_sortSaved), 4)) g_sortIn = false;
+    }
     for (Patch& p : g_patches) {
         if (!p.in) continue;
         const uintptr_t target = at(g_build->sites[p.site].link);
@@ -312,11 +416,27 @@ bool install() {
         return false;
     }
     const Site* s = g_build->sites;
+    uint32_t v = 0;
+    // the method tables' +0x98 must be the GetFullName functions the table checked (the file paths for the order)
+    if (!rd32(at(g_build->vtFolder) + 0x98, &v) || v != at(s[kFolderFullName].link) || !rd32(at(g_build->vtDrive) + 0x98, &v) ||
+        v != at(s[kDriveFullName].link)) {
+        g_status = "off: game code not known";
+        HWARN("browser search: the folder method tables are not the ones I know: off, nothing hooked");
+        g_gaveUp = true;
+        return false;
+    }
     g_origChallenge = reinterpret_cast<FilterFn>(at(s[kChallengeFilter].link));
     g_redraw = reinterpret_cast<RedrawFn>(at(s[kReplayRedraw].link));
     g_askFilter = reinterpret_cast<AskFilterFn>(at(s[kAskStringFilterFn].link));
+    g_origCompare = reinterpret_cast<CompareFn>(at(s[kCompareNames].link));
+    g_getLocation = reinterpret_cast<GetLocationFn>(at(s[kGetLocation].link));
+    g_picker = rd32(at(s[kMousePosInZone].link) + kPickerAt, &v) ? v : 0;
+    g_replayInfos = at(g_build->replayInfos);
+    g_fidLayout.vtFolder = at(g_build->vtFolder);
+    g_fidLayout.vtDrive = at(g_build->vtDrive);
+    g_orderReplays = static_cast<LONG>(orderFromSetting(hostSettingInt("BrowserOrderReplays", 0)));
+    g_orderMaps = static_cast<LONG>(orderFromSetting(hostSettingInt("BrowserOrderMaps", 0)));
     g_ask = reinterpret_cast<AskStringFn>(at(s[kAskString].link));
-    uint32_t v = 0;
     g_prompt = rd32(at(s[kAskStringFilter].link) + 1, &v) ? v : 0;    // push imm32 (relocated in memory)
     g_nameTable = rd32(at(s[kIdName].link) + kIdNameTableAt, &v) ? v : 0; // mov esi, [imm32]
     g_infos = at(g_build->challengeInfos);
@@ -333,8 +453,8 @@ bool install() {
     g_lastCpCheck = GetTickCount();
     g_status = "on";
     HLOG("browser search: on (%s): '/' searches the replay list with the game's own dialog, the track list's own '/' search "
-         "matches every word, without accents, also files and authors",
-         g_build->name);
+         "matches every word, without accents, also files and authors; replays %s, tracks %s",
+         g_build->name, orderText(static_cast<Order>(g_orderReplays)), orderText(static_cast<Order>(g_orderMaps)));
     return true;
 }
 
@@ -475,6 +595,106 @@ void toast(const std::string& title, const std::string& text) {
     toastsPush("host", t);
 }
 
+// ------------------------------------------------------------------ layout log (read only, for a search bar in the list)
+// Once per start, when the replay list is first shown: every control of its frame with its name, class, box and
+// place, the menu's camera values, and later a few pointer samples (window pixels next to the game's own picker
+// values). From that log and a screenshot the place of a bar in the game's own frame can be worked out.
+
+uint32_t classIdOf(uintptr_t ctl) {
+    uint32_t id = 0;
+    __try {
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(ctl);
+        id = reinterpret_cast<uint32_t(__thiscall*)(void*)>(*reinterpret_cast<const uintptr_t*>(vt + 0xc))(reinterpret_cast<void*>(ctl));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        id = 0;
+    }
+    return id;
+}
+
+bool locationOf(uintptr_t ctl, float out[12]) {
+    __try {
+        const float* m = g_getLocation(reinterpret_cast<void*>(ctl), nullptr);
+        if (!m) return false;
+        memcpy(out, m, 12 * sizeof(float));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// MwIsKindOf (method +0x10) of CControlContainer (0x07002000): its children are at +0x144 {count, items}.
+bool isContainer(uintptr_t ctl) {
+    int r = 0;
+    __try {
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(ctl);
+        r = reinterpret_cast<int(__thiscall*)(void*, uint32_t)>(*reinterpret_cast<const uintptr_t*>(vt + 0x10))(reinterpret_cast<void*>(ctl), 0x07002000u);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = 0;
+    }
+    return r != 0;
+}
+
+void logControl(uintptr_t ctl, int depth, int* budget) {
+    if (--*budget < 0 || depth > 4) return;
+    std::string name;
+    uint32_t id = 0;
+    rd32(ctl + kNodId, &id);
+    if (!idName(g_mem, g_nameTable, id, &name)) name = "-";
+    const uint32_t cls = classIdOf(ctl);
+    float box[6] = {}, loc[12] = {};
+    copyBytes(box, ctl + 0x94, sizeof(box));
+    const bool haveLoc = locationOf(ctl, loc);
+    uint32_t flags = 0;
+    rd32(ctl + 0xfc, &flags);
+    HLOG("browser search: layout %*s%s class %08X flags %08X box c(%.4f %.4f %.4f) h(%.4f %.4f %.4f) at %s(%.4f %.4f %.4f) scale(%.3f %.3f)",
+         depth * 2, "", name.c_str(), cls, flags, box[0], box[1], box[2], box[3], box[4], box[5], haveLoc ? "" : "? ",
+         loc[9], loc[10], loc[11], loc[0], loc[4]);
+    uint32_t count = 0, items = 0;
+    if (!isContainer(ctl) || !rd32(ctl + 0x144, &count) || count > 64 || !rd32(ctl + 0x148, &items)) return;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t child = 0;
+        if (rd32(items + i * 4, &child) && child > 0x10000) logControl(child, depth + 1, budget);
+    }
+}
+
+void logLayout(const Screen& sc) {
+    if (g_layoutLogged || !g_getLocation) return;
+    g_layoutLogged = true;
+    RECT rc = {};
+    HWND w = overlayWindow();
+    if (w) GetClientRect(w, &rc);
+    uint32_t main = 0;
+    rd32(sc.menus + kMenusMainMenu, &main);
+    float cam[3] = {};
+    uint32_t is3d = 0;
+    copyBytes(cam, main + 0xc8, sizeof(cam));
+    rd32(main + 0xb4, &is3d);
+    HLOG("browser search: layout of %s, window %ldx%ld, menu 3d %u fov %.4f near %.4f far %.4f", sc.frameName.c_str(), rc.right, rc.bottom,
+         is3d, cam[0], cam[1], cam[2]);
+    int budget = 120;
+    logControl(sc.frame, 0, &budget);
+    g_pickerSamples = 0;
+}
+
+// While the replay list is shown and the pointer moves: up to 12 samples of the window position and the game's picker.
+void samplePicker() {
+    if (!g_layoutLogged || g_pickerSamples >= 12 || !g_picker) return;
+    HWND w = overlayWindow();
+    POINT p;
+    if (!w || !GetCursorPos(&p) || !ScreenToClient(w, &p)) return;
+    if (labs(p.x - g_lastSample.x) + labs(p.y - g_lastSample.y) < 60) return;
+    g_lastSample = p;
+    uint32_t pm = 0, tree = 0;
+    float mouse[2] = {}, picked[3] = {};
+    if (!rd32(g_picker, &pm) || pm < 0x10000) return;
+    copyBytes(mouse, pm + 0x450, sizeof(mouse));
+    copyBytes(picked, pm + 0x49c, sizeof(picked));
+    rd32(pm + 0x104, &tree);
+    g_pickerSamples++;
+    HLOG("browser search: pointer %ld,%ld picker (%.4f %.4f) picked (%.4f %.4f %.4f) tree %08X", p.x, p.y, mouse[0], mouse[1], picked[0], picked[1],
+         picked[2], tree);
+}
+
 // A list came on screen: say how to search (until the first search), or that a search is active.
 void screenEntered(Kind k, const Screen& sc) {
     std::string active;
@@ -562,6 +782,10 @@ void browserSearchFrame() {
     }
     const Kind shown = sc.mainShown && !sc.dialog ? sc.kind : Kind::None;
     if (shown != Kind::None && shown != g_lastKind) screenEntered(shown, sc);
+    if (shown == Kind::Replays) {
+        logLayout(sc);
+        samplePicker();
+    }
     if (sc.mainShown && !sc.dialog) g_lastKind = sc.kind;
     else if (!sc.mainShown) g_lastKind = Kind::None;
     if (g_dialogOpen) {
@@ -601,6 +825,19 @@ void browserSearchSetOn(bool on) {
         g_status = "starting";
     }
 }
+
+void browserSearchSetOrder(bool replays, bool newest) {
+    const Order o = newest ? Order::Newest : Order::Name;
+    hostSetSettingInt(replays ? "BrowserOrderReplays" : "BrowserOrderMaps", static_cast<int>(o));
+    InterlockedExchange(replays ? &g_orderReplays : &g_orderMaps, static_cast<LONG>(o));
+    HLOG("menu: %s %s", replays ? "replays" : "tracks", orderText(o));
+    if (!replays || !g_installed) return; // tracks: from the next time the list is built (a folder, Back and in again)
+    void* app = gamectl::appObject();
+    Screen sc;
+    if (app && readScreen(g_mem, reinterpret_cast<uintptr_t>(app), g_nameTable, &sc) && sc.kind == Kind::Replays && !sc.dialog) redrawReplays(sc.menus);
+}
+
+int browserSearchOrder(bool replays) { return hostSettingInt(replays ? "BrowserOrderReplays" : "BrowserOrderMaps", 0) == 1 ? 1 : 0; }
 
 int browserSearchSetting() { return onFromSetting(hostSettingInt("BrowserSearch", kSettingDefault)) ? 1 : 0; }
 
