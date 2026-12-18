@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #pragma comment(lib, "shell32.lib")
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -20,10 +21,14 @@
 #include "common/setup.h"
 #include "common/util.h"
 #include "horizon_plugin.h"
+#include "host/game/browsersearch_core.h"
+#include "host/game/browsersearch_sites.h"
+#include "host/game/gamefont_core.h"
 #include "host/game/forever_poll.h"
 #include "host/game/trackindex_core.h"
 #include "host/game/trackindex_sites.h"
 #include "host/bridge_logic.h"
+#include "host/d3dchain.h"
 #include "host/exe_known.h"
 #include "host/keepbindings_sites.h"
 #include "host/onlinefix_names.h"
@@ -2552,6 +2557,663 @@ static void run() {
 }
 } // namespace tidx_test
 
+// Search in the game's lists (browsersearch_core.h, browsersearch_sites.h): matching, the list filter with fake data,
+// reading the game's objects from fake memory, and the code table against the exes on disk.
+namespace bsearch_test {
+using namespace horizon::bsearch;
+
+static void testText() {
+    // format codes: colours (1..3 hex digits), $$, styles, links with their target
+    const std::wstring a = L"$f00Red$oBold $$5 $l[http://x.y]Link$l $123$h[abc]Help";
+    CHECK(stripCodes(a.data(), a.size()) == L"RedBold $5 Link Help");
+    const std::wstring b = L"$fffA$0g$$$";
+    CHECK(stripCodes(b.data(), b.size()) == L"Ag$");                // a 1-digit colour; a $ at the very end is dropped
+    const std::wstring c = L"$09BC";
+    CHECK(stripCodes(c.data(), c.size()) == L"C");                  // at most 3 digits
+    CHECK(foldText(L"$i$sÉcole Über Straße") == L"ecole uber strasse");
+    CHECK(foldText(L"ÆØÅ æøå Œ Þ ĳ Łódź Šťúř") == L"aeoa aeoa oe th ij lodz stur");
+    CHECK(foldText(L"ΑΒΓ Ж") == L"αβγ ж");                          // other scripts: lower case only
+    CHECK(foldText(L"×÷") == L"×÷");
+    CHECK(timeText(45120) == L"0:45.12");
+    CHECK(timeText(723400) == L"12:03.40");
+    CHECK(timeText(0).empty() && timeText(-1).empty());
+}
+
+static void testQuery() {
+    Query q = parseQuery(L"  A01  $f00Race ");
+    CHECK(q.text == L"A01  $f00Race");
+    CHECK(q.words.size() == 2 && q.words[0] == L"a01" && q.words[1] == L"race");
+    CHECK(parseQuery(L"   ").empty());
+    CHECK(parseQuery(L"").empty());
+    // AND over fields, a word never spans two fields
+    Entry e;
+    e.name = L"$o$0f0Ägypten Run";
+    e.nickname = L"$i$f00Spe€dy";
+    e.login = L"speedy_tm";
+    e.map = L"A01-Race";
+    e.timeMs = 23450;
+    const std::wstring hay = haystackOf(e);
+    CHECK(matchFolded(parseQuery(L"agypten"), hay));
+    CHECK(matchFolded(parseQuery(L"ÄGYPTEN run"), hay));
+    CHECK(matchFolded(parseQuery(L"a01 speedy"), hay));
+    CHECK(matchFolded(parseQuery(L"0:23.45"), hay));
+    CHECK(matchFolded(parseQuery(L"spe€dy"), hay));
+    CHECK(!matchFolded(parseQuery(L"a01 slow"), hay));
+    CHECK(!matchFolded(parseQuery(L"runspe"), hay));   // "Run" ends one field, "Spe€dy" starts the next
+    CHECK(parseQuery(L"$f00$o").empty());                // codes are not text
+    CHECK(matchFolded(parseQuery(L""), hay));
+}
+
+static void testFilterList() {
+    std::vector<ListItem> items(5);
+    items[0].folder = true;                                 // folders never go through the filter
+    items[0].e.name = L"Campaign";
+    items[1].e.name = L"$fffA01-Race";
+    items[1].e.author = L"nadeo";
+    items[2].e.name = L"Fun track";
+    items[2].e.author = L"someone";
+    items[3].e.name = L"A01 hidden";
+    items[3].gameKeeps = false;                             // the game hides it itself: stays hidden
+    items[4].e.name = L"replay_1";
+    items[4].e.map = L"A01-Race";
+    items[4].e.nickname = L"Fast";
+    const std::vector<size_t> all = filterList(items, parseQuery(L""));
+    CHECK(all == (std::vector<size_t>{0, 1, 2, 4}));       // empty search: the game's answer unchanged
+    CHECK(filterList(items, parseQuery(L"a01")) == (std::vector<size_t>{0, 1, 4}));
+    CHECK(filterList(items, parseQuery(L"a01 fast")) == (std::vector<size_t>{0, 4}));
+    CHECK(filterList(items, parseQuery(L"NADEO")) == (std::vector<size_t>{0, 1}));
+    CHECK(filterList(items, parseQuery(L"hidden")) == (std::vector<size_t>{0}));
+    CHECK(onFromSetting(kSettingDefault) && !onFromSetting(0) && onFromSetting(7));
+}
+
+// Fake game memory: one block at 0x10000000, objects laid out by hand.
+class FakeMem final : public Mem {
+public:
+    static constexpr uintptr_t kBase = 0x10000000;
+    std::vector<uint8_t> m = std::vector<uint8_t>(0x10000);
+    uintptr_t next = kBase + 0x100;
+    bool read32(uintptr_t a, uint32_t* out) override { return readBytes(a, 4, out); }
+    bool readBytes(uintptr_t a, size_t n, void* out) override {
+        if (a < kBase || a + n > kBase + m.size()) return false;
+        memcpy(out, m.data() + (a - kBase), n);
+        return true;
+    }
+    void put32(uintptr_t a, uint32_t v) { memcpy(m.data() + (a - kBase), &v, 4); }
+    uintptr_t alloc(size_t n) {
+        const uintptr_t a = next;
+        next += (n + 15) & ~size_t(15);
+        return a;
+    }
+    uintptr_t wide(const std::wstring& s) {
+        const uintptr_t a = alloc((s.size() + 1) * 2);
+        memcpy(m.data() + (a - kBase), s.c_str(), (s.size() + 1) * 2);
+        return a;
+    }
+    void putWide(uintptr_t at, const std::wstring& s) {
+        put32(at, static_cast<uint32_t>(s.size()));
+        put32(at + 4, static_cast<uint32_t>(wide(s)));
+    }
+    void putUtf8(uintptr_t at, const std::string& s) {
+        const uintptr_t a = alloc(s.size() + 1);
+        memcpy(m.data() + (a - kBase), s.c_str(), s.size() + 1);
+        put32(at, static_cast<uint32_t>(s.size()));
+        put32(at + 4, static_cast<uint32_t>(a));
+    }
+};
+
+// A CMwId name table: pool at +4, bucket 0 {count +0xc, items +0x10}; ids 0x40000000 + slot.
+struct FakeNames {
+    uintptr_t global = 0, table = 0, pool = 0, items = 0;
+    uint32_t count = 0, poolUsed = 0;
+    void init(FakeMem& f) {
+        global = f.alloc(4);
+        table = f.alloc(0x20);
+        pool = f.alloc(0x400);
+        items = f.alloc(0x100);
+        f.put32(global, static_cast<uint32_t>(table));
+        f.put32(table + 4, static_cast<uint32_t>(pool));
+        f.put32(table + 0x10, static_cast<uint32_t>(items));
+    }
+    uint32_t add(FakeMem& f, const char* s) {
+        memcpy(f.m.data() + (pool + poolUsed - FakeMem::kBase), s, strlen(s) + 1);
+        f.put32(items + count * 4, poolUsed);
+        poolUsed += static_cast<uint32_t>(strlen(s) + 1);
+        f.put32(table + 0xc, ++count);
+        return 0x40000000u | (count - 1);
+    }
+};
+
+static void testOrder() {
+    // by name: the game's answer, whatever the times
+    CHECK(compareEntries(Order::Name, false, false, 1, 500, 100) == 1);
+    // folders keep the game's rule (they come first and by name) in both orders
+    CHECK(compareEntries(Order::Newest, true, false, -1, 0, 900) == -1);
+    CHECK(compareEntries(Order::Newest, false, true, 1, 900, 0) == 1);
+    CHECK(compareEntries(Order::Newest, true, true, -1, 100, 900) == -1);
+    // newest first, the same time by name, an unknown time last
+    CHECK(compareEntries(Order::Newest, false, false, 1, 900, 100) == -1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 100, 900) == 1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 500, 500) == -1);
+    CHECK(compareEntries(Order::Newest, false, false, -1, 0, 500) == 1);
+    CHECK(orderFromSetting(1) == Order::Newest && orderFromSetting(0) == Order::Name && orderFromSetting(7) == Order::Name);
+    // a list sorted with it: folders first by name, then files newest first
+    struct F {
+        const wchar_t* name;
+        bool folder;
+        uint64_t t;
+    };
+    std::vector<F> v = {{L"b.Replay", false, 300}, {L"Zfolder", true, 0}, {L"a.Replay", false, 100}, {L"Afolder", true, 0}, {L"c.Replay", false, 300}};
+    std::sort(v.begin(), v.end(), [](const F& a, const F& b) {
+        const int n = a.folder != b.folder ? (a.folder ? -1 : 1) : _wcsicmp(a.name, b.name);
+        return compareEntries(Order::Newest, a.folder, b.folder, n, a.t, b.t) < 0;
+    });
+    CHECK(!wcscmp(v[0].name, L"Afolder") && !wcscmp(v[1].name, L"Zfolder") && !wcscmp(v[2].name, L"b.Replay") && !wcscmp(v[3].name, L"c.Replay") &&
+          !wcscmp(v[4].name, L"a.Replay"));
+}
+
+// The menu's mapping and the bar's place, with the numbers of my layout log (2026-12-17, 2560x1369 window).
+static void testBarGeometry() {
+    const float navBox[6] = {-0.3906f, -0.0312f, 0.25f, 0.3906f, 0.0312f, 0.0f};    // QuadBgNavBar
+    const float headBox[6] = {-0.4531f, -0.0312f, -0.01f, 0.4531f, 0.0312f, 0.0f};  // FrameHeader
+    const MenuRect nav = controlRect(0.3594f, 0.6094f, navBox), head = controlRect(0.3594f, 0.6875f, headBox);
+    CHECK(nav.x0 < nav.x1 && nav.y0 < nav.y1 && std::fabs(nav.x1 - 0.3594f) < 1e-4f && std::fabs(nav.y0 - 0.547f) < 1e-4f);
+    const PixRect np = menuToPixels(nav, 2560, 1369), hp = menuToPixels(head, 2560, 1369);
+    // mirrored x: the menu's +x is the window's left; the path row is 820..1820 px, the title row 57..114 px
+    CHECK(std::fabs(np.l - 820.0f) < 1.0f && std::fabs(np.r - 1820.0f) < 1.0f);
+    CHECK(std::fabs(hp.t - 57.0f) < 1.0f && std::fabs(hp.b - 114.0f) < 1.0f);
+    // the game's picker: the window centre is (0, 0), the top left corner (+1, +0.75)
+    MenuRect corner;
+    corner.x0 = corner.x1 = 1.0f;
+    corner.y0 = corner.y1 = 0.75f;
+    const PixRect cp = menuToPixels(corner, 2560, 1369);
+    CHECK(std::fabs(cp.l) < 0.01f && std::fabs(cp.t) < 0.01f);
+    // replays: "Replays" (7 letters) ends at 1017 px, the count starts at 1782 px (my screenshot of that run)
+    BarInput in;
+    in.header = head;
+    in.navBar = nav;
+    in.titleChars = 7;
+    const BarLayout L = barLayout(in, 2560, 1369);
+    CHECK(L.ok && L.buttons == 2);
+    CHECK(L.title.l > np.l && L.title.r < np.r && L.title.t >= hp.t && L.title.b <= hp.b);
+    CHECK(L.field.l > 1017.0f && L.field.r < L.btnX[0] - L.btnRx);     // after "Replays", before the buttons
+    CHECK(L.btnX[1] + L.btnRx < 1782.0f - 20.0f && L.btnRx > L.btnR * 1.3f);                       // the count keeps its place
+    CHECK(L.field.t > L.title.t && L.field.b < L.title.b && L.btnR * 2 < L.title.h());
+    CHECK(L.field.w() <= L.title.w() * 0.5f + 0.5f);
+    // the same menu on a 1280x720 window scales with it; a tiny window gets no bar
+    const BarLayout S = barLayout(in, 1280, 720);
+    CHECK(S.ok && std::fabs(S.field.w() - L.field.w() * 0.5f) < 1.0f);
+    CHECK(!barLayout(in, 320, 200).ok);
+    // without the title's text: the field from a quarter of the width
+    in.titleChars = 0;
+    const BarLayout N = barLayout(in, 2560, 1369);
+    CHECK(N.ok && std::fabs(N.field.l - (N.title.l + N.title.w() * 0.24f + N.title.h() * 0.3f)) < 0.5f);
+
+    // tracks (FramePlayChallenge2): "Verfügbare Challenges:" ends at about 1287 px, "151" starts at about 1577 px;
+    // the order switch goes to Select all's free slot in the path row (-0.1406, 0.5781), the game's button size
+    const float tNavBox[6] = {-0.3281f, -0.0312f, 0.25f, 0.3281f, 0.0312f, 0.0f};
+    const float tHeadBox[6] = {-0.2344f, -0.0156f, -0.01f, 0.2344f, 0.0156f, 0.0f};
+    const float slotBox[6] = {0, 0, 0, 0.0312f, 0.0312f, 0};
+    BarInput t;
+    t.navBar = controlRect(0.3594f, 0.6094f, tNavBox);
+    t.header = controlRect(0.3594f, 0.6875f, tHeadBox);
+    t.titleChars = 22;
+    t.startFrac = 0.62f;
+    t.slot = true;
+    t.slotRect = controlRect(-0.1406f, 0.5781f, slotBox);
+    const BarLayout T = barLayout(t, 2560, 1369);
+    CHECK(T.ok && T.buttons == 1);
+    CHECK(T.field.l > 1287.0f + 10.0f && T.field.r < 1577.0f - 10.0f && T.field.w() >= T.title.h() * 3.5f);
+    CHECK(std::fabs(T.title.t - L.title.t) < 0.5f && std::fabs(T.title.b - L.title.b) < 0.5f); // the same title row
+    CHECK(std::fabs(T.btnX[0] - 1460.0f) < 1.0f && std::fabs(T.btnY - 157.0f) < 1.0f && std::fabs(T.btnR - 25.1f) < 0.5f &&
+          std::fabs(T.btnRx - 35.2f) < 0.5f);
+    // a longer title leaves too little room: no bar ('/' stays the game's dialog)
+    t.titleChars = 30;
+    CHECK(!barLayout(t, 2560, 1369).ok);
+    CHECK(visibleLetters(L"$o$fffReplays ", 14) == 7 && visibleLetters(L"Verf\u00fcgbare Challenges:", 22) == 22);
+}
+
+// The game's menu font (gamefont_core.h): the table covers Latin-1, and against the file of the game on this PC
+// (when it is there) the decoder and every glyph's place and ink width match.
+static void testGameFont() {
+    using namespace horizon::gamefont;
+    size_t n = 0;
+    const Glyph* g = glyphs(&n);
+    CHECK(n == 188);
+    bool all = true;
+    for (unsigned cp = 0x21; cp <= 0xff; cp++) {
+        if (cp >= 0x7f && cp <= 0xa0) continue;
+        if (cp == 0xad) continue;
+        bool found = false;
+        for (size_t i = 0; i < n; i++) found = found || g[i].cp == cp;
+        all = all && found;
+    }
+    CHECK(all);
+    bool inside = true;
+    for (size_t i = 0; i < n; i++)
+        inside = inside && g[i].x + g[i].w <= kAtlasW && g[i].y + g[i].h <= kAtlasH && g[i].ink + 2 <= g[i].w && g[i].base <= kAscent + 1;
+    CHECK(inside);
+    const uint8_t abc[3] = {'a', 'b', 'c'};
+    CHECK(fnv1a(abc, 3) == 0x1a47e90bu);
+    const wchar_t* files[] = {L"C:\\Program Files (x86)\\TmUnitedForever\\GameData\\Menu\\Media\\Font\\United_Textures\\United_00.dds",
+                              L"C:\\Program Files (x86)\\TmNationsForever\\GameData\\Menu\\Media\\Font\\United_Textures\\United_00.dds"};
+    std::string file;
+    for (const wchar_t* f : files)
+        if (file.empty()) horizon::readFile(f, file);
+    if (file.empty()) {
+        std::printf("note  game font: no United_00.dds on this PC, file checks skipped\n");
+        return;
+    }
+    const auto* f = reinterpret_cast<const uint8_t*>(file.data());
+    CHECK(file.size() == kAtlasBytes && fnv1a(f, file.size()) == kAtlasFnv && atlasHeaderOk(f, file.size()));
+    if (file.size() != kAtlasBytes) return;
+    std::vector<uint8_t> a(static_cast<size_t>(kAtlasW) * kAtlasH);
+    decodeDxt5Alpha(f + 128, kAtlasW, kAtlasH, a.data());
+    bool ink = true;
+    for (size_t i = 0; i < n; i++) {
+        int x0 = 9999, x1 = -1;
+        for (int y = g[i].y; y < g[i].y + g[i].h; y++)
+            for (int x = g[i].x; x < g[i].x + g[i].w; x++)
+                if (a[static_cast<size_t>(y) * kAtlasW + x] > 30) {
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                }
+        if (x1 < 0 || x1 - x0 + 1 != g[i].ink || x0 != g[i].x + 1) {
+            if (ink) std::printf("FAIL  game font: glyph %02x ink %d-%d, table %d+%d\n", g[i].cp, x0, x1, g[i].x + 1, g[i].ink);
+            ink = false;
+        }
+    }
+    CHECK(ink);
+}
+
+static void testReaders() {
+    FakeMem f;
+    FakeNames names;
+    names.init(f);
+    const uint32_t idNadeo = names.add(f, "nadeo"), idStadium = names.add(f, "Stadium"), idUid = names.add(f, "UidA01xyz"),
+                   idFrame = names.add(f, kReplayFrameName);
+    std::string s;
+    CHECK(idName(f, names.global, idNadeo, &s) && s == "nadeo");
+    CHECK(idName(f, names.global, idFrame, &s) && s == "FrameViewReplay2");
+    CHECK(!idName(f, names.global, 0xffffffffu, &s));               // not a name id
+    CHECK(!idName(f, names.global, 0x40000000u | 50, &s));          // past the bucket's count
+    CHECK(!idName(f, names.global, 0x40010000u, &s));               // another bucket (count 0)
+
+    // a map info: file, folder flag, name, uid, collection, author
+    auto mapInfo = [&](const std::wstring& name, const std::wstring& file, uint32_t uid) {
+        const uintptr_t info = f.alloc(0x80), fid = f.alloc(0x80);
+        f.put32(info + 0x14, static_cast<uint32_t>(fid));
+        f.putWide(fid + 0x74, file);
+        f.putWide(info + 0x1c, name);
+        f.put32(info + 0x38, uid);
+        f.put32(info + 0x3c, idStadium);
+        f.put32(info + 0x40, idNadeo);
+        return info;
+    };
+    const uintptr_t map1 = mapInfo(L"$fffA01-$f00Race", L"A01-Race.Challenge.Gbx", idUid);
+    Entry e;
+    CHECK(readMap(f, names.global, map1, &e));
+    CHECK(e.name == L"$fffA01-$f00Race" && e.file == L"A01-Race" && e.author == L"nadeo" && e.collection == L"Stadium");
+    CHECK(matchFolded(parseQuery(L"a01 nadeo stadium"), haystackOf(e)));
+
+    // the track list {count, items}: the replay's map name by uid
+    const uintptr_t infos = f.alloc(8), arr = f.alloc(8);
+    f.put32(infos, 1);
+    f.put32(infos + 4, static_cast<uint32_t>(arr));
+    f.put32(arr, static_cast<uint32_t>(map1));
+    MapNames maps;
+    maps.build(f, infos);
+    CHECK(maps.size() == 1 && maps.find(idUid) && *maps.find(idUid) == L"$fffA01-$f00Race");
+    f.put32(infos, 5000000); // nonsense count: nothing read
+    maps.build(f, infos);
+    CHECK(maps.size() == 0);
+    f.put32(infos, 1);
+    maps.build(f, infos);
+
+    // a replay info
+    const uintptr_t rep = f.alloc(0x80), rfid = f.alloc(0x80);
+    f.put32(rep + 0x14, static_cast<uint32_t>(rfid));
+    f.putWide(rfid + 0x74, L"Speedy_A01-Race.Replay.Gbx");
+    f.putWide(rep + 0x1c, L"Speedy_A01-Race");
+    f.put32(rep + 0x34, idUid);
+    f.put32(rep + 0x3c, idNadeo);
+    f.put32(rep + 0x40, 23450);
+    f.putWide(rep + 0x44, L"$i$f00Spéedy");
+    f.putUtf8(rep + 0x4c, "speedy_tm");
+    CHECK(readReplay(f, names.global, &maps, rep, &e));
+    CHECK(e.name == L"Speedy_A01-Race" && e.file.empty() && e.nickname == L"$i$f00Spéedy" && e.login == L"speedy_tm");
+    CHECK(e.map == L"$fffA01-$f00Race" && e.author == L"nadeo" && e.timeMs == 23450);
+    CHECK(matchFolded(parseQuery(L"speedy 0:23.45 a01-race"), haystackOf(e)));
+    CHECK(matchFolded(parseQuery(L"SPEEDY_TM"), haystackOf(e)));
+    CHECK(!matchFolded(parseQuery(L"speedy b02"), haystackOf(e)));
+    f.put32(rep + 0x44, 100000); // a broken length: the field is left out, the rest is read
+    CHECK(readReplay(f, names.global, &maps, rep, &e) && e.nickname.empty() && e.login == L"speedy_tm");
+    f.put32(rep + 0x1c, 100000); // a broken name: not read at all (the hook keeps the game's answer)
+    CHECK(!readReplay(f, names.global, &maps, rep, &e));
+
+    // the screen: app -> menus, dialogs, shown menus; main menu frame stack
+    const uintptr_t app = f.alloc(0x200), menus = f.alloc(0x800), main = f.alloc(0x100), dialogs = f.alloc(0x80), dmenu = f.alloc(0x100);
+    const uintptr_t shown = f.alloc(16), stack = f.alloc(16), frameRep = f.alloc(0x40), frameMap = f.alloc(0x40);
+    f.put32(app + 0x194, static_cast<uint32_t>(menus));
+    f.put32(app + 0x110, static_cast<uint32_t>(dialogs));
+    f.put32(app + 0xc8, 1);
+    f.put32(app + 0xcc, static_cast<uint32_t>(shown));
+    f.put32(shown, static_cast<uint32_t>(main));
+    f.put32(menus + 0x788, static_cast<uint32_t>(main));
+    f.put32(dialogs + 0x70, static_cast<uint32_t>(dmenu));
+    f.put32(main + 0x98, 2);
+    f.put32(main + 0x9c, static_cast<uint32_t>(stack));
+    f.put32(stack, static_cast<uint32_t>(frameMap));
+    f.put32(stack + 4, static_cast<uint32_t>(frameRep));
+    f.put32(frameRep + 0x18, idFrame);
+    f.put32(frameMap + 0x18, names.add(f, "FramePlayChallenge2"));
+    f.put32(menus + 0x124, static_cast<uint32_t>(frameMap));
+    Screen sc;
+    CHECK(readScreen(f, app, names.global, &sc));
+    CHECK(sc.kind == Kind::Replays && !sc.dialog && sc.mainShown && sc.frameName == "FrameViewReplay2" && sc.menus == menus &&
+          sc.dialogs == dialogs);
+    f.put32(dmenu + 0xb0, 1); // a dialog of the game in front
+    CHECK(readScreen(f, app, names.global, &sc) && sc.dialog && sc.kind == Kind::Replays);
+    f.put32(dmenu + 0xb0, 0);
+    f.put32(main + 0x98, 1); // back to the track browser
+    CHECK(readScreen(f, app, names.global, &sc) && sc.kind == Kind::Maps && sc.frameName == "FramePlayChallenge2");
+    f.put32(app + 0xc8, 2); // a second menu on screen
+    f.put32(shown + 4, static_cast<uint32_t>(dmenu));
+    CHECK(readScreen(f, app, names.global, &sc) && sc.dialog);
+    f.put32(shown, static_cast<uint32_t>(dmenu)); // the main menu is not among them (a race, the editor)
+    f.put32(app + 0xc8, 1);
+    CHECK(readScreen(f, app, names.global, &sc) && !sc.mainShown && sc.kind == Kind::None);
+    f.put32(app + 0x194, 0); // no menus yet
+    CHECK(!readScreen(f, app, names.global, &sc));
+}
+
+static void testSiteTables() {
+    size_t nb = 0;
+    const Build* b = builds(&nb);
+    CHECK(nb == 2);
+    for (size_t k = 0; k < nb; k++) {
+        const Site* s = b[k].sites;
+        for (int i = 0; i < kSiteCount; i++) {
+            CHECK(s[i].len > 0 && s[i].len <= sizeof(s[i].bytes) && s[i].nrelocs <= 8 && s[i].link > 0x400000);
+            for (uint8_t r = 0; r < s[i].nrelocs; r++) CHECK(s[i].relocs[r] + 4u <= s[i].len);
+            uint8_t mem[136];
+            memcpy(mem, s[i].bytes, s[i].len);
+            CHECK(siteMatches(s[i], mem, 0));
+            mem[s[i].len - 1] ^= 1;
+            CHECK(!siteMatches(s[i], mem, 0));
+        }
+        // the hooks: both need 5 bytes of their own at the start
+        CHECK(s[kReplayFilter].len >= kHookLen && s[kChallengeFilterThunk].len == kHookLen);
+        // the game's replay filter is `fid+0x54 == 0` and nothing else
+        const uint8_t replayFilter[15] = {0x8b, 0x4c, 0x24, 0x04, 0x33, 0xc0, 0x39, 0x41, 0x54, 0x0f, 0x94, 0xc0, 0xc2, 0x04, 0x00};
+        CHECK(s[kReplayFilter].len == 15 && !memcmp(s[kReplayFilter].bytes, replayFilter, 15));
+        // the map thunk jumps to the filter the hook calls
+        CHECK(s[kChallengeFilterThunk].bytes[0] == 0xe9);
+        CHECK(relTarget(s[kChallengeFilterThunk].link, s[kChallengeFilterThunk].bytes + 1) == s[kChallengeFilter].link);
+        // the redraw passes this replay filter to the game's list code (push imm32, relocated)
+        bool pushes = false;
+        for (size_t o = 0; o + 5 <= s[kReplayRedraw].len; o++)
+            if (s[kReplayRedraw].bytes[o] == 0x68 && dwordAt(s[kReplayRedraw], o + 1) == s[kReplayFilter].link) pushes = true;
+        CHECK(pushes);
+        // the dialog call checked is the one inside the function the fallback calls (its first bytes: push -1, SEH)
+        CHECK(s[kAskStringFilterFn].link + s[kAskStringFilterFn].len == s[kAskStringFilter].link);
+        CHECK(s[kAskStringFilterFn].bytes[0] == 0x6a && s[kAskStringFilterFn].bytes[1] == 0xff);
+        // the prompt text the replay dialog borrows: push imm32 at the start of the AskStringFilter site
+        CHECK(s[kAskStringFilter].bytes[0] == 0x68 && s[kAskStringFilter].nrelocs >= 1 && s[kAskStringFilter].relocs[0] == 1);
+        // the order switch: the push's operand is the game's comparator, relocated; the call after it is QSort
+        CHECK(s[kSortPush].bytes[kSortPushImm - 1] == 0x68 && dwordAt(s[kSortPush], kSortPushImm) == s[kCompareNames].link);
+        bool sortReloc = false;
+        for (uint8_t r = 0; r < s[kSortPush].nrelocs; r++) sortReloc |= s[kSortPush].relocs[r] == kSortPushImm;
+        CHECK(sortReloc && s[kSortPush].bytes[kSortPushImm + 4] == 0xe8);
+        // the picker's address: mov eax, [imm32] at +0x22, relocated
+        bool pickReloc = false;
+        for (uint8_t r = 0; r < s[kMousePosInZone].nrelocs; r++) pickReloc |= s[kMousePosInZone].relocs[r] == kPickerAt;
+        CHECK(s[kMousePosInZone].bytes[kPickerAt - 1] == 0xa1 && pickReloc);
+        // the name table address sits at +0x28 of the id lookup, relocated
+        bool tableReloc = false;
+        for (uint8_t r = 0; r < s[kIdName].nrelocs; r++) tableReloc |= s[kIdName].relocs[r] == kIdNameTableAt;
+        CHECK(tableReloc);
+    }
+    // the exes on disk, mapped at another base like ASLR does
+    wchar_t local[MAX_PATH] = {}, profile[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    const std::wstring exes[2] = {std::wstring(local) + L"\\TMLoader\\database\\TmForever\\products\\TmForever\\2.12.0\\TmForever.exe",
+                                  std::wstring(profile) + L"\\tools\\tm-re\\bin\\tmuf\\TmForever.exe"};
+    for (size_t k = 0; k < nb; k++) {
+        uintptr_t link = 0;
+        const uintptr_t base = 0x00ab0000;
+        std::vector<uint8_t> img = tidx_test::mapImage(exes[k], base, &link);
+        if (img.empty()) {
+            printf("note: %ls not found, the %s search table was not checked against it\n", exes[k].c_str(), b[k].name);
+            continue;
+        }
+        CHECK(link == 0x00400000);
+        const uintptr_t delta = base - link;
+        for (int i = 0; i < kSiteCount; i++) {
+            const Site& s = b[k].sites[i];
+            const bool ok = siteMatches(s, img.data() + (s.link - link), delta);
+            if (!ok) printf("  search site %s differs in %ls\n", s.name, exes[k].c_str());
+            CHECK(ok);
+            if (s.nrelocs) CHECK(!siteMatches(s, img.data() + (s.link - link), delta + 0x10000));
+        }
+        // the other build's table does not fit this exe (the host picks the right one or none)
+        const Build& other = b[1 - k];
+        bool all = true;
+        for (int i = 0; i < kSiteCount && all; i++)
+            all = siteMatches(other.sites[i], img.data() + (other.sites[i].link - link), delta);
+        CHECK(!all);
+        // the prompt is the game's L"Search filter:"
+        uint32_t prompt = 0;
+        memcpy(&prompt, img.data() + (b[k].sites[kAskStringFilter].link + 1 - link), 4);
+        CHECK(prompt - delta > link && prompt - delta - link + 30 < img.size());
+        if (prompt - delta > link && prompt - delta - link + 30 < img.size())
+            CHECK(!memcmp(img.data() + (prompt - base), L"Search filter:", 30));
+        // the folder method tables hold the checked GetFullName functions at +0x98 (relocated)
+        uint32_t vf = 0;
+        memcpy(&vf, img.data() + (b[k].vtFolder + 0x98 - link), 4);
+        CHECK(vf == b[k].sites[kFolderFullName].link + delta);
+        memcpy(&vf, img.data() + (b[k].vtDrive + 0x98 - link), 4);
+        CHECK(vf == b[k].sites[kDriveFullName].link + delta);
+        // the replay list global is the one the redraw passes to the list code
+        bool pushesInfos = false;
+        for (size_t o = 0; o + 5 <= b[k].sites[kReplayRedraw].len; o++)
+            if (b[k].sites[kReplayRedraw].bytes[o] == 0x68 && dwordAt(b[k].sites[kReplayRedraw], o + 1) == b[k].replayInfos) pushesInfos = true;
+        CHECK(pushesInfos);
+        // the track list global is inside the image's data
+        CHECK(b[k].challengeInfos - link < img.size());
+    }
+}
+
+static void run() {
+    testText();
+    testQuery();
+    testFilterList();
+    testOrder();
+    testBarGeometry();
+    testGameFont();
+    testReaders();
+    testSiteTables();
+}
+} // namespace bsearch_test
+
+// The device's Present/Reset slot (src/host/d3dchain.h) on a model of the method table: d3d9's method, our detour
+// as d3dhook.cpp has it (re-entry goes on to the slot's first value), TM Vibrant Shaders' table detour (in front of
+// what it found, calls on into it; its own re-entry passes through) and a mod that replaces the slot without calling
+// on. watchStep is the 500 ms check. Every call must reach each hook in the chain exactly once, and the slot must
+// settle (no two hooks taking turns in it). Plain functions: one slot stands for Present and Reset alike.
+namespace chainmodel {
+using Fn = void (*)();
+Fn g_slot = nullptr;
+Fn g_hostNext = nullptr, g_hostFirst = nullptr;
+Fn g_modNext = nullptr;
+int g_d3d9 = 0, g_host = 0, g_mod = 0, g_hostDepth = 0, g_modDepth = 0;
+long g_reached = 0, g_reachedBefore = 0;
+Fn g_before = nullptr; // the slot at the last check
+int g_writes = 0;
+
+void d3d9() { g_d3d9++; }
+void d3d9Again() { g_d3d9++; } // the device's own method after a new table (not the first value)
+void host() {
+    if (g_hostDepth) {
+        g_hostFirst();
+        return;
+    }
+    g_hostDepth++;
+    g_host++;
+    g_reached++;
+    g_hostNext();
+    g_hostDepth--;
+}
+void mod() {
+    if (g_modDepth) {
+        g_modNext();
+        return;
+    }
+    g_modDepth++;
+    g_mod++;
+    g_modNext();
+    g_modDepth--;
+}
+void replacer() { // a mod that took the slot and calls d3d9 itself (an old wrapper)
+    g_mod++;
+    d3d9();
+}
+
+void reset() {
+    g_slot = &d3d9;
+    g_hostNext = g_hostFirst = nullptr;
+    g_modNext = nullptr;
+    g_reached = g_reachedBefore = 0;
+    g_before = nullptr;
+    g_writes = 0;
+}
+void hostHook() {
+    if (!g_hostFirst) g_hostFirst = g_slot;
+    g_hostNext = g_slot;
+    g_slot = &host;
+    g_writes++;
+}
+void modHook() {
+    g_modNext = g_slot;
+    g_slot = &mod;
+    g_writes++;
+}
+// One frame of the game: a call through the slot. Returns d3d9 / host / mod counts as 100s/10s/1s.
+int call() {
+    g_d3d9 = g_host = g_mod = 0;
+    g_slot();
+    return g_d3d9 * 100 + g_host * 10 + g_mod;
+}
+// The 500 ms check: newRule as d3dhook.cpp now, else 0.4.3's (ours in front of anything else).
+void watchStep(bool newRule) {
+    const bool reached = g_reached != g_reachedBefore;
+    g_reachedBefore = g_reached;
+    const Fn before = g_before;
+    g_before = g_slot;
+    if (g_slot == &host) return;
+    const d3dchain::Holder h = d3dchain::classify(reinterpret_cast<void*>(g_slot), reinterpret_cast<void*>(&host),
+                                                  reinterpret_cast<void*>(g_hostFirst), reinterpret_cast<void*>(before), reached);
+    if (!newRule || d3dchain::oursInFront(h)) {
+        hostHook();
+        g_before = nullptr;
+    }
+}
+} // namespace chainmodel
+
+static void testDeviceChain() {
+    using namespace chainmodel;
+    using d3dchain::Holder;
+    int ours = 0, first = 0, other = 0;
+    void* o = &ours;
+    void* f = &first;
+    void* x = &other;
+    CHECK(d3dchain::classify(o, o, f, x, false) == Holder::Ours);
+    CHECK(d3dchain::classify(o, o, f, o, true) == Holder::Ours);
+    CHECK(d3dchain::classify(f, o, f, o, true) == Holder::TakenOut); // put back: ours in front even while Presents still came
+    CHECK(d3dchain::classify(x, o, f, o, true) == Holder::Fresh);    // new since the last check: the next one tells
+    CHECK(d3dchain::classify(x, o, f, o, false) == Holder::GoesAround); // and none reached ours: no waiting
+    CHECK(d3dchain::classify(x, o, f, x, true) == Holder::CallsUs);
+    CHECK(d3dchain::classify(x, o, f, x, false) == Holder::GoesAround);
+    CHECK(!d3dchain::oursInFront(Holder::Ours) && !d3dchain::oursInFront(Holder::CallsUs) && !d3dchain::oursInFront(Holder::Fresh));
+    CHECK(d3dchain::oursInFront(Holder::TakenOut) && d3dchain::oursInFront(Holder::GoesAround));
+
+    // Host first, then TM Vibrant Shaders in front of ours (my session 2026-12-17 after its fix): left, no fight.
+    // The first check after it came still counts Presents from before it (Fresh): the second tells.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    modHook();
+    for (int i = 0; i < 20; i++) {
+        CHECK(call() == 111); // a frame, then the check
+        watchStep(true);
+    }
+    CHECK(g_slot == &mod && g_writes == 2);
+    // 0.4.3's rule on the same: ours on top again once; still each once (our re-entry goes to the first value).
+    watchStep(false);
+    CHECK(g_slot == &host && call() == 111);
+    watchStep(false);
+    CHECK(g_writes == 3); // the mod leaves a hook on top of its own alone: settled
+
+    // The mod first, ours in front of it (the other start-up order): each once, nothing to do.
+    reset();
+    modHook();
+    hostHook();
+    for (int i = 0; i < 5; i++) {
+        CHECK(call() == 111);
+        watchStep(true);
+    }
+    CHECK(g_slot == &host && g_writes == 2);
+
+    // The table holds d3d9's method again (the slot's first value, as after the failed Resets of my log 20:01):
+    // ours in front again at once, even though Presents reached ours in the same half second.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    g_slot = &d3d9;
+    CHECK(call() == 100);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 110);
+
+    // A new d3d9 method there that does not call ours: no Present reaches ours in the next half second, ours in front.
+    reset();
+    hostHook();
+    CHECK(call() == 110);
+    watchStep(true);
+    g_slot = &d3d9Again;
+    CHECK(call() == 100);
+    watchStep(true); // the call above came after the last check: none reached ours
+    CHECK(g_slot == &host && call() == 110);
+
+    // A mod that replaces the slot and calls d3d9 itself: ours in front of it, it keeps running, settled.
+    reset();
+    hostHook();
+    watchStep(true);
+    g_slot = &replacer;
+    g_writes++;
+    CHECK(call() == 101);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 111);
+    for (int i = 0; i < 5; i++) {
+        watchStep(true);
+        CHECK(call() == 111);
+    }
+    CHECK(g_writes == 3);
+
+    // The game not presenting (loading, minimised) with a mod in front of ours that calls ours: ours goes on top
+    // of it once, still each once, then settled.
+    reset();
+    hostHook();
+    modHook();
+    watchStep(true);
+    watchStep(true);
+    CHECK(g_slot == &host && call() == 111);
+    for (int i = 0; i < 5; i++) {
+        watchStep(true);
+        CHECK(call() == 111);
+    }
+    CHECK(g_writes == 3);
+}
+
 int main() {
     testForeverVariant();
     testProfile();
@@ -2585,9 +3247,11 @@ int main() {
     testCpWatch();
     testExitSafeThread();
     testThemes();
+    testDeviceChain();
     testMenuLook();
     testClassicAndBackground();
     tidx_test::run();
+    bsearch_test::run();
     printf("unit tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;
 }

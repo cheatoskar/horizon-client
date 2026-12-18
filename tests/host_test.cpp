@@ -123,6 +123,7 @@ static bool savePng(IDirect3DDevice9* dev, const wchar_t* path) {
 static int g_w = 1600, g_h = 900; // size=WxH: back buffer (UI screens at other resolutions)
 static bool g_runtimeLoad = false; // runtime-load: switch modules on after the device exists
 static bool g_crash = false;       // crash: crashmenu/crashoverlay throw while drawing, then the host's own frame throws
+static bool g_chain = false;       // chain: another mod's hook in front of the host's in the device table (testChain)
 
 static size_t countOf(const std::string& log, const char* text) {
     size_t n = 0;
@@ -498,6 +499,93 @@ static void testKeys(HMODULE host, HWND hwnd, const std::wstring& dir, const std
     di->Release();
 }
 
+// chain: another mod's hook in the device's method table in front of the host's (TM Vibrant Shaders 2.2 puts its
+// Present and Reset there when RivaTuner cut its inline hook out). One that calls on into what it found must stay
+// there (the game's Presents still reach the host), a Reset goes through both once; one that does not call on gets
+// the host in front of it again within a second, and still runs.
+using PresentFn = HRESULT(APIENTRY*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+using ResetFn = HRESULT(APIENTRY*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+static PresentFn g_modNextPresent = nullptr;
+static ResetFn g_modNextReset = nullptr;
+static int g_modPresents = 0, g_modResets = 0, g_swallowed = 0;
+static thread_local int t_modDepth = 0;
+static HRESULT APIENTRY modPresent(IDirect3DDevice9* d, const RECT* s, const RECT* t, HWND w, const RGNDATA* r) {
+    if (t_modDepth) return g_modNextPresent(d, s, t, w, r);
+    t_modDepth++;
+    g_modPresents++;
+    const HRESULT hr = g_modNextPresent(d, s, t, w, r);
+    t_modDepth--;
+    return hr;
+}
+static HRESULT APIENTRY modReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* p) {
+    if (t_modDepth) return g_modNextReset(d, p);
+    t_modDepth++;
+    g_modResets++;
+    const HRESULT hr = g_modNextReset(d, p);
+    t_modDepth--;
+    return hr;
+}
+static HRESULT APIENTRY swallowPresent(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*) {
+    g_swallowed++; // an old wrapper that took the slot and calls nothing on
+    return D3D_OK;
+}
+static void putSlot(void** table, int slot, void* value) {
+    DWORD old = 0;
+    VirtualProtect(&table[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    table[slot] = value;
+    VirtualProtect(&table[slot], sizeof(void*), old, &old);
+}
+
+static void testChain(HMODULE host, IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, const std::wstring& dir) {
+    void** table = *reinterpret_cast<void***>(dev);
+    auto inHost = [&](void* p) {
+        HMODULE m = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(p), &m);
+        return m == host;
+    };
+    auto present = [&](int ms) {
+        const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(ms);
+        while (GetTickCount64() < end) {
+            dev->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_XRGB(24, 30, 52), 1.0f, 0);
+            dev->BeginScene();
+            dev->EndScene();
+            dev->Present(nullptr, nullptr, nullptr, nullptr);
+            Sleep(10);
+        }
+    };
+    check(inHost(table[17]) && inHost(table[16]), "chain: Present and Reset in the table are the host's");
+    g_modNextPresent = reinterpret_cast<PresentFn>(table[17]);
+    g_modNextReset = reinterpret_cast<ResetFn>(table[16]);
+    putSlot(table, 17, reinterpret_cast<void*>(&modPresent));
+    putSlot(table, 16, reinterpret_cast<void*>(&modReset));
+    present(1600); // three of the host's checks
+    check(table[17] == reinterpret_cast<void*>(&modPresent) && table[16] == reinterpret_cast<void*>(&modReset),
+          "chain: a hook in front of the host's that calls it stays in the table");
+    check(g_modPresents > 20, "chain: its Present runs");
+    std::string l = hostLog(dir);
+    check(countOf(l, "and the game's Presents still reach ours: left in place") == 2, "chain: left in place, logged once per slot");
+    const size_t resets = countOf(l, "d3d: Reset -> 0x00000000");
+    check(SUCCEEDED(dev->Reset(&pp)), "chain: Reset through both");
+    check(g_modResets == 1 && countOf(hostLog(dir), "d3d: Reset -> 0x00000000") == resets + 1, "chain: the Reset reached each once");
+    present(200);
+
+    putSlot(table, 17, reinterpret_cast<void*>(&swallowPresent));
+    present(1600);
+    check(inHost(table[17]), "chain: a hook that does not call the host's: the host in front of it again");
+    const int swallowed = g_swallowed;
+    present(100);
+    check(g_swallowed > swallowed, "chain: and it still runs, after the host's");
+    // Reset goes by the same Presents (src/host/d3dchain.h): the host in front of the mod's Reset too, which calls
+    // the host's again: a Reset still reaches each once.
+    check(inHost(table[16]), "chain: Reset with it: the host in front");
+    l = hostLog(dir);
+    const size_t resetsBefore = countOf(l, "d3d: Reset -> 0x00000000");
+    check(SUCCEEDED(dev->Reset(&pp)), "chain: Reset with the host in front of the mod's");
+    check(g_modResets == 2 && countOf(hostLog(dir), "d3d: Reset -> 0x00000000") == resetsBefore + 1, "chain: the Reset reached each once again");
+    check(has(l, "d3d: the device's Present slot was written over and no Present reached ours"), "chain: put in front logged");
+    // left so: the device is released right after
+}
+
 static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool expectAbi12, const std::wstring& shot) {
     struct Info {
         unsigned api, size, flags;
@@ -615,7 +703,7 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
         auto version = reinterpret_cast<U32Fn>(GetProcAddress(host, "HorizonHost_Version"));
         check(uiState && setCapture && version, "handshake exports present");
         if (uiState && setCapture && version) {
-            check(version() == 0x000403u, "HorizonHost_Version = 0.4.3");
+            check(version() == 0x000404u, "HorizonHost_Version = 0.4.4");
             check((uiState() & 1u) != 0, "UI state: menu open");
             if (expectPlugin == 1) check((uiState() & 4u) != 0, "UI state: the sample's Clock window is on screen");
             setCapture(1);
@@ -757,6 +845,7 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
         check(has(log, "abi12: pre_present called"), "ABI 1.2 plugin: its pre_present runs");
         check(!has(log, "abi12: FAIL"), "ABI 1.2 plugin: host reads only cb->size of its callbacks (no post_present)");
     }
+    if (g_chain) testChain(host, dev, pp, dir);
     dev->Release();
     d3d->Release();
     DestroyWindow(hwnd);
@@ -783,6 +872,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"expect-abi12") abi12 = true;
         else if (a == L"runtime-load") g_runtimeLoad = true;
         else if (a == L"crash") g_crash = true;
+        else if (a == L"chain") g_chain = true;
         else if (a == L"keys") g_keys = true;
         else if (a.rfind(L"cp=", 0) == 0) g_cpPath = a.substr(3);
         else if (a == L"widgets") g_widgets = true;

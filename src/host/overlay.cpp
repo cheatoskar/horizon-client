@@ -65,6 +65,7 @@ bool g_shutdownDone = false;
 bool g_swallowed[3] = {};
 bool g_panelsShown = false; // a detached panel window was drawn in the last frame
 bool g_pluginWinShown = false; // a free plugin window (bar, left click) was drawn in the last frame
+bool g_searchBarShown = false; // the search bar over the game's replay list was drawn in the last frame (browsersearch.cpp)
 // layout mode ("Edit layout")
 bool g_layout = false;
 int g_layoutHotkey = 0;
@@ -180,7 +181,9 @@ bool isKeyMsg(UINT m) { return KeyMsgGate::isKeyMsg(m); }
 // Horizon has the keyboard: the menu or layout mode is on, or a text field of a free plugin window (menu closed)
 // is focused. Then no key press reaches the game, neither as a window message nor through DirectInput (Enter and
 // Backspace typed into a field would restart or respawn the car). The ImGui context must be current.
-bool keyboardCaptured() { return g_menu || g_layout || (g_pluginWinShown && ImGui::GetIO().WantTextInput); }
+bool keyboardCaptured() {
+    return g_menu || g_layout || ((g_pluginWinShown || g_searchBarShown) && ImGui::GetIO().WantTextInput);
+}
 
 KeyMsgGate g_keyGate; // the game's view of the window key messages (input_gate.h)
 
@@ -211,6 +214,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         hostConfigSave(true);
     }
     if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) hotkeysKeyMessage(msg, w, l);
+    // '/' in the game's replay list (TMNF/TMUF): the search dialog, opened in the next frame; not while Horizon types
+    if (msg == WM_KEYDOWN && !keyboardCaptured()) browserSearchKeyMessage(msg, static_cast<uintptr_t>(w), static_cast<intptr_t>(l));
     bool keysCaptured = false;
     if (g_backends && g_ctx && !g_uiOff && !captureActive()) {
         ImGui::SetCurrentContext(g_ctx);
@@ -384,6 +389,9 @@ ui::Model buildModel() {
     m.onlineFix = (s.game.game & HORIZON_GAME_LEGACY) ? (hostSettingInt("OnlineFix", 1) ? 1 : 0) : -1;
     m.trackIndex = (s.game.game & HORIZON_GAME_FOREVER) ? trackIndexSetting() : -1;
     m.trackIndexBlocked = s.competitionPatch;
+    m.browserSearch = (s.game.game & HORIZON_GAME_FOREVER) ? browserSearchSetting() : -1;
+    m.replaysNewest = browserSearchOrder(true);
+    m.tracksNewest = browserSearchOrder(false);
     // module groups (modules.json): only the features that apply to this game; a group without any is left out
     for (const ModuleGroup& grp : modulesConfig().groups) {
         ui::GroupView gv;
@@ -501,6 +509,8 @@ ui::Actions makeActions() {
         hostSetSettingInt("TrackIndex", on ? 1 : 0);
         HLOG("menu: fast track lists %s from the next start", on ? "on" : "off");
     };
+    a.setBrowserSearch = [](bool on) { browserSearchSetOn(on); };
+    a.setListOrder = [](bool replays, bool newest) { browserSearchSetOrder(replays, newest); };
     a.drawPanelTab = [](const std::string& pluginId, const std::string& key) { panelDrawTab(pluginId, key); };
     a.setDnd = [](bool on) { toastsSetDnd(on); };
     a.setHoldToasts = [](bool on) { toastsSetHold(on); };
@@ -1282,6 +1292,7 @@ void overlayFrame(void* device) {
         g_barShown = false;
         g_panelsShown = false;
         g_pluginWinShown = false;
+        g_searchBarShown = false;
         hostConfigSave(false);
         pluginsSaveSettings(false);
         return;
@@ -1293,18 +1304,21 @@ void overlayFrame(void* device) {
     for (auto& up : plugins())
         if (up->running && up->enabled && up->drawOverlay) anyOverlay = true;
     const bool toasts = !pluginCapture && toastsVisible();
-    const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts;
+    const bool searchBar = !pluginCapture && !g_menu && !g_layout && browserSearchBarWanted();
+    const bool barHover = searchBar && browserSearchBarHovered();
+    const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts || searchBar;
     // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
     // the pointer is Horizon's: the menu, layout mode, the bar from the frame the pointer touches the top edge (the
     // bar slides in from then on), the pointer over a module window. TMNF/TMUF draw their own pointer from the
     // mouse's movement: it moved under Horizon's, and clicks in the menu reached the game (2026-12-06).
     const GameAdapter::InputBlock block = game().directInputBlock();
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
-    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
+    if (!searchBar) g_searchBarShown = false;
+    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || barHover || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
     dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
     // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); the game also gets no
     // WM_MOUSEMOVE while the pointer is Horizon's (every game whose input is held, see g_mouseMovesHeld)
-    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown),
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown || barHover),
                   block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {
         // no ImGui frame: what the window procedure handed it meanwhile would pile up and play back when the next
@@ -1322,7 +1336,7 @@ void overlayFrame(void* device) {
     ImGui_ImplDX9_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
-    ImGui::GetIO().MouseDrawCursor = g_menu || g_layout || g_barShown || g_pluginWinShown;
+    ImGui::GetIO().MouseDrawCursor = g_menu || g_layout || g_barShown || g_pluginWinShown || barHover;
     {
         // ABI 1.9: the menu's glass for plugins (read every frame)
         float bw = 0.0f, bh = 0.0f;
@@ -1353,6 +1367,8 @@ void overlayFrame(void* device) {
     if (!g_menu && !photo) g_panelsShown = panelsDrawWindows(pf);
     else if (photo) g_panelsShown = false;
     if (g_layout) panelsDrawLayout();
+    // the search bar over the game's replay list (TMNF/TMUF), under Horizon's own windows
+    g_searchBarShown = searchBar && !photo && browserSearchDrawBar();
     const ui::Model model = buildModel();
     static ui::Actions actions = makeActions();
     bool openMenu = false;
@@ -1415,7 +1431,7 @@ void overlayAfterFault(bool giveUp) {
     // first the input: the game must never stay frozen behind a menu that is no longer drawn
     g_menu = false;
     g_layout = false;
-    g_barShown = g_panelsShown = g_pluginWinShown = false;
+    g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
     setCursorHeld(false);

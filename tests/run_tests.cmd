@@ -134,7 +134,7 @@ copy /y build\plugins\sample\plugin.json %T%\horizon\plugins\sample\ >nul
 copy /y build\plugins\sample\icon.png %T%\horizon\plugins\sample\ >nul
 set "SD=%CD:\=/%/%T:\=/%/stats"
 > %T%\horizon\profile.json echo {"format": 1, "profile": "Test", "stats_dir": "%SD%", "plugins": [{"id": "eswc-autosave", "enabled": true}]}
-build\test\host_test.exe host "%CD%\%T%" expect-no-plugin || set FAIL=1
+build\test\host_test.exe host "%CD%\%T%" expect-no-plugin chain || set FAIL=1
 rem stats_dir from the profile: the writer starts and stops with the host (no race here, so no lines)
 findstr /c:"stats: play events go to" %T%\horizon\logs\*.log >nul && echo PASS  stats writer started || (echo FAIL  stats writer & set FAIL=1)
 

@@ -188,6 +188,33 @@ HorizonResult HORIZON_CALL f_open_page(HorizonPluginHandle, const char* panel_ke
     return HORIZON_OK;
 }
 
+// ABI 1.3 bridge to TM Horizon: requests are kept, the test answers them (TMX Upload's switch for TM Horizon).
+struct BridgeCall {
+    std::string method, path, body;
+    HorizonBridgeCallback cb;
+    void* user;
+};
+std::vector<BridgeCall> g_bridgeCalls; // game thread (the test's main thread)
+int32_t g_bridgeState = HORIZON_BRIDGE_CONNECTED;
+HorizonResult HORIZON_CALL f_bridge_request(HorizonPluginHandle, const char* method, const char* path, const void* body, uint32_t len,
+                                            HorizonBridgeCallback cb, void* user) {
+    if (!method || !path || !cb || (len && !body)) return HORIZON_ERR_INVALID_ARG;
+    if (g_bridgeState == HORIZON_BRIDGE_OFF) return HORIZON_ERR_NOT_SUPPORTED;
+    g_bridgeCalls.push_back({method, path, len ? std::string(static_cast<const char*>(body), len) : std::string(), cb, user});
+    printf("  bridge_request %s %s %s\n", method, path, g_bridgeCalls.back().body.c_str());
+    return HORIZON_OK;
+}
+int32_t HORIZON_CALL f_bridge_state(void) { return g_bridgeState; }
+// Answers the oldest open bridge request (the host does it on the game thread at the end of a frame).
+bool answerBridge(int32_t status, const std::string& body = "") {
+    if (g_bridgeCalls.empty()) return false;
+    const BridgeCall c = g_bridgeCalls.front();
+    g_bridgeCalls.erase(g_bridgeCalls.begin());
+    const bool withBody = status >= 100;
+    c.cb(c.user, status, withBody ? "application/json" : "", withBody && !body.empty() ? body.data() : nullptr, withBody ? static_cast<uint32_t>(body.size()) : 0u);
+    return true;
+}
+
 void flushQueue() {
     std::vector<std::pair<HorizonCallback, void*>> q;
     {
@@ -679,6 +706,89 @@ static void tmxUploadTests(HMODULE mod, HorizonPlugin_InitFn init, HorizonPlugin
     check(has(r.body, "\"upload\":null"), "... but not offered to TM Horizon, which has the game off");
     r = httpCall(port3, "GET", "/v1/next?wait=0", key, "", nullptr, "Mozilla/5.0", "chrome-extension://abcdefghijklmnop");
     check(has(r.body, "\"fileName\":\"tmxtest1.Replay.Gbx\""), "... and offered to the extension");
+    // ---- 0.1.3: switching the module off switches TM Horizon's upload for this game off too, over the host's bridge
+    auto syncText = [&]() {
+        char b[64];
+        hook(13, 0, b, sizeof(b));
+        return std::string(b);
+    };
+    auto offText = [&]() {
+        char b[200];
+        hook(12, 0, b, sizeof(b));
+        return std::string(b);
+    };
+    auto pump = [&](auto ok, int ms) { // runs the module's queued game-thread calls until ok() or the time is up
+        const auto t0 = std::chrono::steady_clock::now();
+        for (;;) {
+            flushQueue();
+            if (ok()) return true;
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(ms)) return false;
+            Sleep(20);
+        }
+    };
+    const std::string onOld = std::string(R"({"app":"tm-horizon","version":"0.5.7","uploading":true,"sites":[")") + myHost + R"("],"last":null})";
+    const std::string onNew = std::string(R"({"app":"tm-horizon","gameSwitch":1,"last":null,"sites":[")") + myHost + R"("],"uploading":true,"version":"0.5.8"})";
+    const std::string offNew = R"({"app":"tm-horizon","gameSwitch":1,"last":null,"sites":[],"uploading":false,"version":"0.5.8"})";
+    const std::string wantOff = "{\"site\":\"" + expectSite + "\",\"on\":false}";
+    const std::string wantOn = "{\"site\":\"" + expectSite + "\",\"on\":true}";
+    g_bridgeCalls.clear();
+    // 1. TM Horizon 0.5.7 (no "gameSwitch"): nothing is sent, the page keeps the old hint.
+    hz.set(onOld);
+    check(waitHorizon("on"), "0.5.7: on for this game");
+    setEnabled(0);
+    pump([&]() { return false; }, 400);
+    hook(14, 0, nullptr, 0);
+    check(g_bridgeCalls.empty(), "0.5.7: nothing sent to TM Horizon");
+    check(syncText() == "off:0:0:0", "0.5.7: the switch-off waits");
+    check(has(offText(), "TM Horizon still uploads"), "0.5.7: the page says where to switch it off");
+    // 2. TM Horizon 0.5.8 answers: sent once over the bridge, this game's code, nothing else in it.
+    hz.set(onNew);
+    check(pump([&]() { return !g_bridgeCalls.empty(); }, 3000), "0.5.8: the switch-off is sent");
+    check(g_bridgeCalls.size() == 1 && g_bridgeCalls[0].method == "POST" && g_bridgeCalls[0].path == "/v1/upload/switch" &&
+              g_bridgeCalls[0].body == wantOff,
+          "POST /v1/upload/switch {site, on:false}");
+    check(g_settings["LauncherOff"] == "1", "remembered: this module switched TM Horizon off");
+    check(offText() == "Switching off in TM Horizon...", "page: switching off");
+    answerBridge(HORIZON_BRIDGE_ERR_CANCELLED); // the host drops answers while the module is off
+    check(syncText().rfind("off:1:", 0) == 0, "a dropped answer changes nothing");
+    hook(14, 0, nullptr, 0);
+    check(g_bridgeCalls.empty(), "not sent again right away");
+    // TM Horizon took it: its next look no longer lists the game.
+    hz.set(offNew);
+    check(pump([&]() { return syncText().rfind("none", 0) == 0; }, 3000), "done once TM Horizon says off");
+    check(syncText() == "none:1:1:1" && offText() == "Off in TM Horizon too.", "page: off in TM Horizon too");
+    // 3. Switched on again: TM Horizon is asked to undo it; this answer arrives (the module is on).
+    setEnabled(1);
+    check(g_bridgeCalls.size() == 1 && g_bridgeCalls[0].body == wantOn, "switched on: {site, on:true} sent");
+    answerBridge(200, R"({"changed":["x"],"ok":true,"uploading":true})");
+    check(syncText().rfind("none", 0) == 0 && g_settings["LauncherOff"] == "0", "on again in TM Horizon: nothing left to undo");
+    // 4. Not paired with TM Horizon: nothing sent, the old hint; once paired it goes out.
+    hz.set(onNew);
+    check(waitHorizon("on"), "on in TM Horizon");
+    g_bridgeState = HORIZON_BRIDGE_PAIRING;
+    setEnabled(0);
+    pump([&]() { return false; }, 400);
+    check(g_bridgeCalls.empty(), "not paired: nothing sent");
+    check(has(offText(), "TM Horizon still uploads"), "not paired: the old hint");
+    g_bridgeState = HORIZON_BRIDGE_CONNECTED;
+    check(pump([&]() { return !g_bridgeCalls.empty(); }, 3000) && g_bridgeCalls[0].body == wantOff, "paired: sent then");
+    answerBridge(HORIZON_BRIDGE_ERR_CANCELLED);
+    // 5. Next start with the module on: TM Horizon is asked to undo the switch-off once it answers; a refusal ends it.
+    flushQueue();
+    shutdown();
+    flushQueue();
+    g_bridgeCalls.clear();
+    check(init(host) == 0, "Init with LauncherOff");
+    check(pump([&]() { return !g_bridgeCalls.empty(); }, 3000) && g_bridgeCalls[0].body == wantOn, "start: {on:true} sent");
+    answerBridge(403, R"({"ok":false,"error":"not this game"})");
+    check(syncText().rfind("none", 0) == 0 && g_settings["LauncherOff"] == "0", "refused: not asked again");
+    // 6. TM Horizon not running: nothing sent, no hint.
+    hz.set("");
+    check(pump([&]() { return horizon() == "unknown"; }, 3000), "TM Horizon not answering");
+    setEnabled(0);
+    hook(14, 0, nullptr, 0);
+    check(g_bridgeCalls.empty() && offText().empty(), "TM Horizon gone: nothing sent, no hint");
+    setEnabled(1);
     hz.stop();
     check(waitHorizon("unknown"), "TM Horizon gone: unknown again");
     printf("tmx-upload tests done\n");
@@ -1182,6 +1292,8 @@ int main(int argc, char** argv) {
     host.open_page = f_open_page;
     host.notify = f_notify;
     host.ui_metrics = f_ui_metrics;
+    host.bridge_request = f_bridge_request;
+    host.bridge_state = f_bridge_state;
 
     const int32_t r = init(&host);
     printf("  Init returned %d (expected %d)\n", r, expectInit);
