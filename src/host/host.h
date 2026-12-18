@@ -280,4 +280,22 @@ int trackIndexMode();
 int trackIndexSetting(); // the saved setting as a mode (0, 1, 2), for this start or the next one
 std::string trackIndexStatus();
 
+// ------------------------------------------------------------------ search in the track and replay lists, TMNF/TMUF (game/browsersearch.cpp)
+// Host setting BrowserSearch: 1 on (default, also when the key is missing), 0 off. Start: Forever adapter install.
+// Frame: game thread; hooks in on the first frame without Competition Patch, out again when it shows up or the
+// setting goes off. KeyMessage: the window procedure ('/' opens the replay search).
+void browserSearchStart();
+void browserSearchFrame();
+void browserSearchKeyMessage(unsigned msg, uintptr_t w, intptr_t l);
+void browserSearchSetOn(bool on); // the menu switch: saved, applied now
+int browserSearchSetting();        // 1 on, 0 off
+void browserSearchSetOrder(bool replays, bool newest); // the list order (replays now, tracks when next built)
+int browserSearchOrder(bool replays); // 1 newest first, 0 by name (the game's)
+// The search bar over the replay list's title (overlay.cpp, inside the ImGui frame): Wanted = it shows this frame
+// (an ImGui frame is needed), Draw = draws it (true when drawn), Hovered = the pointer was over it last frame.
+bool browserSearchBarWanted();
+bool browserSearchDrawBar();
+bool browserSearchBarHovered();
+std::string browserSearchStatus();
+
 } // namespace horizon
