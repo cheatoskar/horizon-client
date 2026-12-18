@@ -4,7 +4,7 @@
 
 One menu for all modules, a slim bar at the top screen edge, widgets you can move, hotkeys with conflict display, one log per start, and a small C plugin ABI so mods stop fighting over Direct3D and game hooks. It is the in-game part of the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher, but it works on its own.
 
-Version 0.4.3. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
+Version 0.4.4. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
@@ -132,6 +132,7 @@ The Legacy Randomizer ([cheatoskar/legacy-randomizer](https://github.com/cheatos
 | TMX Browser, TMX Upload, WR Hunter, Input Display | ✓ | ✓ | experimental | experimental |
 | TMX Browser: Play in the game (no TM Horizon needed) | ✓ (main menu, solo race) | ✓ (main menu, solo race) | ✓ (main menu, solo race) | experimental, through the game's own TMX link (main menu) |
 | Horizon Performance, Horizon Scripts (with widgets) | ✓ | ✓ | ✓ | experimental |
+| Search and newest first in the track and replay lists | – | – | – | ✓ (main menu, offline) |
 | TM Horizon opens a map in the running game | ✓ (main menu) | ✓ (main menu) | ✓ (main menu) | – |
 | Legacy Randomizer (separate plugin) | ✓ | ✓ (needs 0.3.1) | experimental | – |
 | TM Vibrant Shaders modules (separate plugins) | ✓ | ✓ (not tested in the game yet) | ✓ (not tested in the game yet) | ✓ |
@@ -163,6 +164,7 @@ Files: settings in `horizon\settings\`, a log per start in `horizon\logs\` (TMLo
 
 - **Forever: read-only except for what is listed here.** Game events come from reading the game's objects once a frame. What the host changes in the game (details in [docs/plugin-abi.md](docs/plugin-abi.md), "Competition Patch"):
   - **Fast track lists** (0.4.2, on by default; TMLoader exe only, when its code matches byte for byte): an inline hook on `CSystemFid::LoadHeaderUserData` and three hooks that only time the list refreshes. For an unchanged file under `Tracks\` it writes the class id and header block into the game's file object (+0x64, +0x68), frees the old block with the game's own allocator and skips the file read. Off with Horizon > General > Track lists > Fast track lists or `"TrackIndex": 0` in `host.json`, and in safe mode (Shift held at the start).
+  - **Search in the track and replay lists** (0.4.4, on by default; TMNF/TMUF exe only, when its code matches byte for byte): two jumps into the game's list filters and the comparator of its list order, so the lists show only matches and can go newest first. Only in the main menu offline. Off with Horizon > General > Track lists > Search in lists or `"BrowserSearch": 0` in `host.json`, and in safe mode.
   - **Input while Horizon has it:** while the menu (or a text field) has the keyboard, the game's DirectInput keyboard gets no key presses, so Enter or Backspace typed into the menu do not respawn the car. While Horizon shows its own pointer (menu, bar, a module window), the game's DirectInput mouse is held, `SetCursorPos` from any other module does nothing (a pointer in user32's import table, or in the exe's, is pointed at the host) and the game's window gets no `WM_MOUSEMOVE`.
   - **A ghost in a solo race**, only when a module asks for it (`HORIZON_PLAY_ADD_GHOST`): the game's own loader and lists, never online.
   - With Competition Patch loaded none of these: no hook, no input change, and game control and reflection writes stay off during a run.
