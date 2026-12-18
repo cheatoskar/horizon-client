@@ -53,6 +53,7 @@ The side that holds the data asks the player. Here that is TM Horizon:
 | `GET /v1/tmx/record?game=&uid=` | `{"ok":true,"found":true,"site":"..","trackId":..,"replayId":..,"time":..,"player":".."}` or `{"ok":true,"found":false}` |
 | `GET /v1/tmx/records?game=&uid=&count=` | the fastest replays of the map, one per driver, fastest first (`count` 1 to 10, default 5): `{"ok":true,"found":true,"site":"..","trackId":..,"more":true,"records":[{"rank":1,"time":..,"player":"..","replayId":..}]}`; `found` is false and `records` empty when the map has none. TMX has no total, `more` says the list goes on. Answers are kept for 10 minutes; the replay ids work with `/v1/tmx/replay` |
 | `GET /v1/tmx/replay?game=&id=` | the record's `.Replay.Gbx` bytes (at most 8 MB) |
+| `POST /v1/upload/switch` | body `{"site":"tmuf","on":false}`: TM Horizon's TMX upload switch for the paired game follows the TMX Upload module (TM Horizon 0.5.8). Off: its switches go off. On: only switches the game turned off come back. Answer `{"ok":true,"changed":["tmuf","tmnf"],"uploading":false}`. 403 for another game's `site` (TMNF and TMUF count as one) or a request with an `Origin` header, 400 without a bool `on`. Older TM Horizons answer 404; the module only sends it when the handover answer has `"gameSwitch"`. |
 
 `game` is the host's site code: `tmn` (Nations ESWC, nations.tm-exchange.com), `tms` (Sunrise,
 sunrise.tm-exchange.com), `tmo` (Original), `tmnf` (tmnf.exchange), `tmuf` (tmuf.exchange). For

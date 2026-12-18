@@ -51,7 +51,18 @@ TM Horizon has one upload switch per game (Settings > TMX upload). Its handover 
 - **Off in TM Horizon** (TM Horizon answers, this game's exchange is not listed) and the browser extension has not called in the last 90 s: new replays are not queued (note "Not offered: TMX upload for this game is off in TM Horizon."), replays still waiting are no longer offered, Upload last does nothing, and the status line says **Uploader: off in TM Horizon**. TM Horizon itself is never offered a replay of a game it has switched off (it would only answer "off").
 - **The browser extension is around**: replays are still queued and offered to it (it is a separate uploader with its own switch), not to TM Horizon.
 - **No answer** (TM Horizon not running, or older than 0.5.7 with every switch off): as before.
-- **This module switched off while TM Horizon's switch is on**: the page says that TM Horizon still uploads the game's new replays (it finds them in the replay folder by itself) and where to turn that off. Switching the module off does not change TM Horizon's switch.
+- **This module switched off while TM Horizon's switch is on** (TM Horizon 0.5.7 and older, not paired, TM Horizon did not take it): the page says that TM Horizon still uploads the game's new replays (it finds them in the replay folder by itself) and where to turn that off.
+
+## Switching the module switches TM Horizon (0.1.3)
+
+Switching this module off in the game switches TM Horizon's upload for this game off too; switching it on again asks TM Horizon to undo that.
+
+- **Channel**: the host's bridge to TM Horizon (`bridge_request`, ABI 1.3, see [client-bridge.md](../client-bridge.md)): `POST /v1/upload/switch` with `{"site":"<site code>","on":false}` (or `true`). The host adds its pairing key; the module opens no socket for it and holds no key. TM Horizon only takes it for the game the key was paired for (TMNF and TMUF count as one).
+- **Only to a TM Horizon that knows it**: its handover answer has `"gameSwitch": 1` (0.5.8). With an older TM Horizon, without TM Horizon or without pairing nothing is sent, and the page keeps the note above. A switch-off waiting for that goes out once TM Horizon answers and is paired, as long as the game runs.
+- **Off**: sent when the player switches the module off in the menu. While the module is off the host drops the answers, so the module looks at the handover answer: once its game is no longer listed the page says **Off in TM Horizon too.**; until then **Switching off in TM Horizon...**. At most three sends, 10 s apart. The setting `LauncherOff` = 1 remembers that this module switched TM Horizon off.
+- **On**: sent when the module is switched on in the menu, and at a start with the module on while `LauncherOff` is 1. TM Horizon only turns on what the game turned off; a switch the player turned off in TM Horizon stays off, and the status line then says **Uploader: off in TM Horizon** (tooltip: turn it on in TM Horizon). The answer (or a refusal) clears `LauncherOff`.
+- What TM Horizon switches (TMUF also turns TMNF off, the rules for "on") is in TM Horizon's `docs/design/tmx-autoupload.md`, "Switched off in the game".
+- Not covered: switched off while TM Horizon was closed, and the game closed before TM Horizon started. A module that is off is not loaded at the next start, so nothing is sent; TM Horizon's switch stays on.
 
 ## Coexistence
 
@@ -66,4 +77,4 @@ The server runs on its own thread (plus a short-lived thread per client). It sha
 - Forever: the host sends no game events there yet, so nothing is queued automatically; "Upload last" has nothing to offer.
 - Sunrise: no finish events yet, same effect.
 - A replay saved by hand after a finish in the same map is queued too (it is a replay of this map by you).
-- Test hook `HorizonPlugin_TestHook` (used by `tests\fake_host.cpp`) answers the pairing prompt and reads the state; the game never calls it; ops 7-9 point it at a fake TM Horizon handover port and read the switch it saw, op 10 moves the bridge to other ports (the tests use 27411-27415, so a game running on the same PC does not stop them).
+- Test hook `HorizonPlugin_TestHook` (used by `tests\fake_host.cpp`) answers the pairing prompt and reads the state; the game never calls it; ops 7-9 point it at a fake TM Horizon handover port and read the switch it saw, op 10 moves the bridge to other ports (the tests use 27411-27415, so a game running on the same PC does not stop them), ops 12-14 read and run the switch for TM Horizon.
