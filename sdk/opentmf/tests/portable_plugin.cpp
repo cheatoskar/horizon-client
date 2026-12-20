@@ -89,3 +89,4 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
 
 // test access for the fake host (same executable)
 extern "C" const char* hzot_test_last() { return g_last.c_str(); }
+extern "C" int32_t hzot_test_hook(const char*, char*, int32_t) { return -1; }

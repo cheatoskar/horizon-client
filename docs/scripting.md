@@ -59,7 +59,7 @@ Note that `UI::End()` is outside the `if`. `UI::Begin` and `UI::BeginChild` must
 | `name` | Required, at most 64 characters. Shown in the list. |
 | `author`, `description` | Shown on the script's page. |
 | `version` | Text, default `"0.0.0"`. |
-| `games` | List of `"eswc"`, `"sunrise"`, `"original"`, `"tmnf"`, `"tmuf"`, `"forever"` (TMNF and TMUF) or `"all"` (includes Original). Default: all five. A script on another game is shown as "Other game" and not loaded. |
+| `games` | List of `"eswc"`, `"sunrise"`, `"original"`, `"tmnf"`, `"tmuf"`, `"opentmf"`, `"forever"` (TMNF and TMUF, not OpenTMF) or `"all"` (includes Original and OpenTMF). Default: all. A script on another game is shown as "Other game" and not loaded. |
 | `online` | `"solo-only"` (default) or `"online-ok"`, see Safety and limits. |
 | `permissions` | List of `"ui"`, `"settings"`, `"read-game"`, `"game-control"`, see Permissions. Default: none. |
 
@@ -426,9 +426,11 @@ State GetState()                                     // read-game
 bool IsOnline()
 bool InRace()                                        // read-game: SoloRace or NetRace
 Map@ CurrentMap()                                    // read-game: null before the first map and after OnMenu
-string Name()                                        // "eswc", "sunrise", "original", "tmnf", "tmuf"
+string Name()                                        // "eswc", "sunrise", "original", "tmnf", "tmuf", "opentmf"
 string Title()                                       // the game's display name, as the host reports it
-bool IsForever()                                     // TMNF or TMUF
+bool IsForever()                                     // TMNF or TMUF (false on OpenTMF)
+bool IsOpenTMF()                                     // OpenTMF, the rebuilt TMNF/TMUF
+Race@ CurrentRace()                                  // read-game: the player's run and car (see below)
 bool CanControl()                                    // game-control granted and allowed right now
 bool PlayMapFile(const string &in path)              // game-control
 bool ReturnToMenu()                                  // game-control
@@ -444,6 +446,21 @@ bool ReturnToMenu()                                  // game-control
 | `isStunts` | `const bool` | A stunts map (no medal times, use `authorScore`). |
 
 There is one `Map` object. The plugin updates it in place when the next map loads, so copy the values you need in `OnMapLoaded` instead of keeping the handle. Some games leave `author` and `uid` empty for maps started from their own menus, so test `isEmpty()` before showing them.
+
+`Game::CurrentRace()` gives the local player's run and car, read at most once a frame. In Horizon it comes from the game's memory (read only, by reflection names, like WR Hunter; `valid == false` where the reads find nothing). On OpenTMF it comes from its plugin API (`get_car_state`) and is the car the camera follows: in a replay that is the replay's car (`replay == true`). Its `const` properties:
+
+| Property | Type | Meaning |
+|---|---|---|
+| `valid` | `const bool` | A car is there. All other values are only meaningful when this is `true`. |
+| `running`, `finished`, `replay` | `const bool` | The run goes on / has finished / the car is a replay's. |
+| `time` | `const int` | Race time in ms, `-1` unknown. |
+| `checkpoints`, `respawns`, `lap` | `const int` | Checkpoints passed in this run, respawns, lap; `-1` unknown. |
+| `speed`, `rpm` | `const float` | km/h, engine rpm; `-1` unknown. |
+| `gear` | `const int` | `-1` unknown. |
+| `inputs` | `const bool` | `steer`, `gas`, `brake` are known. |
+| `steer`, `gas`, `brake` | `const float` | -1..1, 0..1, 0..1, as the physics got them. |
+
+`int CheckpointTime(int i) const` gives the race time at checkpoint `i` (0 = the first), `-1` if not passed. Like `Map`, there is one object updated in place.
 
 `PlayMapFile` and `ReturnToMenu`:
 
@@ -620,14 +637,20 @@ Overlays are hidden while a photo or video is taken (host flag), unless "Hide sc
 | `TMUF` | TM United Forever |
 | `FOREVER` | TMNF or TMUF |
 | `LEGACY` | ESWC, Sunrise or Original |
+| `OPENTMF` | OpenTMF |
+
+There is no `#else`: write the line for each game in its own `#if` block.
 
 ```angelscript
 #if SUNRISE
     print("Sunrise: no Reflection names used here");
-#else
+#endif
+#if FOREVER
     print("name: " + Reflection::GetString("App.Challenge.ChallengeName"));
 #endif
 ```
+
+On OpenTMF the scripts plugin runs the same scripts (scripts folder from OpenTMF's `game_info()->scripts_folder`). `Reflection::` and `Nod` are there but read nothing: every getter returns its "not found" value, `Reflection::Available()` is `false` and `Reflection::LastError()` says "not available in OpenTMF". Use `Game::CurrentRace()` and `Game::CurrentMap()` there; they work on TMNF/TMUF too.
 
 - Several games leave the map author and uid empty for maps started from their own menus. Check `isEmpty()`, like Map Info does.
 - Not every game delivers every event. `docs/plugin-abi.md`, section Events, has the table. If a script needs `OnCheckpoint` it will do nothing on TMNF and TMUF.

@@ -55,16 +55,34 @@ stop is the fallback.
 
 | Horizon | On OpenTMF | Who it hits |
 |---|---|---|
-| `engine_pointer`, `reflect_offset`, `reflect_method`, `HorizonEvent.engine_*` | NULL / -1 | everything that reads the game's memory: Node Explorer, the scripts plugin's reflection API, WR Hunter and Input Display (game reads in `client-common/gameread.cpp`), eswc-autosave, performance. They need OpenTMF's typed data (`get_car_state`, `get_checkpoint_times`, ghosts) instead. |
+| `engine_pointer`, `reflect_offset`, `reflect_method`, `HorizonEvent.engine_*` | NULL / -1 | everything that reads the game's memory: Node Explorer, eswc-autosave, performance. The scripts plugin, WR Hunter and Input Display use OpenTMF's typed data instead (section above). |
 | `device`, `set_device_callbacks`, `HORIZON_CAP_DEVICE` | NULL / no-op, logged | TMVS and other renderers (OpenTMF does not hand out its GPU device; its shader section is the way); performance; TMX Browser only uses it to find the game window. |
-| `bridge_request`, `bridge_state` | `NOT_SUPPORTED` / `BRIDGE_OFF` | WR Hunter and TMX Upload: switch to `hzot::host()->http_request` (OpenTMF has a TMX allow list). TMX Browser has its own WinINet code (`tmx_net.cpp`), which is Windows only and has to move to `http_request` too. |
+| `bridge_request`, `bridge_state` | `NOT_SUPPORTED` / `BRIDGE_OFF` | TMX Upload: switch to `hzot::host()->http_request` (OpenTMF has a TMX allow list). WR Hunter and TMX Browser already do (section above). |
 | `HORIZON_HOST_FLAG_COMPETITION_PATCH` | never set | nothing to do: there is no Competition Patch on OpenTMF. |
 | `is_pb` | OpenTMF: better than the profile's record; Horizon: better in this session | plugins that count session bests. |
 | play modes 5 (hot seat) and 6 (split screen) | passed on as they are | plugins that compare with `HORIZON_MODE_SOLO` treat them as "not solo". Players 1-3 of a split screen are not sent (the adapter uses `subscribe`, player 0). |
 | `game_info()->game` | 0x20 | plugins that switch on `HORIZON_GAME_TMNF`/`TMUF` need a case for it (or `HZOT_GAME_ID`). |
-| Windows calls in the plugin itself (`localtime_s`, `getenv_s`, `_wfopen`, Win32) | not the adapter's job | the sample, scripts, TMX Browser and others need portable code before they build for Linux/Android. |
+| Windows calls in the plugin itself (`localtime_s`, `getenv_s`, `_wfopen`, Win32) | not the adapter's job | the sample and the plugins not in the section above need portable code before they build for Linux/Android. |
 | ImGui stack repair after an exception | not done by the adapter | the adapter stops the plugin, but a throw between `Begin` and `End` leaves ImGui's stacks open: OpenTMF's host has to repair them around plugin calls like Horizon's `imguiGuardedCall` does. |
 | `HorizonPlugin_*` export names | not exported | a Horizon host would not find the library: one build per host. |
+
+## Horizon Client's plugins on OpenTMF (`plugins/`)
+
+`plugins/CMakeLists.txt` builds four Horizon Client plugins as OpenTMF plugins, from the same sources as the Horizon
+builds: what reads the game sits behind a small interface per plugin, with a Horizon implementation (the old code,
+moved, unchanged) and an OpenTMF one. `build_opentmf.cmd` builds Windows x64 (MSVC, with tests) and Android arm64
+(NDK, compile and link only). OpenTMF's `plugin.json` of each is in `plugins/<id>/opentmf/`.
+
+| Plugin | OpenTMF side | Not on OpenTMF |
+|---|---|---|
+| `scripts` | scripts folder from `game_info()->scripts_folder`, `Game::CurrentRace()` from `get_car_state` / `get_checkpoint_times` (`src/opentmf/race_opentmf.cpp`), `Reflection::`/`Nod` answer "not available in OpenTMF" (`src/opentmf/api_reflection_none.cpp`), game name `opentmf`, `#if OPENTMF` | Reflection; "open folder" buttons off Windows; the SEH guard (`__try`) only with MSVC, clang builds catch C++ exceptions only |
+| `input-display` | `get_car_state(OTMF_CAR_FOLLOWED)`: steer, gas, brake as the physics got them, speed, gear, rpm, live and in replays (`source_opentmf.cpp`) | the replay editor's time line |
+| `wr-hunter` | splits from `get_checkpoint_times(0)`, ghosts from `get_ghost`, replays from `OTMF_CAR_REPLAY`, map UID from the event; TMX record, top list and replays straight from `tmnf.exchange`/`tmuf.exchange` with `http_request` (`src/tmx_direct.cpp` answers the bridge's paths with the launcher's JSON); Race the record with `OTMF_PLAY_AGAINST`, ghosts with `OTMF_PLAY_ADD_GHOST` (`src/game_opentmf.cpp`) | respawn times of a watched replay before the plugin saw them |
+| `tmx-browser` | requests through `http_request_sync` on its worker threads (pictures on `OTMF_HTTP_LANE_MEDIA`), pictures as host textures, maps saved to `<user>/Tracks/Challenges/Downloaded/_Horizon/` and started with `play_map_file` (no tmtp link) | none known |
+
+The tests (`otmf_<id>_test`) link each plugin's sources with the fake host (`tests/fake_otmf_host.cpp`): sample race
+data (a car, checkpoint times, two ghosts), canned TMX answers (`plugins/tmx-browser/tests/fake_tmx.h` for the
+browser), frames drawn with all panels, and checks of what each plugin read, asked and drew.
 
 ## Test
 

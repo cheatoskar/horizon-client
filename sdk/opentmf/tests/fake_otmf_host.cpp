@@ -1,12 +1,24 @@
 // A stand-in for OpenTMF's plugin host (opentmf_plugin.h, DRAFT rev. 2): every OtmfHostApi entry, recording what the
 // plugin does. Linked into one executable with a Horizon plugin and horizon_on_opentmf.h, it loads the plugin through
-// otmf_plugin_info / otmf_plugin_init, sends events, draws a frame and checks the results. Exit code 0 = passed.
+// otmf_plugin_info / otmf_plugin_init, sends events, draws frames and checks the results. Exit code 0 = passed.
+//
+// Race data (sdk/opentmf/plugins): a car with inputs, speed, gear and rpm (get_car_state), checkpoint times, two ghosts
+// with their checkpoints, a map, canned HTTP answers for TMX (http_request / http_request_sync) and textures. With
+// HZOT_FAKE_OUT the data and scripts folders are real folders there; the plugin's test hook is hzot_test_hook (glue).
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef HZOT_FAKE_OUT
+#include <filesystem>
+#endif
 
 #include "imgui.h"
 #include "opentmf_imgui.h"
@@ -15,6 +27,8 @@
 extern "C" const OtmfPluginInfo* otmf_plugin_info(void);
 extern "C" int32_t otmf_plugin_init(const OtmfHostApi* host, OtmfPluginCallbacks* out);
 extern "C" const char* hzot_test_last();
+// The plugin's HorizonClient_TestHook (glue file), -1 when it has none.
+extern "C" int32_t hzot_test_hook(const char* cmd, char* out, int32_t outSize);
 
 namespace {
 
@@ -88,14 +102,19 @@ void setInt(OtmfPluginHandle p, const char* k, int32_t v) {
     h(p);
     g_settings[k] = std::to_string(v);
 }
-float getFloat(OtmfPluginHandle p, const char*, float fb) {
+float getFloat(OtmfPluginHandle p, const char* k, float fb) {
     h(p);
-    return fb;
+    auto it = g_settings.find(k);
+    return it == g_settings.end() ? fb : static_cast<float>(std::atof(it->second.c_str()));
 }
-void setFloat(OtmfPluginHandle p, const char*, float) { h(p); }
+void setFloat(OtmfPluginHandle p, const char* k, float v) {
+    h(p);
+    g_settings[k] = std::to_string(v);
+}
+std::string g_dataFolder = "C:/OpenTMF/data/plugins/data/test/";
 const char* dataFolder(OtmfPluginHandle p) {
     h(p);
-    return "C:/OpenTMF/data/plugins/data/test/";
+    return g_dataFolder.c_str();
 }
 void* imguiContext() { return ImGui::GetCurrentContext(); }
 int32_t imguiVersion() { return IMGUI_VERSION_NUM; }
@@ -115,26 +134,235 @@ uint32_t imguiLayout(uint32_t* out, uint32_t count) {
 const OtmfStyle* style() { return &g_style; }
 const OtmfUiMetrics* uiMetrics() { return &g_metrics; }
 const OtmfGameInfo* gameInfo() { return &g_game; }
-int32_t gameState() { return OTMF_STATE_SOLO_RACE; }
+int32_t gameStateNow();
+int32_t gameState() { return gameStateNow(); }
 int32_t isOnline() { return 0; }
 int32_t actionsAllowed(OtmfPluginHandle p) {
     h(p);
     return 1;
 }
-const OtmfMapInfo* currentMap(OtmfPluginHandle) { return nullptr; }
-OtmfResult carState(OtmfPluginHandle, int32_t, OtmfCarState*) { return OTMF_ERR_NOT_SUPPORTED; }
-int32_t cpTimes(OtmfPluginHandle, int32_t, int32_t*, int32_t) { return 0; }
+// ---- race data (off until a test turns it on with g_raceData)
+bool g_raceData = false;
+int32_t g_state = OTMF_STATE_SOLO_RACE;
+const OtmfMapInfo* g_curMap = nullptr;
+OtmfCarState g_car = {};
+std::vector<int32_t> g_cps;
+struct FakeGhost {
+    OtmfGhostInfo info;
+    std::vector<int32_t> cps;
+};
+std::vector<FakeGhost> g_ghosts;
+int g_carReads = 0, g_ghostReads = 0;
+int32_t gameStateNow() { return g_state; }
+const OtmfMapInfo* currentMap(OtmfPluginHandle p) {
+    h(p);
+    return g_curMap;
+}
+OtmfResult carState(OtmfPluginHandle p, int32_t car, OtmfCarState* out) {
+    h(p);
+    if (!g_raceData) return OTMF_ERR_NOT_SUPPORTED;
+    if (!out || out->size < sizeof(uint32_t) * 2 || (car != OTMF_CAR_FOLLOWED && car != 0)) return OTMF_ERR_INVALID_ARG;
+    g_carReads++;
+    const uint32_t n = out->size < sizeof(g_car) ? out->size : static_cast<uint32_t>(sizeof(g_car)); // size rule 3
+    std::memcpy(reinterpret_cast<char*>(out) + sizeof(uint32_t), reinterpret_cast<const char*>(&g_car) + sizeof(uint32_t), n - sizeof(uint32_t));
+    out->size = n;
+    return OTMF_OK;
+}
+int32_t cpTimes(OtmfPluginHandle p, int32_t, int32_t* out, int32_t capacity) {
+    h(p);
+    if (!g_raceData) return 0;
+    for (int32_t i = 0; out && i < capacity && i < static_cast<int32_t>(g_cps.size()); i++) out[i] = g_cps[static_cast<size_t>(i)];
+    return static_cast<int32_t>(g_cps.size());
+}
 int32_t players() { return 1; }
-int32_t ghostCount(OtmfPluginHandle) { return 0; }
-OtmfResult ghost(OtmfPluginHandle, int32_t, OtmfGhostInfo*) { return OTMF_ERR_INVALID_ARG; }
-int32_t ghostCps(OtmfPluginHandle, int32_t, int32_t*, int32_t) { return 0; }
+int32_t ghostCount(OtmfPluginHandle p) {
+    h(p);
+    return g_raceData ? static_cast<int32_t>(g_ghosts.size()) : 0;
+}
+OtmfResult ghost(OtmfPluginHandle p, int32_t i, OtmfGhostInfo* out) {
+    h(p);
+    if (!g_raceData || i < 0 || i >= static_cast<int32_t>(g_ghosts.size()) || !out) return OTMF_ERR_INVALID_ARG;
+    g_ghostReads++;
+    const uint32_t n = out->size < sizeof(OtmfGhostInfo) ? out->size : static_cast<uint32_t>(sizeof(OtmfGhostInfo));
+    std::memcpy(reinterpret_cast<char*>(out) + sizeof(uint32_t), reinterpret_cast<const char*>(&g_ghosts[static_cast<size_t>(i)].info) + sizeof(uint32_t),
+                n - sizeof(uint32_t));
+    out->size = n;
+    return OTMF_OK;
+}
+int32_t ghostCps(OtmfPluginHandle p, int32_t i, int32_t* out, int32_t capacity) {
+    h(p);
+    if (!g_raceData || i < 0 || i >= static_cast<int32_t>(g_ghosts.size())) return 0;
+    const std::vector<int32_t>& v = g_ghosts[static_cast<size_t>(i)].cps;
+    for (int32_t k = 0; out && k < capacity && k < static_cast<int32_t>(v.size()); k++) out[k] = v[static_cast<size_t>(k)];
+    return static_cast<int32_t>(v.size());
+}
+
+#ifdef HZOT_FAKE_TMX
+// TMX Browser: plugins/tmx-browser/tests/fake_tmx.h answers every exchange request (search, pictures, map files).
+#ifndef _MSC_VER
+#define __cdecl
+#endif
+#include "fake_tmx.h"
+#endif
+
+// ---- HTTP: canned answers by URL part; async ones are answered at the end of the frame (main thread)
+struct Canned {
+    std::string urlPart;
+    int32_t status;
+    std::string body;
+    std::string type;
+    std::string location;
+};
+std::vector<Canned> g_canned;
+std::vector<std::string> g_httpUrls;
+std::vector<uint32_t> g_httpFlags;
+struct Pending {
+    uint64_t id;
+    std::string url;
+    uint32_t flags;
+    OtmfHttpCallback cb;
+    void* user;
+};
+std::mutex g_httpLock;
+std::deque<Pending> g_pending;
+uint64_t g_nextHttpId = 1;
+struct OwnedResponse {
+    OtmfHttpResponse r;
+    std::string body, url;
+    std::vector<std::string> hv;
+    std::vector<OtmfHttpHeader> headers;
+};
+std::map<const OtmfHttpResponse*, OwnedResponse*> g_owned; // sync answers until http_free_response
+OwnedResponse* answer(uint64_t id, const std::string& url, uint32_t flags) {
+    OwnedResponse* o = new OwnedResponse();
+    o->r.size = sizeof(o->r);
+    o->r.request_id = id;
+    o->r.status = OTMF_HTTP_ERR_NOT_ALLOWED;
+    o->url = url;
+    bool tmx = url.find("https://tmnf.exchange/") == 0 || url.find("https://tmuf.exchange/") == 0 || url.find("https://nations.tm-exchange.com/") == 0 ||
+                     url.find("https://sunrise.tm-exchange.com/") == 0 || url.find("https://original.tm-exchange.com/") == 0;
+#ifdef HZOT_FAKE_TMX
+    if (tmx) {
+        struct Put {
+            static void __cdecl put(void* ctx, const char* type, const char* location, const void* body, int32_t len) {
+                OwnedResponse* r = static_cast<OwnedResponse*>(ctx);
+                r->hv = {"content-type", type ? type : ""};
+                if (location && *location) {
+                    r->hv.push_back("location");
+                    r->hv.push_back(location);
+                }
+                if (body && len > 0) r->body.assign(static_cast<const char*>(body), static_cast<size_t>(len));
+            }
+        };
+        static std::mutex fakeLock; // the plugin's worker threads ask at the same time
+        std::lock_guard<std::mutex> lock(fakeLock);
+        o->r.status = faketmx::fetch(url.c_str(), (flags & OTMF_HTTP_FOLLOW_REDIRECTS) ? 1 : 0, &Put::put, o);
+        if (o->r.status != 200) o->body.clear();
+        tmx = false; // answered
+    }
+#endif
+    if (tmx) {
+        o->r.status = 404;
+        for (const Canned& c : g_canned)
+            if (url.find(c.urlPart) != std::string::npos) {
+                const bool redirect = c.status >= 300 && c.status < 400;
+                o->r.status = c.status;
+                o->body = c.body;
+                o->hv = {"content-type", c.type};
+                if (redirect) {
+                    o->hv.push_back("location");
+                    o->hv.push_back(c.location);
+                    if (flags & OTMF_HTTP_FOLLOW_REDIRECTS) { // follow once
+                        for (const Canned& d : g_canned)
+                            if (c.location.find(d.urlPart) != std::string::npos) {
+                                o->r.status = d.status;
+                                o->body = d.body;
+                                o->hv = {"content-type", d.type};
+                                o->url = c.location;
+                                o->r.redirects = 1;
+                            }
+                    }
+                }
+                break;
+            }
+    }
+    for (size_t i = 0; i + 1 < o->hv.size(); i += 2) o->headers.push_back(OtmfHttpHeader{o->hv[i].c_str(), o->hv[i + 1].c_str()});
+    o->r.final_url = o->url.c_str();
+    o->r.headers = o->headers.empty() ? nullptr : o->headers.data();
+    o->r.header_count = static_cast<uint32_t>(o->headers.size());
+    o->r.body = o->body.data();
+    o->r.body_len = static_cast<uint32_t>(o->body.size());
+    return o;
+}
+OtmfResult httpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpCallback cb, void* user, uint64_t* outId) {
+    h(p);
+    if (!req || !req->url || !cb) return OTMF_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(g_httpLock);
+    const uint64_t id = g_nextHttpId++;
+    g_httpUrls.push_back(req->url);
+    g_httpFlags.push_back(req->flags);
+    g_pending.push_back(Pending{id, req->url, req->flags, cb, user});
+    if (outId) *outId = id;
+    return OTMF_OK;
+}
+OtmfResult httpRequestSync(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpResponse** out) {
+    h(p);
+    if (!req || !req->url || !out) return OTMF_ERR_INVALID_ARG;
+    uint64_t id;
+    {
+        std::lock_guard<std::mutex> lock(g_httpLock);
+        id = g_nextHttpId++;
+        g_httpUrls.push_back(req->url);
+        g_httpFlags.push_back(req->flags);
+    }
+    OwnedResponse* o = answer(id, req->url, req->flags);
+    std::lock_guard<std::mutex> lock(g_httpLock);
+    g_owned[&o->r] = o;
+    *out = &o->r;
+    return OTMF_OK;
+}
+void httpFree(OtmfPluginHandle, OtmfHttpResponse* r) {
+    std::lock_guard<std::mutex> lock(g_httpLock);
+    auto it = g_owned.find(r);
+    if (it == g_owned.end()) return;
+    delete it->second;
+    g_owned.erase(it);
+}
+void httpCancel(OtmfPluginHandle, uint64_t) {}
+void httpCancelAll(OtmfPluginHandle) {
+    std::lock_guard<std::mutex> lock(g_httpLock);
+    g_pending.clear();
+}
+// End of a frame: answers to http_request.
+void deliverHttp() {
+    std::deque<Pending> now;
+    {
+        std::lock_guard<std::mutex> lock(g_httpLock);
+        now.swap(g_pending);
+    }
+    for (const Pending& q : now) {
+        OwnedResponse* o = answer(q.id, q.url, q.flags);
+        q.cb(q.user, &o->r);
+        delete o;
+    }
+}
 void subscribe(OtmfPluginHandle p, uint32_t mask) {
     h(p);
     g_subscribed = mask;
 }
 void subscribeEx(OtmfPluginHandle, uint64_t, uint32_t) {}
 void postReplaySaved(OtmfPluginHandle, const char*) {}
-OtmfResult playMap(OtmfPluginHandle, const char*, uint32_t) { return OTMF_ERR_WRONG_STATE; }
+std::vector<std::string> g_playPaths;
+std::vector<uint32_t> g_playFlags;
+// play_map_file as 6.12 has it for the cases the tests reach: a replay in the main menu (watch or OTMF_PLAY_AGAINST),
+// OTMF_PLAY_ADD_GHOST in a solo race; elsewhere WRONG_STATE.
+OtmfResult playMap(OtmfPluginHandle, const char* path, uint32_t flags) {
+    if (!path) return OTMF_ERR_INVALID_ARG;
+    g_playPaths.push_back(path);
+    g_playFlags.push_back(flags);
+    if (flags & OTMF_PLAY_ADD_GHOST) return g_state == OTMF_STATE_SOLO_RACE ? OTMF_OK : OTMF_ERR_WRONG_STATE;
+    return g_state == OTMF_STATE_MAIN_MENU ? OTMF_OK : OTMF_ERR_WRONG_STATE;
+}
 OtmfResult returnToMenu(OtmfPluginHandle) { return OTMF_OK; }
 OtmfResult saveReplay(OtmfPluginHandle, const char*) { return OTMF_ERR_WRONG_STATE; }
 void runOnGameThread(OtmfPluginHandle, OtmfCallback cb, void* user) { cb(user); }
@@ -147,7 +375,13 @@ int32_t registerHotkey(OtmfPluginHandle p, const char*, const char*, const char*
 const char* hotkeyText(OtmfPluginHandle, int32_t) { return "F7"; }
 int32_t menuOpen() { return 1; }
 void restartNote(OtmfPluginHandle, const char*) {}
-uint64_t createTexture(OtmfPluginHandle, uint32_t, uint32_t, const void*) { return 0; }
+int g_textures = 0;
+uint64_t createTexture(OtmfPluginHandle p, uint32_t w, uint32_t hh, const void* rgba) {
+    h(p);
+    if (!g_raceData || !w || !hh || !rgba) return 0;
+    g_textures++;
+    return 0x1000u + static_cast<uint64_t>(g_textures); // never drawn: the frames are not rendered
+}
 void releaseTexture(OtmfPluginHandle, uint64_t) {}
 OtmfResult registerPanel(OtmfPluginHandle p, const OtmfPanelDef* def) {
     h(p);
@@ -232,7 +466,12 @@ OtmfHostApi makeHost() {
     a.remove_menu_entry = &removeMenuEntry;
     a.menu_context_path = &menuContextPath;
     a.disable_self = &disableSelf;
-    return a; // http_* and shader_* stay NULL: the adapter never calls them
+    a.http_request = &httpRequest;
+    a.http_request_sync = &httpRequestSync;
+    a.http_free_response = &httpFree;
+    a.http_cancel = &httpCancel;
+    a.http_cancel_all = &httpCancelAll;
+    return a; // shader_* stay NULL: the adapter never calls them
 }
 
 void beginFrame() {
@@ -240,6 +479,241 @@ void beginFrame() {
     io.DisplaySize = ImVec2(1920, 1080);
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
+}
+
+std::string hook(const char* cmd) {
+    char out[1024] = {};
+    const int32_t n = hzot_test_hook(cmd, out, sizeof(out));
+    return n < 0 ? std::string("-1:") + out : std::string(out);
+}
+std::string field(const std::string& text, const std::string& key) { // "key=value" in a hook answer
+    const size_t at = text.find(key + "=");
+    if (at == std::string::npos) return "";
+    const size_t b = at + key.size() + 1;
+    const size_t e = text.find(' ', b);
+    return text.substr(b, e == std::string::npos ? std::string::npos : e - b);
+}
+
+// One frame as OpenTMF draws it: the plugin page (draw_menu or its MENU_PAGE panels) in a window, draw_overlay, every
+// HUD panel in a window, then the HTTP answers that came in.
+void drawFrame(const OtmfPluginCallbacks& cb) {
+    beginFrame();
+    ImGui::SetNextWindowSize(ImVec2(900, 640));
+    ImGui::Begin("plugin page");
+    if (cb.draw_menu) cb.draw_menu();
+    ImGui::End();
+    if (cb.draw_overlay) cb.draw_overlay();
+    for (const OtmfPanelDef& p : std::vector<OtmfPanelDef>(g_panels)) {
+        ImGui::SetNextWindowSize(ImVec2(520, 360));
+        ImGui::Begin(p.key);
+        p.draw(p.user);
+        ImGui::End();
+    }
+    ImGui::Render();
+    deliverHttp();
+}
+
+#ifdef HZOT_FAKE_OUT
+namespace fs = std::filesystem;
+std::string g_out, g_user;
+std::string slash(const fs::path& p) {
+    std::string s = p.generic_u8string();
+    if (!s.empty() && s.back() != '/') s += '/';
+    return s;
+}
+void writeText(const fs::path& p, const std::string& text) {
+    fs::create_directories(p.parent_path());
+    FILE* f = std::fopen(p.string().c_str(), "wb");
+    if (!f) return;
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+}
+#endif
+
+// A replay file as the game writes it (header with UID, time, driver; body with the race time and checkpoint times), as
+// plugins/client-common/tests/client_host.cpp makes it.
+std::string makeReplay(const std::string& uid, int raceTime, const std::vector<int>& cps, const std::string& driver) {
+    auto u32 = [](std::string& o, uint32_t v) { o.append(reinterpret_cast<const char*>(&v), 4); };
+    auto str = [&](std::string& o, const std::string& v) {
+        u32(o, static_cast<uint32_t>(v.size()));
+        o += v;
+    };
+    std::string hd;
+    u32(hd, 2);
+    u32(hd, 3);
+    u32(hd, 0x40000000);
+    str(hd, uid);
+    u32(hd, 0x40000000);
+    str(hd, "Stadium");
+    u32(hd, 0x40000000);
+    str(hd, "nadeo");
+    u32(hd, static_cast<uint32_t>(raceTime));
+    str(hd, driver);
+    std::string user;
+    u32(user, 1);
+    u32(user, 0x03093000);
+    u32(user, static_cast<uint32_t>(hd.size()));
+    user += hd;
+    std::string body;
+    u32(body, 0x03092005);
+    u32(body, 0x534B4950);
+    u32(body, 4);
+    u32(body, static_cast<uint32_t>(raceTime));
+    u32(body, 0x0309200B);
+    u32(body, 0x534B4950);
+    u32(body, static_cast<uint32_t>(4 + cps.size() * 8));
+    u32(body, static_cast<uint32_t>(cps.size()));
+    for (int c : cps) {
+        u32(body, static_cast<uint32_t>(c));
+        u32(body, 0);
+    }
+    u32(body, 0xFACADE01);
+    std::string f = "GBX";
+    f += '\x06';
+    f += '\x00';
+    f += "BUUR";
+    u32(f, 0x03093000);
+    u32(f, static_cast<uint32_t>(user.size()));
+    f += user;
+    u32(f, 3);
+    u32(f, 0);
+    f += body;
+    return f;
+}
+
+// The race the plugin tests see: map, a car at 187 km/h steering a bit left with gas, two checkpoints, two ghosts,
+// TMX answers. Folders under HZOT_FAKE_OUT (cleared first).
+void setupRace(const std::string& id) {
+    g_raceData = true;
+    g_car.size = sizeof(g_car);
+    g_car.flags = OTMF_CAR_VALID | OTMF_CAR_RUNNING;
+    g_car.player_index = 0;
+    g_car.race_time_ms = 12345;
+    g_car.steer = -0.4f;
+    g_car.gas = 1.0f;
+    g_car.brake = 0.0f;
+    g_car.speed_kmh = 187.0f;
+    g_car.gear = 4;
+    g_car.rpm = 6200.0f;
+    g_car.checkpoints_passed = 0;
+    g_car.respawns = 1;
+    g_car.lap = 1;
+    FakeGhost a = {};
+    a.info.size = sizeof(a.info);
+    a.info.flags = OTMF_GHOST_PERSONAL;
+    a.info.finish_ms = 30000;
+    a.info.checkpoint_count = 3;
+    std::snprintf(a.info.name, sizeof(a.info.name), "%s", "me");
+    a.cps = {9000, 19000, 30000};
+    FakeGhost b = a;
+    b.info.flags = 0;
+    b.info.finish_ms = 28500;
+    std::snprintf(b.info.name, sizeof(b.info.name), "%s", "Gold");
+    b.cps = {8600, 18000, 28500};
+    g_ghosts = {a, b};
+    if (id == "wr-hunter") { // TMX as tmuf.exchange answers (United: TMUF-X first); longer URL parts first
+        g_canned.push_back(Canned{"tmuf.exchange/api/tracks?uid=uid&fields=TrackId,TrackName", 200,
+                                  "{\"More\":false,\"Results\":[{\"TrackId\":77,\"TrackName\":\"A01-Race\",\"WRReplay\":{\"ReplayId\":501,"
+                                  "\"ReplayTime\":28000,\"User\":{\"Name\":\"WRguy\"}}}]}",
+                                  "application/json", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/api/tracks?uid=uid&fields=TrackId", 200, "{\"More\":false,\"Results\":[{\"TrackId\":77}]}",
+                                  "application/json", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/api/replays?trackId=77&count=30&fields=ReplayId,ReplayTime,User.Name,User.UserId", 200,
+                                  "{\"More\":false,\"Results\":[{\"ReplayId\":502,\"ReplayTime\":28100,\"User\":{\"Name\":\"WRguy\",\"UserId\":1}},"
+                                  "{\"ReplayId\":501,\"ReplayTime\":28000,\"User\":{\"Name\":\"WRguy\",\"UserId\":1}},"
+                                  "{\"ReplayId\":503,\"ReplayTime\":28700,\"User\":{\"Name\":\"Second\",\"UserId\":2}}]}",
+                                  "application/json", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/recordgbx/501", 200, makeReplay("uid", 28000, {8500, 18200, 28000}, "WRguy"), "application/octet-stream", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/recordgbx/503", 200, makeReplay("uid", 28700, {8700, 18600, 28700}, "Second"), "application/octet-stream", ""});
+    }
+#ifdef HZOT_FAKE_OUT
+    const fs::path out = fs::u8path(HZOT_FAKE_OUT);
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out / "data" / "plugins" / "data" / id);
+    fs::create_directories(out / "scripts");
+    fs::create_directories(out / "user" / "Tracks" / "Challenges" / "Downloaded");
+    fs::create_directories(out / "user" / "Tracks" / "Replays" / "Downloaded");
+    g_out = slash(out);
+    g_user = slash(out / "user");
+    g_dataFolder = slash(out / "data" / "plugins" / "data" / id);
+    static std::string scripts, plugins;
+    scripts = slash(out / "scripts");
+    plugins = slash(out / "data" / "plugins");
+    g_game.scripts_folder = scripts.c_str();
+    g_game.plugins_folder = plugins.c_str();
+    g_game.user_folder = g_user.c_str();
+    g_game.game_folder = g_out.c_str();
+    if (id == "scripts") {
+        const fs::path ex = fs::u8path(HZOT_FAKE_REPO) / "plugins" / "scripts" / "examples";
+        fs::copy(ex, out / "scripts", fs::copy_options::recursive, ec);
+        writeText(out / "scripts" / "otmf-check" / "info.toml",
+                  "name = \"OpenTMF check\"\ngames = [\"opentmf\"]\nonline = \"online-ok\"\npermissions = [\"ui\", \"read-game\"]\n");
+        writeText(out / "scripts" / "otmf-check" / "main.as",
+                  "string build = \"other\";\n#if OPENTMF\nstring openTmf() { return \"opentmf\"; }\n#endif\n"
+                  "bool said = false;\n"
+                  "void Main() {\n"
+                  "#if OPENTMF\n    build = openTmf();\n#endif\n"
+                  "    print(\"check name=\" + Game::Name() + \" otmf=\" + Game::IsOpenTMF() + \" forever=\" + Game::IsForever() + \" def=\" + build +\n"
+                  "          \" refl=\" + Reflection::Available() + \" err=\" + Reflection::LastError() + \" int=\" + Reflection::GetInt(\"App.X\"));\n"
+                  "}\n"
+                  "void Render() {\n"
+                  "    Game::Race@ r = Game::CurrentRace();\n"
+                  "    if (said || r is null || !r.valid || r.checkpoints == 0) return;\n"
+                  "    said = true;\n"
+                  "    print(\"race time=\" + r.time + \" speed=\" + int(r.speed) + \" gear=\" + r.gear + \" steer=\" + r.steer + \" gas=\" + r.gas +\n"
+                  "          \" cps=\" + r.checkpoints + \" cp0=\" + r.CheckpointTime(0) + \" respawns=\" + r.respawns + \" running=\" + r.running);\n"
+                  "    UI::Begin(\"Check\");\n"
+                  "    UI::Text(\"speed \" + int(r.speed));\n"
+                  "    UI::End();\n"
+                  "}\n");
+    }
+#endif
+    (void)id;
+}
+
+// After the first frame: a race with two checkpoints and a finish, frames in between.
+void runRace(const OtmfPluginCallbacks& cb, OtmfMapInfo* map) {
+    g_curMap = map;
+    OtmfEvent e = {};
+    e.size = sizeof(e);
+    e.map = map;
+    e.play_mode = OTMF_MODE_SOLO;
+    e.game_state = OTMF_STATE_SOLO_RACE;
+    e.speed_kmh = -1;
+    e.is_local_player = 1; // always 1 in ABI 1
+    e.type = OTMF_EVENT_MAP_LOADED;
+    if (cb.on_event) cb.on_event(&e);
+    e.type = OTMF_EVENT_RACE_START;
+    g_car.race_time_ms = 0;
+    g_cps.clear();
+    if (cb.on_event) cb.on_event(&e);
+    for (int f = 0; f < 10; f++) {
+        g_car.race_time_ms = 1000 + f * 900;
+        drawFrame(cb);
+    }
+    for (int cp = 0; cp < 2; cp++) {
+        g_cps.push_back(cp == 0 ? 8800 : 18900);
+        g_car.checkpoints_passed = cp + 1;
+        e.type = OTMF_EVENT_CHECKPOINT;
+        e.checkpoint_index = cp;
+        e.time_ms = g_cps.back();
+        e.speed_kmh = 201.0f;
+        if (cb.on_event) cb.on_event(&e);
+        for (int f = 0; f < 5; f++) {
+            g_car.race_time_ms = g_cps.back() + 100 * (f + 1);
+            drawFrame(cb);
+        }
+    }
+    g_cps.push_back(29500);
+    g_car.race_time_ms = 29500;
+    g_car.flags = OTMF_CAR_VALID | OTMF_CAR_FINISHED;
+    e.type = OTMF_EVENT_FINISH;
+    e.time_ms = 29500;
+    e.checkpoint_index = 2;
+    e.is_pb = 1;
+    if (cb.on_event) cb.on_event(&e);
+    for (int f = 0; f < 5; f++) drawFrame(cb);
 }
 
 } // namespace
@@ -275,6 +749,8 @@ int main() {
     const std::string id = info->id;
     std::printf("plugin %s (%s), caps 0x%x, flags 0x%x\n", info->id, info->name, info->caps, info->flags);
 
+    const bool race = id != "hzot-test" && id != "sample";
+    if (race) setupRace(id);
     OtmfHostApi host = makeHost();
     OtmfPluginCallbacks cb = {};
     cb.size = sizeof(cb);
@@ -296,6 +772,7 @@ int main() {
     e.type = OTMF_EVENT_MAP_LOADED;
     e.map = &map;
     e.player_index = 0;
+    e.is_local_player = 1; // always 1 in ABI 1
     if (cb.on_event) cb.on_event(&e);
     e.type = OTMF_EVENT_FINISH;
     e.time_ms = 24567;
@@ -315,7 +792,145 @@ int main() {
     }
     ImGui::Render();
 
-    if (id == "hzot-test") {
+    if (race) {
+        runRace(cb, &map);
+        check(!has(g_log, "stopped:"), "no failure in " + std::to_string(g_log.size()) + " log lines");
+        check(g_disableCalls == 0, "disable_self never called");
+        check(!g_badHandle, "every call carries the plugin's handle (after the race)");
+    }
+    if (id == "scripts") {
+        check(has(g_log, "AngelScript 2.38.0"), "scripts: engine up");
+        check(has(g_log, "check name=opentmf otmf=true forever=false def=opentmf refl=false err=not available in OpenTMF int=0"),
+              "scripts: Game::Name, IsOpenTMF, #if OPENTMF, Reflection answers 'not available'");
+        check(has(g_log, "race time=") && has(g_log, "speed=187 gear=4 steer=-0.4 gas=1") && has(g_log, "respawns=1 running=true"),
+              "scripts: Game::CurrentRace from get_car_state");
+        check(has(g_log, "cp0=8800"), "scripts: checkpoint times from get_checkpoint_times");
+        check(g_carReads > 0, "scripts: car read through the ABI");
+        check(g_panelKeys.size() >= 2 && g_panelKeys[0] == "scripts" && g_panelKeys[1] == "options", "scripts: its two menu panels");
+        check(!has(g_log, "Other game"), "scripts: the examples run on OpenTMF");
+    } else if (id == "input-display") {
+        const std::string st = hook("state");
+        std::printf("  input-display state: %s\n", st.c_str());
+        check(field(st, "car") == "1" && field(st, "steer") == "-0.40" && field(st, "gas") == "1.00" && field(st, "brake") == "0.00",
+              "input-display: steer/gas/brake from get_car_state");
+        check(field(st, "speed") == "187" && field(st, "gear") == "4" && field(st, "rpm") == "6200", "input-display: speed, gear, rpm");
+        check(g_carReads >= 20, "input-display: the car read every frame");
+        check(g_panelKeys.size() == 1 && g_panelKeys[0] == "inputs" && (g_panels[0].flags & OTMF_PANEL_HUD) && (g_panels[0].flags & OTMF_PANEL_NO_BACKGROUND),
+              "input-display: its HUD widget");
+        for (int style = 0; style < 5; style++) { // every look draws
+            hook(("style " + std::to_string(style)).c_str());
+            drawFrame(cb);
+        }
+        check(!has(g_log, "stopped:"), "input-display: all five styles draw");
+        g_car.flags = OTMF_CAR_VALID | OTMF_CAR_REPLAY;
+        g_car.race_time_ms = 4321;
+        g_car.steer = 0.75f;
+        drawFrame(cb);
+        const std::string rp = hook("state");
+        check(field(rp, "replay") == "1" && field(rp, "rt") == "4321" && field(rp, "steer") == "0.75", "input-display: a replay's inputs (OTMF_CAR_REPLAY)");
+    } else if (id == "wr-hunter") {
+        check((info->caps & (OTMF_CAP_NETWORK | OTMF_CAP_GAME_CONTROL | OTMF_CAP_GAME_EVENTS)) == (OTMF_CAP_NETWORK | OTMF_CAP_GAME_CONTROL | OTMF_CAP_GAME_EVENTS),
+              "wr-hunter: caps network, game control, events");
+        const std::string st = hook("state");
+        std::printf("  wr-hunter state: %s\n", st.c_str());
+        check(field(st, "map") == "uid" && field(st, "uid") == "1", "wr-hunter: map by UID (the event's map)");
+        check(field(st, "splits") == "8800,18900,29500" && field(st, "run") == "2", "wr-hunter: splits from get_checkpoint_times, the finish last");
+        check(field(st, "finishes") == "2" && field(st, "pb") == "24567", "wr-hunter: finishes and PB kept");
+        bool recordAsked = false, replayAsked = false;
+        for (const std::string& u : g_httpUrls) {
+            recordAsked |= u == "https://tmuf.exchange/api/tracks?uid=uid&fields=TrackId,TrackName,WRReplay.ReplayId,WRReplay.ReplayTime,WRReplay.User.Name";
+            replayAsked |= u == "https://tmuf.exchange/recordgbx/501";
+            check(u.find("https://tmuf.exchange/") == 0 || u.find("https://tmnf.exchange/") == 0, "wr-hunter: only TMX hosts (" + u + ")");
+        }
+        check(recordAsked && replayAsked, "wr-hunter: TMX record and its replay through http_request (no bridge)");
+        check(field(st, "target") == "28000" && field(st, "targetSplits") == "3", "wr-hunter: the TMX record replay is the split target");
+        // the TMX top panel asked when it was first drawn: one row per driver, the fastest first
+        const std::string top = hook("top");
+        std::printf("  wr-hunter top: %s\n", top.c_str());
+        check(field(top, "state") == "2" && field(top, "n") == "2" && field(top, "rank") == "#1", "wr-hunter: TMX top (api/replays, one per driver)");
+        // the race's fastest ghost as the target (times from get_ghost / get_ghost_checkpoints)
+        hook("target 2");
+        for (int f = 0; f < 62; f++) drawFrame(cb);
+        const std::string gs = hook("state");
+        check(field(gs, "target") == "28500" && field(gs, "targetSplits") == "3" && g_ghostReads > 0, "wr-hunter: race ghost from get_ghost");
+        hook("target 1");
+        // in a replay: the followed car's run at the replay's time
+        g_state = OTMF_STATE_REPLAY;
+        g_car.flags = OTMF_CAR_VALID | OTMF_CAR_REPLAY | OTMF_CAR_RUNNING;
+        g_car.race_time_ms = 12000;
+        g_cps = {8800};
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        check(has(g_log, "replay: the run widgets follow the replay"), "wr-hunter: replays followed (OTMF_CAR_REPLAY)");
+        // Race the record from the main menu: the cached record replay, copied to Replays/Downloaded, OTMF_PLAY_AGAINST
+        g_state = OTMF_STATE_MAIN_MENU;
+        g_car.flags = 0;
+        drawFrame(cb);
+        const std::string rr = hook("race");
+        std::printf("  wr-hunter race: %s\n", rr.c_str());
+        std::string played = g_playPaths.empty() ? std::string() : g_playPaths[0];
+#ifdef _WIN32
+        for (char& c : played) // Windows: the plugin's own backslashes are fine there
+            if (c == '\\') c = '/';
+#endif
+        check(g_playPaths.size() == 1 && g_playFlags[0] == OTMF_PLAY_AGAINST && played.find(g_user) == 0 &&
+                  played.find("Tracks/Replays/Downloaded/") != std::string::npos && played.find('\\') == std::string::npos &&
+                  fs::exists(fs::u8path(played)),
+              "wr-hunter: Race the record: replay copied to Replays/Downloaded, handed over with OTMF_PLAY_AGAINST");
+        check(rr == "Starting the race against the replay.", "wr-hunter: race status");
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        check(!has(g_log, "stopped:"), "wr-hunter: no failure");
+    } else if (id == "tmx-browser") {
+#ifdef HZOT_FAKE_TMX
+        check((info->caps & OTMF_CAP_NETWORK) != 0, "tmx-browser: caps network");
+        // a search on the game's exchange (United: TMUF-X), answered on the plugin's worker thread through http_request_sync
+        auto waitFor = [&](const char* what, const std::function<bool(const std::string&)>& done) {
+            std::string st;
+            for (int i = 0; i < 600; i++) { // the plugin keeps 1 s between API requests, 250 ms between pictures
+                drawFrame(cb);
+                st = hook("state");
+                if (done(st)) return st;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            std::printf("  tmx-browser: no %s: %s\n", what, st.c_str());
+            return st;
+        };
+        hook("search");
+        std::string st = waitFor("results", [](const std::string& t) { return field(t, "results") != "0" && field(t, "loading") == "0"; });
+        std::printf("  tmx-browser search: %.160s\n", st.c_str());
+        check(field(st, "game") == "tmuf" && field(st, "results") == "12" && field(st, "more") == "1", "tmx-browser: search (TMUF-X, 12 maps, more)");
+        st = waitFor("pictures", [](const std::string& t) { return atoi(field(t, "created").c_str()) >= 2 && field(t, "inflight") == "0"; });
+        check(atoi(field(st, "created").c_str()) >= 2 && g_textures == atoi(field(st, "created").c_str()), "tmx-browser: pictures of the visible cards as host textures (create_texture_rgba)");
+        bool mediaLane = false, apiLane = true;
+        {
+            std::lock_guard<std::mutex> lock(g_httpLock);
+            for (size_t i = 0; i < g_httpUrls.size(); i++) {
+                if (g_httpUrls[i].find("/trackshow/") != std::string::npos) mediaLane |= (g_httpFlags[i] & OTMF_HTTP_LANE_MEDIA) != 0;
+                if (g_httpUrls[i].find("/api/") != std::string::npos) apiLane &= (g_httpFlags[i] & OTMF_HTTP_LANE_MEDIA) == 0;
+            }
+        }
+        check(mediaLane && apiLane, "tmx-browser: pictures on the media lane, API requests not");
+        // Play from the main menu: the map file into the user folder, then play_map_file
+        g_state = OTMF_STATE_MAIN_MENU;
+        hook("select 2");
+        hook("play");
+        st = waitFor("start", [](const std::string&) { return !g_playPaths.empty(); });
+        std::string played = g_playPaths.empty() ? std::string() : g_playPaths[0];
+#ifdef _WIN32
+        for (char& c : played)
+            if (c == '\\') c = '/';
+#endif
+        std::printf("  tmx-browser play: %s\n", played.c_str());
+        check(g_playPaths.size() == 1 && g_playFlags[0] == 0 && played.find(g_user + "Tracks/Challenges/Downloaded/_Horizon/") == 0 &&
+                  played.find(".Challenge.Gbx") != std::string::npos && played.find('\\') == std::string::npos && fs::exists(fs::u8path(played)),
+              "tmx-browser: map saved in the user folder and started with play_map_file");
+        check(faketmx::count("/trackgbx/") == 1 && faketmx::count("/trackplay/") == 0, "tmx-browser: map file from /trackgbx/, no tmtp link");
+        st = hook("state");
+        check(field(st, "msg").find("Map started") != std::string::npos || has(g_log, "play_map_file -> 0"), "tmx-browser: started");
+        check(!has(g_log, "stopped:"), "tmx-browser: no failure");
+#else
+        check(false, "tmx-browser: built without HZOT_FAKE_TMX");
+#endif
+    } else if (id == "hzot-test") {
         check((info->caps & (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK)) ==
                   (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK),
               "caps: menu, events, overlay (panels), extra network");
