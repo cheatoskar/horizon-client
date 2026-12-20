@@ -12,7 +12,7 @@
   },
   "online": "online-ok",
   "description": "Steering, gas, brake and speed on screen.",
-  "author": "cheatoskar",
+  "author": "The TM Horizon authors",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": false,

@@ -12,7 +12,7 @@
   },
   "online": "online-ok",
   "description": "Splits against your PB and the TMX record.",
-  "author": "cheatoskar",
+  "author": "The TM Horizon authors",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": false,
