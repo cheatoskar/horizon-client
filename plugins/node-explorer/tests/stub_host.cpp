@@ -109,7 +109,7 @@ void setup() {
     gameInfo.host_version = "0.0.0-test";
     gameInfo.loader = 2;
 
-    // TM Horizon tokens (src/host/ui/ui.h)
+    // TM Horizon tokens (ui-core/include/horizon_ui/ui.h)
     memset(&style, 0, sizeof(style));
     style.size = sizeof(style);
     style.accent = rgba(1.0f, 0.42f, 0.10f, 1.0f);

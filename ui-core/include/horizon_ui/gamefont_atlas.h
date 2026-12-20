@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "host/game/gamefont_core.h"
+#include "gamefont_core.h"
 #include "imgui.h"
 
 namespace horizon {

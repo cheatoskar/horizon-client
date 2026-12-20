@@ -25,7 +25,8 @@
 #include "backends/imgui_impl_dx9.h"
 #include "backends/imgui_impl_win32.h"
 #include "horizon_plugin.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
+#include "host/ui/ui_blur.h"
 #include "imgui.h"
 #include "../plugins/tmx-browser/tests/fake_tmx.h" // --faketmx: TMX answers without the network
 #include "preview_game.h"                           // the fake game picture under the menu (Direct3D, so the blur sees it)
@@ -276,8 +277,8 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    setIconFontFile("assets/lucide-subset.ttf");
-    setFontFolder("assets/fonts");
+    setIconFontFile("ui-core/fonts/lucide-subset.ttf");
+    setFontFolder("ui-core/fonts");
     {
         const unsigned bit = game == "eswc" ? HORIZON_GAME_ESWC : game == "sunrise" ? HORIZON_GAME_SUNRISE : game == "original" ? HORIZON_GAME_ORIGINAL
                            : game == "tmuf" ? HORIZON_GAME_TMUF : HORIZON_GAME_TMNF;

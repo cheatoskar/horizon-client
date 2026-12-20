@@ -1,6 +1,6 @@
 // The slim Horizon bar at the top edge of the game window.
-#include "ui.h"
-#include "ui_common.h"
+#include "horizon_ui/ui.h"
+#include "horizon_ui/ui_common.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // BringWindowToDisplayFront

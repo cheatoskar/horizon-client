@@ -8,6 +8,7 @@
 
 #include "common/util.h"
 #include "host/bridge.h"
+#include "host/panels.h"
 #include "host/stats.h"
 #include "gamectl/gamectl.h"
 #include "reflect/reflect.h"
@@ -148,6 +149,7 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
     overlayCreateContext();
     d3dInstall();
     bridgeStart();
+    panelsInit(); // horizon-ui-core's panels get this host's settings, log and guarded draw calls
     pluginsLoadAll();
     hostConfigSave(true);
     HLOG("ready: %zu plugin folder(s) found", pluginCount());

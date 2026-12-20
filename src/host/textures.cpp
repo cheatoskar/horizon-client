@@ -7,7 +7,7 @@
 
 #include "common/util.h"
 #include "host/plugins.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
 
 extern "C" unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* comp, int req_comp);
 extern "C" void stbi_image_free(void* data);

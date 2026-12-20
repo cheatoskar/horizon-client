@@ -9,7 +9,7 @@
 #include "common/profile.h"
 #include "common/settings.h"
 #include "host/host.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
 
 namespace horizon {
 

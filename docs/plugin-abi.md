@@ -302,7 +302,7 @@ const bool compact = room < 560.0f * scale;   /* scale = m->scale or style()->sc
 In the compact layout:
 
 - one column: cards and side panes below each other, side lists 130-170 px x scale instead of 220-260,
-- buttons and checkboxes in a row wrap to the next line when the next one does not fit (`plugins/client-common/ckui.h`: `ck::sameLineIfFits`, `ck::checkboxWidth`, `ck::buttonWidth`, `ck::narrow`, `ck::roomWidth`),
+- buttons and checkboxes in a row wrap to the next line when the next one does not fit (`ui-core/include/horizon_ui/ckui.h`: `ck::sameLineIfFits`, `ck::checkboxWidth`, `ck::buttonWidth`, `ck::narrow`, `ck::roomWidth`),
 - long lines wrap (`TextWrapped`, `PushTextWrapPos(0)`), tables drop secondary columns, input widths are `min(wanted * scale, room - label)`,
 - a header with a title and chips puts the chips on their own line (or drops them) instead of drawing them over the title.
 
@@ -409,7 +409,7 @@ Filled buttons use `accent_deep` with `accent_ink` text (Exchange's bright game 
 
 The host draws widget windows (`HORIZON_PANEL_HUD`, menu closed) in `widget_bg` at the player's widget background (the default 65 % gives the theme's alpha) with `radius_widget` corners; `HORIZON_PANEL_SQUARE` keeps them at `radius_widget` too and drops the border.
 
-Plugins in this repo draw through `plugins/client-common/ckui.h`: `ck::look(host)` gives every field filled (an older host: its own look, `legacy`; no style: Stadium), and `ck::button`, `ck::segmented`, `ck::toggle`, `ck::beginTabs`/`tabItem`/`endTabs`, `ck::drawSectionHeader`, `ck::drawChip`, `ck::drawWidgetTitle` draw the theme's shapes (the host menu uses the same code). Give tab labels an id part (`"Settings###settings"`): Stadium shows them in capitals.
+Plugins in this repo draw through `ui-core/include/horizon_ui/ckui.h` (horizon-ui-core; `plugins/client-common/ckui.h` forwards to it): `ck::look(host)` gives every field filled (an older host: its own look, `legacy`; no style: Stadium), and `ck::button`, `ck::segmented`, `ck::toggle`, `ck::beginTabs`/`tabItem`/`endTabs`, `ck::drawSectionHeader`, `ck::drawChip`, `ck::drawWidgetTitle` draw the theme's shapes (the host menu uses the same code). Give tab labels an id part (`"Settings###settings"`): Stadium shows them in capitals.
 
 ## ABI 1.7: `HORIZON_PANEL_SQUARE`
 

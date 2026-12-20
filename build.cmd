@@ -15,7 +15,7 @@ cd /d "%~dp0"
 for %%d in (build build\loader build\host build\imgui build\common build\test build\plugins dist dist\legacy dist\legacy\horizon dist\legacy\horizon\plugins) do if not exist %%d mkdir %%d
 
 set "DEFS=/DNDEBUG /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS"
-set "CXX=cl /nologo /c /O2 /MT /GS /Zi /W4 /WX /EHsc /std:c++17 /utf-8 %DEFS% /Iinclude /Isrc /Ithird_party\imgui"
+set "CXX=cl /nologo /c /O2 /MT /GS /Zi /W4 /WX /EHsc /std:c++17 /utf-8 %DEFS% /Iinclude /Isrc /Iui-core\include /Ithird_party\imgui"
 
 rem --- Legacy Loader: DirectInput pass-through + loads horizon\host.dll. Nothing else.
 cl /nologo /c /O1 /GS- /W4 /WX /EHs-c- /std:c++17 %DEFS% /Iinclude /Fo"build\loader\\" src\loader\loader.cpp || exit /b 1
@@ -28,11 +28,13 @@ rem plugins link only the core (no Direct3D backend: a plugin never imports d3d9
 lib /nologo /OUT:build\imgui_core.lib build\imgui\imgui.obj build\imgui\imgui_draw.obj build\imgui\imgui_tables.obj build\imgui\imgui_widgets.obj || exit /b 1
 
 rem --- common code shared by host, plugins and tests
-%CXX% /Fo"build\common\\" /Fd"build\common\common.pdb" src\common\*.cpp || exit /b 1
+%CXX% /Fo"build\common\\" /Fd"build\common\common.pdb" src\common\*.cpp ui-core\src\anchor.cpp || exit /b 1
 lib /nologo /OUT:build\common.lib build\common\*.obj || exit /b 1
 
 rem --- host
 %CXX% /Fo"build\host\\" /Fd"build\host\host.pdb" src\host\*.cpp src\host\ui\*.cpp src\host\game\*.cpp || exit /b 1
+rem horizon-ui-core (ui-core\README.md): menu, bar, toasts, panels, scale rule
+%CXX% /Fo"build\host\\" /Fd"build\host\host.pdb" ui-core\src\ui_style.cpp ui-core\src\ui_menu.cpp ui-core\src\ui_bar.cpp ui-core\src\ui_toasts.cpp ui-core\src\panels.cpp ui-core\src\scale.cpp || exit /b 1
 rem the map uid from the engine's id table (shared with the client mods), for the statistics lines
 %CXX% /Iplugins\client-common /Fo"build\host\\" /Fd"build\host\host.pdb" plugins\client-common\mapident.cpp || exit /b 1
 rem vendored from legacy-randomizer (commit 7482627): reflection, game control, GBX header reader

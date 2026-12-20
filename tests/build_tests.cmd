@@ -21,7 +21,7 @@ if not exist build\test\cp mkdir build\test\cp
 %CXX% /Fo"build\test\cp\\" /Fd"build\test\cp\p.pdb" tests\fake_cp.cpp || exit /b 1
 link /nologo /DLL /MACHINE:X86 /SAFESEH /DYNAMICBASE /NXCOMPAT /OUT:build\test\cp\TMCompPatch.dll /IMPLIB:build\test\cp\TMCompPatch.lib build\test\cp\fake_cp.obj kernel32.lib || exit /b 1
 rem headless menu input test (the dim layer must not take the pointer)
-%CXX% /Fo"build\test\\" /Fd"build\test\t.pdb" /Ithird_party\imgui tests\ui_input_test.cpp src\host\ui\ui_style.cpp src\host\ui\ui_menu.cpp src\host\ui\ui_bar.cpp || exit /b 1
+%CXX% /Fo"build\test\\" /Fd"build\test\t.pdb" /Ithird_party\imgui tests\ui_input_test.cpp ui-core\src\ui_style.cpp ui-core\src\ui_menu.cpp ui-core\src\ui_bar.cpp || exit /b 1
 link /nologo /MACHINE:X86 /OUT:build\test\ui_input_test.exe build\test\ui_input_test.obj build\test\ui_style.obj build\test\ui_menu.obj build\test\ui_bar.obj build\imgui_core.lib user32.lib gdi32.lib kernel32.lib ole32.lib windowscodecs.lib || exit /b 1
 rem crash test: two modules that throw while drawing (tests\crashy, one source, ids crashmenu and crashoverlay)
 for %%M in (menu overlay) do (

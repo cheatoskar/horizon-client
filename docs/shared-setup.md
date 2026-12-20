@@ -103,5 +103,5 @@ module in the file that is installed in this game, and leaves modules not in the
 format is refused.
 
 Code: `src/common/setup.h` (key classes, copy, export/import, anchors; unit test `testSharedSetup`),
-`src/host/hostcfg.cpp` (the stores and the buttons), `src/host/panels.cpp` (anchors). Host test:
+`src/host/hostcfg.cpp` (the stores and the buttons), `ui-core/src/anchor.cpp` and `ui-core/src/panels.cpp` (anchors). Host test:
 `tests\run_tests.cmd`, "shared setup".

@@ -5,7 +5,7 @@
 #include <string>
 
 #include "common/util.h"
-#include "host/game/gamefont_atlas.h"
+#include "horizon_ui/gamefont_atlas.h"
 #include "host/host.h"
 #include "imgui.h"
 

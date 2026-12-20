@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Builds assets/lucide-subset.ttf from the unpacked npm package lucide-static (ISC licence).
+"""Builds ui-core/fonts/lucide-subset.ttf from the unpacked npm package lucide-static (ISC licence).
 
 Usage (from the repo root):
     npm pack lucide-static@<version>      # in an empty folder, then unpack with tar
     python tools/make_icon_font.py <path to the unpacked "package" folder>
 
-Writes assets/lucide-subset.ttf, third_party/lucide/LICENSE and updates the generated block
-(HZ_ICON_* codepoints) in include/horizon_imgui.h and the codepoint array in src/host/ui/ui_icons.h.
+Writes ui-core/fonts/lucide-subset.ttf, ui-core/fonts/LICENSE-Lucide.txt and updates the generated block
+(HZ_ICON_* codepoints) in include/horizon_imgui.h and the codepoint array in ui-core/include/horizon_ui/ui_icons.h.
 Codepoints are Lucide's own and are plugin ABI: never renumber, only append icons.
 Needs fontTools (python -m pip install --user fonttools).
 """
@@ -79,13 +79,11 @@ def main():
     ss = subset.Subsetter(opts)
     ss.populate(unicodes=codes)
     ss.subset(font)
-    out = os.path.join(root, "assets", "lucide-subset.ttf")
+    out = os.path.join(root, "ui-core", "fonts", "lucide-subset.ttf")
     font.save(out)
     print("wrote", out, os.path.getsize(out), "bytes,", len(ICONS), "icons")
 
-    lic = os.path.join(root, "third_party", "lucide")
-    os.makedirs(lic, exist_ok=True)
-    shutil.copyfile(os.path.join(pkg, "LICENSE"), os.path.join(lic, "LICENSE"))
+    shutil.copyfile(os.path.join(pkg, "LICENSE"), os.path.join(root, "ui-core", "fonts", "LICENSE-Lucide.txt"))
 
     lines = [BEGIN,
              "// Icons: Lucide (ISC licence), a subset merged into every host font (body, bold, title, small, mono).",
@@ -103,9 +101,9 @@ def main():
     for c in sorted(codes):
         arr.append("    0x%04X, 0x%04X," % (c, c))
     arr += ["    0};", ""]
-    with open(os.path.join(root, "src", "host", "ui", "ui_icons.h"), "w", newline="") as f:
+    with open(os.path.join(root, "ui-core", "include", "horizon_ui", "ui_icons.h"), "w", newline="") as f:
         f.write("\r\n".join(arr))
-    print("updated include/horizon_imgui.h and src/host/ui/ui_icons.h")
+    print("updated include/horizon_imgui.h and ui-core/include/horizon_ui/ui_icons.h")
     for n, c in zip(ICONS, codes):
         print("%-30s 0x%04X" % (macro(n), c))
     return 0

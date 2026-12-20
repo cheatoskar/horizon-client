@@ -7,7 +7,7 @@
 #ifdef small
 #undef small
 #endif
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -102,7 +102,7 @@ int main() {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    setIconFontFile("assets/lucide-subset.ttf");
+    setIconFontFile("ui-core/fonts/lucide-subset.ttf");
     loadFonts(1.0f);
     applyStyle(1.0f);
     unsigned char* px;
