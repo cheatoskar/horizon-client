@@ -80,6 +80,11 @@ moved, unchanged) and an OpenTMF one. `build_opentmf.cmd` builds Windows x64 (MS
 | `wr-hunter` | splits from `get_checkpoint_times(0)`, ghosts from `get_ghost`, replays from `OTMF_CAR_REPLAY`, map UID from the event; TMX record, top list and replays straight from `tmnf.exchange`/`tmuf.exchange` with `http_request` (`src/tmx_direct.cpp` answers the bridge's paths with the launcher's JSON); Race the record with `OTMF_PLAY_AGAINST`, ghosts with `OTMF_PLAY_ADD_GHOST` (`src/game_opentmf.cpp`) | respawn times of a watched replay before the plugin saw them |
 | `tmx-browser` | requests through `http_request_sync` on its worker threads (pictures on `OTMF_HTTP_LANE_MEDIA`), pictures as host textures, maps saved to `<user>/Tracks/Challenges/Downloaded/_Horizon/` and started with `play_map_file` (no tmtp link) | none known |
 
+Where the OpenTMF ABI does not allow the Horizon code word for word, the difference is listed here with the Horizon line:
+
+- `input-display`: Horizon declares only `HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY` (`plugins/input-display/input_display.cpp:473`) because it reads the game's memory. OpenTMF grants `read-game` only together with `OTMF_CAP_GAME_EVENTS` in the info caps, so `get_car_state` answers `OTMF_ERR_PERMISSION` without it: `plugins/input-display/opentmf_main.cpp` adds the bit with `HZOT_EXTRA_CAPS` (no `on_event` is needed). The fake host now answers `OTMF_ERR_PERMISSION` the same way, so a missing cap fails the test.
+- `wr-hunter`: Horizon counts every `RACE_START` as a run (`plugins/wr-hunter/wr_hunter.cpp:1910`, `startRun()` at 304) because its hosts send no run events for replays (`docs/plugin-abi.md`: "Replay and editor give no run events"). OpenTMF sends `RACE_START` when a replay starts, so every replay watched adds attempts to the map's statistics (about two per watch). Not changed here; it is an OpenTMF point (no `RACE_START` in replays), listed in `plugin-test-findings.md`.
+
 The tests (`otmf_<id>_test`) link each plugin's sources with the fake host (`tests/fake_otmf_host.cpp`): sample race
 data (a car, checkpoint times, two ghosts), canned TMX answers (`plugins/tmx-browser/tests/fake_tmx.h` for the
 browser), frames drawn with all panels, and checks of what each plugin read, asked and drew.

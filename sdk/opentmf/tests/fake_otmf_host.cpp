@@ -153,6 +153,8 @@ struct FakeGhost {
 };
 std::vector<FakeGhost> g_ghosts;
 int g_carReads = 0, g_ghostReads = 0;
+// OpenTMF grants "read-game" only together with OTMF_CAP_GAME_EVENTS in the plugin's info caps (its granted()).
+uint32_t g_infoCaps = 0;
 int32_t gameStateNow() { return g_state; }
 const OtmfMapInfo* currentMap(OtmfPluginHandle p) {
     h(p);
@@ -160,6 +162,7 @@ const OtmfMapInfo* currentMap(OtmfPluginHandle p) {
 }
 OtmfResult carState(OtmfPluginHandle p, int32_t car, OtmfCarState* out) {
     h(p);
+    if (!(g_infoCaps & OTMF_CAP_GAME_EVENTS)) return OTMF_ERR_PERMISSION;
     if (!g_raceData) return OTMF_ERR_NOT_SUPPORTED;
     if (!out || out->size < sizeof(uint32_t) * 2 || (car != OTMF_CAR_FOLLOWED && car != 0)) return OTMF_ERR_INVALID_ARG;
     g_carReads++;
@@ -170,7 +173,7 @@ OtmfResult carState(OtmfPluginHandle p, int32_t car, OtmfCarState* out) {
 }
 int32_t cpTimes(OtmfPluginHandle p, int32_t, int32_t* out, int32_t capacity) {
     h(p);
-    if (!g_raceData) return 0;
+    if (!g_raceData || !(g_infoCaps & OTMF_CAP_GAME_EVENTS)) return 0;
     for (int32_t i = 0; out && i < capacity && i < static_cast<int32_t>(g_cps.size()); i++) out[i] = g_cps[static_cast<size_t>(i)];
     return static_cast<int32_t>(g_cps.size());
 }
@@ -748,6 +751,7 @@ int main() {
     if (!info) return 1;
     const std::string id = info->id;
     std::printf("plugin %s (%s), caps 0x%x, flags 0x%x\n", info->id, info->name, info->caps, info->flags);
+    g_infoCaps = info->caps;
 
     const bool race = id != "hzot-test" && id != "sample";
     if (race) setupRace(id);
