@@ -13,6 +13,11 @@ AngelScript source: the official SDK zip `angelscript_2.38.0.zip` from https://w
 tag `2.38.0` in the official SVN, https://svn.code.sf.net/p/angelscript/code/tags/2.38.0/). Copied from `sdk/angelscript/`
 and `sdk/add_on/`; the other add-ons, samples, docs and project files are left out. Built as a static library by
 `plugins/scripts/build_plugin.cmd` (`/W3`, its warnings are not ours; our code includes its headers as external).
+For the 64-bit targets (OpenTMF) two assembler files of the same zip are copied too, unchanged:
+`source/as_callfunc_x64_msvc_asm.asm` (Windows x64, MASM) and `source/as_callfunc_arm64_gcc.S` (Android and Linux arm64).
+`angelscript/CMakeLists.txt` builds the library with them (see `plugins/scripts/CMakeLists.txt`); Windows x86 does not
+need either. Linux x86_64 uses `as_callfunc_x64_gcc.cpp` (inline assembler, already here). For Android the CMake
+build compiles `scriptstdstring.cpp` with `-UANDROID` (an `#endif` in the wrong place in 2.38.0; the file is not edited).
 
 Copied from my legacy-randomizer repo (MIT), commit 7482627, not edited here (update by copying again):
 
