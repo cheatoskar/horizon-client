@@ -861,6 +861,7 @@ int main() {
         g_cps = {8800};
         for (int f = 0; f < 3; f++) drawFrame(cb);
         check(has(g_log, "replay: the run widgets follow the replay"), "wr-hunter: replays followed (OTMF_CAR_REPLAY)");
+#ifdef HZOT_FAKE_OUT // the plugin builds only (user folder on disk)
         // Race the record from the main menu: the cached record replay, copied to Replays/Downloaded, OTMF_PLAY_AGAINST
         g_state = OTMF_STATE_MAIN_MENU;
         g_car.flags = 0;
@@ -877,6 +878,7 @@ int main() {
                   fs::exists(fs::u8path(played)),
               "wr-hunter: Race the record: replay copied to Replays/Downloaded, handed over with OTMF_PLAY_AGAINST");
         check(rr == "Starting the race against the replay.", "wr-hunter: race status");
+#endif
         for (int f = 0; f < 3; f++) drawFrame(cb);
         check(!has(g_log, "stopped:"), "wr-hunter: no failure");
     } else if (id == "tmx-browser") {
