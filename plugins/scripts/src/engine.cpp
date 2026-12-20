@@ -1,6 +1,5 @@
 #include "engine.h"
 
-#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,6 +7,7 @@
 
 #include "angelscript.h"
 #include "fsutil.h"
+#include "platform.h"
 #include "scriptarray/scriptarray.h"
 #include "scriptbuilder/scriptbuilder.h"
 
@@ -117,13 +117,28 @@ void clampSetting(ScriptSetting& st) {
         *static_cast<int32_t*>(st.addr) = std::clamp(*static_cast<int32_t*>(st.addr), 0, static_cast<int32_t>(st.meta.options.size()) - 1);
 }
 
+// MSVC (Horizon Client x86, OpenTMF Windows x64): structured exception handling, so an access violation in a script
+// binding stops only that script. Elsewhere (OpenTMF on Linux/Android) there is no such boundary: a signal handler
+// would have to take over SIGSEGV from the host (the Rust runtime has its own) and jump out of foreign frames, which is
+// not safe. There only C++ exceptions are caught; the bindings that read raw memory (Reflection, Nod) are not in that
+// build (api_reflection_none.cpp), and everything else is typed and range-checked. A crash in a binding ends the game
+// there, and OpenTMF's crash marker (PLUGIN-API.md 6.6) disables the plugin on the next start.
 int executeGuarded(asIScriptContext* ctx, bool* crashed) {
+#ifdef _MSC_VER
     __try {
         return ctx->Execute();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *crashed = true;
         return asERROR;
     }
+#else
+    try {
+        return ctx->Execute();
+    } catch (...) {
+        *crashed = true;
+        return asERROR;
+    }
+#endif
 }
 
 } // namespace
@@ -221,7 +236,7 @@ bool Manager::init(const HorizonHostApi* host, const std::wstring& scriptsDir, c
     if (!dataDir_.empty() && dataDir_.back() != L'\\') dataDir_ += L'\\';
     gate_.game = gameBit;
     g_instance = this;
-    startMs = nowMs = GetTickCount64();
+    startMs = nowMs = tickMs();
     g_memUsed = 0;
     asSetGlobalMemoryFunctions(capAlloc, capFree);
     engine_ = asCreateScriptEngine();
@@ -250,6 +265,8 @@ void Manager::shutdown() {
     for (auto& s : scripts_) unloadScript(*s, true);
     scripts_.clear();
     reflectionShutdown();
+    raceShutdown();
+    raceRead = false;
     if (engine_) {
         engine_->ShutDownAndRelease();
         engine_ = nullptr;
@@ -390,6 +407,7 @@ bool Manager::compile(Script& s) {
     if (game == HORIZON_GAME_TMUF) b.DefineWord("TMUF");
     if (game & HORIZON_GAME_FOREVER) b.DefineWord("FOREVER");
     if (game & HORIZON_GAME_LEGACY) b.DefineWord("LEGACY");
+    if (game == kGameOpenTMF) b.DefineWord("OPENTMF"); // not FOREVER: #if FOREVER blocks use Forever Reflection paths
     const std::string moduleName = "script:" + s.id;
     if (b.StartNewModule(engine_, moduleName.c_str()) < 0) {
         addMessage(s, Message::Error, "", "could not create the script module");
@@ -397,7 +415,7 @@ bool Manager::compile(Script& s) {
     }
     s.files.clear();
     for (const FileStamp& f : scriptFiles(s.folder)) {
-        if (f.rel.size() < 3 || _stricmp(f.rel.c_str() + f.rel.size() - 3, ".as") != 0) continue;
+        if (f.rel.size() < 3 || stricmpAscii(f.rel.c_str() + f.rel.size() - 3, ".as") != 0) continue;
         std::string code;
         std::wstring path = s.folder + widen(f.rel);
         std::replace(path.begin(), path.end(), L'/', L'\\');
@@ -688,6 +706,7 @@ void Manager::rescan() {
 
 void Manager::tick(uint64_t now) {
     nowMs = now;
+    frameSerial++;
     if (!engine_) return;
     if (now >= nextPollMs_) {
         nextPollMs_ = now + 500;

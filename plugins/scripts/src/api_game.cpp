@@ -1,12 +1,13 @@
 // Game namespace: state, online, the running map, and the two game-control calls (game-control
 // permission, offline only, never with Competition Patch). Nothing here touches input, timing or physics.
-#include <windows.h>
 #include <string.h>
 
 #include <string>
 
 #include "angelscript.h"
 #include "engine.h"
+#include "platform.h"
+#include "race.h"
 
 namespace hs {
 namespace {
@@ -48,6 +49,7 @@ std::string gameName() {
     case HORIZON_GAME_ORIGINAL: return "original";
     case HORIZON_GAME_TMNF: return "tmnf";
     case HORIZON_GAME_TMUF: return "tmuf";
+    case kGameOpenTMF: return "opentmf";
     default: return "";
     }
 }
@@ -61,6 +63,29 @@ std::string gameTitle() {
 bool isForever() {
     Manager* m = currentManager();
     return m && (m->game & HORIZON_GAME_FOREVER);
+}
+
+bool isOpenTmf() {
+    Manager* m = currentManager();
+    return m && m->game == kGameOpenTMF;
+}
+
+int raceCpTime(int index, const RaceData* self) {
+    return index >= 0 && index < static_cast<int>(self->cpTimes.size()) ? self->cpTimes[static_cast<size_t>(index)] : -1;
+}
+
+// Game::CurrentRace(): the followed car's run, typed (race.h). One object, refreshed in place at most once a frame.
+RaceData* currentRace() {
+    if (!requirePerm(PermReadGame, "Game::CurrentRace")) return nullptr;
+    Manager* m = currentManager();
+    if (!m) return nullptr;
+    if (m->raceReadAt != m->frameSerial || !m->raceRead) {
+        m->raceReadAt = m->frameSerial;
+        m->raceRead = true;
+        m->race = RaceData();
+        readRace(m->host(), &m->race);
+    }
+    return &m->race;
 }
 
 bool canControl() {
@@ -112,7 +137,7 @@ void HORIZON_CALL runMenu(void* user) {
 
 bool endsWithNoCase(const std::string& s, const char* suf) {
     const size_t n = strlen(suf);
-    return s.size() >= n && _stricmp(s.c_str() + s.size() - n, suf) == 0;
+    return s.size() >= n && stricmpAscii(s.c_str() + s.size() - n, suf) == 0;
 }
 
 // Queued for the end of the frame (the host's safe point), not run inside the script's callback.
@@ -167,6 +192,25 @@ bool registerGameApi(asIScriptEngine* e) {
     R(e->RegisterObjectProperty("Map", "const int authorScore", asOFFSET(MapData, authorScore)));
     R(e->RegisterObjectProperty("Map", "const bool isStunts", asOFFSET(MapData, isStunts)));
 
+    // Game::Race: the followed car's run (CurrentRace), owned by the plugin like Map
+    R(e->RegisterObjectType("Race", 0, asOBJ_REF | asOBJ_NOCOUNT));
+    R(e->RegisterObjectProperty("Race", "const bool valid", asOFFSET(RaceData, valid)));
+    R(e->RegisterObjectProperty("Race", "const bool running", asOFFSET(RaceData, running)));
+    R(e->RegisterObjectProperty("Race", "const bool finished", asOFFSET(RaceData, finished)));
+    R(e->RegisterObjectProperty("Race", "const bool replay", asOFFSET(RaceData, replay)));
+    R(e->RegisterObjectProperty("Race", "const int time", asOFFSET(RaceData, timeMs)));
+    R(e->RegisterObjectProperty("Race", "const int checkpoints", asOFFSET(RaceData, checkpoints)));
+    R(e->RegisterObjectProperty("Race", "const int respawns", asOFFSET(RaceData, respawns)));
+    R(e->RegisterObjectProperty("Race", "const int lap", asOFFSET(RaceData, lap)));
+    R(e->RegisterObjectProperty("Race", "const float speed", asOFFSET(RaceData, speedKmh)));
+    R(e->RegisterObjectProperty("Race", "const int gear", asOFFSET(RaceData, gear)));
+    R(e->RegisterObjectProperty("Race", "const float rpm", asOFFSET(RaceData, rpm)));
+    R(e->RegisterObjectProperty("Race", "const bool inputs", asOFFSET(RaceData, inputs)));
+    R(e->RegisterObjectProperty("Race", "const float steer", asOFFSET(RaceData, steer)));
+    R(e->RegisterObjectProperty("Race", "const float gas", asOFFSET(RaceData, gas)));
+    R(e->RegisterObjectProperty("Race", "const float brake", asOFFSET(RaceData, brake)));
+    R(e->RegisterObjectMethod("Race", "int CheckpointTime(int index) const", asFUNCTION(raceCpTime), asCALL_CDECL_OBJLAST));
+
     R(e->RegisterGlobalFunction("State GetState()", asFUNCTION(gameState), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool IsOnline()", asFUNCTION(isOnline), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool InRace()", asFUNCTION(inRace), asCALL_CDECL));
@@ -174,6 +218,8 @@ bool registerGameApi(asIScriptEngine* e) {
     R(e->RegisterGlobalFunction("string Name()", asFUNCTION(gameName), asCALL_CDECL));
     R(e->RegisterGlobalFunction("string Title()", asFUNCTION(gameTitle), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool IsForever()", asFUNCTION(isForever), asCALL_CDECL));
+    R(e->RegisterGlobalFunction("bool IsOpenTMF()", asFUNCTION(isOpenTmf), asCALL_CDECL));
+    R(e->RegisterGlobalFunction("Race@ CurrentRace()", asFUNCTION(currentRace), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool CanControl()", asFUNCTION(canControl), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool PlayMapFile(const string &in path)", asFUNCTION(playMapFile), asCALL_CDECL));
     R(e->RegisterGlobalFunction("bool ReturnToMenu()", asFUNCTION(returnToMenu), asCALL_CDECL));

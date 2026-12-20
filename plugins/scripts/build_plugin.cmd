@@ -21,9 +21,11 @@ if not exist build\angelscript.lib (
 )
 
 rem our code: /W4 /WX from %CXX%; AngelScript's headers are external (their warnings are not ours)
-set "SINC=/I%PD%\src /Iplugins\node-explorer\src /external:W0 /external:Ithird_party\angelscript\include /external:Ithird_party\angelscript\add_on"
+set "SINC=/I%PD%\src /Iplugins\node-explorer\src /Iplugins\client-common /external:W0 /external:Ithird_party\angelscript\include /external:Ithird_party\angelscript\add_on"
 if exist "%CD%\*.obj" del /q "%CD%\*.obj"
 %CXX% /MP %SINC% /Fo"%CD%\\" /Fd"%OD%\p.pdb" %PD%\src\*.cpp || exit /b 1
+rem client-common's game reads (Game::CurrentRace on TMNF/TMUF: race_horizon.cpp)
+%CXX% /MP %SINC% /Fo"%CD%\\" /Fd"%OD%\p.pdb" plugins\client-common\gameread.cpp || exit /b 1
 rem the Node Explorer's read layer (safe reads, class catalog, paths, value types): reused as is
 %CXX% /MP %SINC% /Fo"%CD%\\" /Fd"%OD%\p.pdb" plugins\node-explorer\src\safe_read.cpp plugins\node-explorer\src\catalog.cpp plugins\node-explorer\src\path.cpp plugins\node-explorer\src\values.cpp || exit /b 1
 rem vendored reflect module (from legacy-randomizer, not ours: /W3 like in build.cmd)

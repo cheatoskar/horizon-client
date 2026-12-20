@@ -1,5 +1,9 @@
 // Small file helpers for Horizon Scripts: UTF-8/UTF-16, reading and writing whole files, the file
 // snapshot that drives hot reload, and the name check for a script's own data folder (IO namespace).
+//
+// Paths are std::wstring with '\\' as written by the Windows code. fsutil.cpp is the Win32 version (Horizon Client,
+// OpenTMF on Windows); fsutil_posix.cpp the one for Linux and Android (OpenTMF), where wchar_t is UTF-32 and '\\'
+// counts as a separator too, so the callers' path code stays the same on every platform.
 #pragma once
 
 #include <stddef.h>
@@ -18,6 +22,9 @@ bool readFile(const std::wstring& path, std::string* out, size_t maxBytes);
 // Writes (replaces) a whole file. append: adds to the end instead.
 bool writeFile(const std::wstring& path, const std::string& data, bool append = false);
 bool fileExists(const std::wstring& path);
+// Size of an existing file (0 when it is missing or unreadable).
+uint64_t fileSize(const std::wstring& path);
+bool deleteFile(const std::wstring& path);
 bool dirExists(const std::wstring& path);
 // Creates the folder and its parents. True when it exists afterwards.
 bool makeDirs(const std::wstring& path);

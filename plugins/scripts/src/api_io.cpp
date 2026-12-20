@@ -1,8 +1,6 @@
 // IO namespace: text files in the script's own data folder (horizon\data\scripts\<id>\), nothing else.
 // Names are checked (safeDataName: no drive, no "..", no backslash); 1 MB per file, 16 MB and 256
 // files per script.
-#include <windows.h>
-
 #include <algorithm>
 #include <string>
 
@@ -59,10 +57,7 @@ bool writeImpl(const std::string& name, const std::string& text, bool append) {
         return false;
     }
     uint64_t oldSize = 0;
-    if (!isNew) {
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) oldSize = (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
-    }
+    if (!isNew) oldSize = fileSize(p);
     if (append && oldSize + text.size() > kMaxFile) {
         scriptError("IO: a file may hold at most 1 MB");
         return false;
@@ -82,7 +77,7 @@ bool appendText(const std::string& name, const std::string& text) { return write
 
 bool removeFile(const std::string& name) {
     const std::wstring p = pathFor(name, "IO::Delete");
-    return !p.empty() && DeleteFileW(p.c_str()) != 0;
+    return !p.empty() && deleteFile(p);
 }
 
 CScriptArray* list() {

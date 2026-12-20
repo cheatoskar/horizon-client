@@ -3,6 +3,6 @@ name = "Map Info"
 author = "cheatoskar"
 version = "1.3.0"
 description = "Map name, author and medal times as a widget."
-games = ["eswc", "sunrise", "original", "tmnf", "tmuf"]
+games = ["eswc", "sunrise", "original", "tmnf", "tmuf", "opentmf"]
 online = "online-ok"
 permissions = ["ui", "settings", "read-game"]
