@@ -1,0 +1,25 @@
+{
+  "id": "tmx-browser",
+  "name": "TMX Browser",
+  "version": "0.3.0",
+  "kind": "native",
+  "abi": 1,
+  "games": ["opentmf"],
+  "binaries": {
+    "windows-x64": "tmx-browser.dll",
+    "linux-x64": "libtmx-browser.so",
+    "android-arm64": "libtmx-browser.so"
+  },
+  "online": "online-ok",
+  "description": "Search TMX and play maps in the game.",
+  "author": "cheatoskar",
+  "license": "MIT",
+  "icon": "icon.png",
+  "enabled_by_default": true,
+  "ui": { "min_w": 420, "min_h": 320, "pref_w": 900, "pref_h": 620 },
+  "permissions": ["ui", "settings", "game-control", "network"],
+  "network": {
+    "hosts": ["tmnf.exchange", "tmuf.exchange", "nations.tm-exchange.com", "sunrise.tm-exchange.com", "original.tm-exchange.com"],
+    "why": "Map search, pictures and map files from TMX."
+  }
+}

@@ -1,6 +1,10 @@
 #include "tmx_logic.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -149,6 +153,7 @@ std::string downloadFolder(bool forever, const std::string& userFolder, const st
     return mapsFolder(forever, userFolder, gameFolder) + "Downloaded\\_Horizon\\";
 }
 
+#ifdef _WIN32
 static std::wstring widen(const std::string& s) {
     if (s.empty()) return std::wstring();
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
@@ -199,6 +204,51 @@ bool readFile(const std::string& pathUtf8, std::string& out) {
     CloseHandle(h);
     return true;
 }
+#else
+// OpenTMF on Linux/Android: the same with POSIX calls; the Windows paths the plugin builds get '/'.
+static std::string osPath(std::string p) {
+    for (char& c : p)
+        if (c == '\\') c = '/';
+    return p;
+}
+
+bool createDirs(const std::string& pathUtf8) {
+    const std::string p = osPath(pathUtf8);
+    const size_t last = p.find_last_of('/');
+    if (last == std::string::npos) return true;
+    const std::string dir = p.substr(0, last);
+    for (size_t i = 1; i <= dir.size(); i++) {
+        if (i != dir.size() && dir[i] != '/') continue;
+        const std::string part = dir.substr(0, i);
+        struct stat st;
+        if (stat(part.c_str(), &st) == 0) {
+            if (!S_ISDIR(st.st_mode)) return false;
+            continue;
+        }
+        if (mkdir(part.c_str(), 0755) != 0 && (stat(part.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))) return false;
+    }
+    struct stat st;
+    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool writeFile(const std::string& pathUtf8, const void* data, size_t len) {
+    FILE* f = fopen(osPath(pathUtf8).c_str(), "wb");
+    if (!f) return false;
+    const bool ok = len == 0 || fwrite(data, 1, len, f) == len;
+    return fclose(f) == 0 && ok;
+}
+
+bool readFile(const std::string& pathUtf8, std::string& out) {
+    FILE* f = fopen(osPath(pathUtf8).c_str(), "rb");
+    if (!f) return false;
+    out.clear();
+    char buf[16384];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    fclose(f);
+    return true;
+}
+#endif
 
 // ---------------------------------------------------------------- favourites
 static horizon::Json jStr(const std::string& s) {
