@@ -3,7 +3,7 @@
 // direction at quarter size. The menu draws the result over the whole display under a dark tint.
 // Every object here is in D3DPOOL_DEFAULT (render targets) or belongs to the device: blurRelease() must run before
 // each Reset, else the game's Reset fails and a fullscreen toggle hangs the game.
-#include "ui.h"
+#include "host/ui/ui_blur.h"
 
 #include <windows.h>
 #include <d3d9.h>

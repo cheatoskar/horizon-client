@@ -1,7 +1,7 @@
 // The menu: Stadium fullscreen (or a window) with round tabs at the top, Exchange a centred window (or fullscreen) with
 // the sidebar (mods, Horizon pages, other mods) and the selected page; the glass behind it; the first-start screen.
-#include "ui.h"
-#include "ui_common.h"
+#include "horizon_ui/ui.h"
+#include "horizon_ui/ui_common.h"
 
 #include "imgui.h"
 #include "horizon_imgui.h" // HZ_ICON_*

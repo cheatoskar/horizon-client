@@ -14,7 +14,7 @@
 #include "backends/imgui_impl_win32.h"
 #include "common/util.h"
 #include "host/game/browsersearch_draw.h"
-#include "host/game/gamefont_atlas.h"
+#include "horizon_ui/gamefont_atlas.h"
 #include "imgui.h"
 
 #include <cstdio>

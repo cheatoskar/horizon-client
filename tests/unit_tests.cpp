@@ -23,7 +23,7 @@
 #include "horizon_plugin.h"
 #include "host/game/browsersearch_core.h"
 #include "host/game/browsersearch_sites.h"
-#include "host/game/gamefont_core.h"
+#include "horizon_ui/gamefont_core.h"
 #include "host/game/forever_poll.h"
 #include "host/game/trackindex_core.h"
 #include "host/game/trackindex_sites.h"
@@ -37,10 +37,10 @@
 #include "gamectl/gamectl_ghost.h"
 #include "gamectl/gamectl_replay.h"
 #include "host/stats_log.h"
-#include "host/toast_queue.h"
+#include "horizon_ui/toast_queue.h"
 #include "../tests/abi12/abi12_sizes.h"
-#include "host/ui/ui_theme.h"
-#include "../plugins/client-common/ckui.h" // ck::look (no ImGui part without imgui.h)
+#include "horizon_ui/ui_theme.h"
+#include "horizon_ui/ckui.h" // ck::look (no ImGui part without imgui.h)
 
 // ABI 1.3 layout: one minor for three branches' additions, appended after the 1.2 tables in a fixed order
 // (open_page, notify, bridge_request, bridge_state; post_present at the end of the device callbacks).

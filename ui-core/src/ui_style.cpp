@@ -1,12 +1,16 @@
 // Tokens, fonts and the ImGui style of the Horizon menu, per theme (ui_theme.h).
-#include "ui.h"
+// MSVC: sscanf/fopen/getenv are fine here (no _s variants: the library builds with gcc and clang too)
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include "horizon_ui/ui.h"
 
-#include "ui_icons.h"
+#include "horizon_ui/ui_icons.h"
 
 #include "imgui.h"
 
-#include <windows.h>
-
+#include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <map>
 #include <new>
@@ -58,47 +62,59 @@ Tokens g_tokens = themeTokens(kThemeStadium, 0);
 HorizonStyle g_hstyle = {};
 std::string g_iconFile;  // fallback for the standalone UI preview (no host.dll, so no resource)
 std::string g_iconBytes; // owns the file's bytes: the atlas does not copy them
-std::string g_fontFolder; // the previews: assets\fonts\ (no host.dll resources)
+std::string g_fontFolder; // the previews: ui-core\fonts\ (no host.dll resources)
 std::map<std::string, std::string> g_fontBytes; // owns bundled font files read from g_fontFolder
+BundledFontReader g_bundledReader = nullptr;   // the platform layer's bundled fonts (Horizon: host.dll resources)
 
 // Latin text plus the general punctuation block (dashes, quotes, ellipsis).
 const ImWchar kRanges[] = {0x0020, 0x00FF, 0x2013, 0x203A, 0};
 
-std::string fontsDir() {
-    char win[MAX_PATH] = {};
-    if (GetWindowsDirectoryA(win, MAX_PATH) == 0) return "C:\\Windows\\Fonts\\";
-    return std::string(win) + "\\Fonts\\";
-}
-
+#ifdef _WIN32
 bool fileExists(const std::string& path) {
-    return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
 }
+#endif
 
 bool readWholeFile(const std::string& path, std::string& out) {
     out.clear();
-    HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    const DWORD n = GetFileSize(h, nullptr);
-    if (n != INVALID_FILE_SIZE && n > 0 && n < (8u << 20)) {
-        out.resize(n);
-        DWORD got = 0;
-        if (!ReadFile(h, &out[0], n, &got, nullptr) || got != n) out.clear();
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    if (std::fseek(f, 0, SEEK_END) == 0) {
+        const long n = std::ftell(f);
+        if (n > 0 && n < (8l << 20) && std::fseek(f, 0, SEEK_SET) == 0) {
+            out.resize(static_cast<size_t>(n));
+            if (std::fread(&out[0], 1, out.size(), f) != out.size()) out.clear();
+        }
     }
-    CloseHandle(h);
+    std::fclose(f);
     return !out.empty();
 }
 
-// An RCDATA resource of host.dll (the module this code is in); false when there is none (the previews).
-bool resourceData(int id, const void** data, int* size) {
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&resourceData), &self);
-    HRSRC r = self ? FindResourceW(self, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)) : nullptr; // RT_RCDATA
-    HGLOBAL g = r ? LoadResource(self, r) : nullptr;
-    const void* p = g ? LockResource(g) : nullptr;
-    if (!p || SizeofResource(self, r) == 0) return false;
-    *data = p;
-    *size = static_cast<int>(SizeofResource(self, r));
+// Default system fonts: the Windows font folder, nothing elsewhere (the host sets a resolver).
+std::string defaultSystemFont(const char* file) {
+#ifdef _WIN32
+    const char* win = std::getenv("SystemRoot");
+    if (!win || !*win) win = std::getenv("WINDIR");
+    const std::string path = std::string(win && *win ? win : "C:\\Windows") + "\\Fonts\\" + file;
+    return fileExists(path) ? path : std::string();
+#else
+    (void)file;
+    return std::string();
+#endif
+}
+SystemFontResolver g_systemResolver = &defaultSystemFont;
+
+// A font that ships with the host: the reader's bytes, or the same file from the font folder (previews).
+bool bundledData(const char* file, const void** data, int* size) {
+    if (g_bundledReader && g_bundledReader(file, data, size) && *data && *size > 0) return true;
+    if (g_fontFolder.empty()) return false;
+    std::string& bytes = g_fontBytes[file];
+    if (bytes.empty() && !readWholeFile(g_fontFolder + file, bytes)) return false;
+    *data = bytes.data();
+    *size = static_cast<int>(bytes.size());
     return true;
 }
 
@@ -111,27 +127,21 @@ ImFontConfig textConfig() {
     return cfg;
 }
 
-// A Windows font at the given pixel size; nullptr when the file is missing.
+// A system font (Windows: C:\Windows\Fonts) at the given pixel size; nullptr when the host has none.
 ImFont* addSystem(const char* file, float px) {
-    const std::string path = fontsDir() + file;
-    if (!fileExists(path)) return nullptr;
+    const std::string path = g_systemResolver ? g_systemResolver(file) : std::string();
+    if (path.empty()) return nullptr;
     ImFontConfig cfg = textConfig();
     ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kRanges);
     if (f) mergeIcons(px);
     return f;
 }
 
-// A font bundled into host.dll (RCDATA id), or the same file from the font folder (previews); nullptr when neither.
-ImFont* addBundled(int id, const char* file, float px) {
+// A font that ships with the host (ui-core/fonts); nullptr when the host does not have it.
+ImFont* addBundled(const char* file, float px) {
     const void* data = nullptr;
     int size = 0;
-    if (!resourceData(id, &data, &size)) {
-        if (g_fontFolder.empty()) return nullptr;
-        std::string& bytes = g_fontBytes[file];
-        if (bytes.empty() && !readWholeFile(g_fontFolder + file, bytes)) return nullptr;
-        data = bytes.data();
-        size = static_cast<int>(bytes.size());
-    }
+    if (!bundledData(file, &data, &size)) return nullptr;
     ImFontConfig cfg = textConfig();
     cfg.FontDataOwnedByAtlas = false; // the resource (or g_fontBytes) outlives the atlas
     ImFont* f = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kRanges);
@@ -139,9 +149,9 @@ ImFont* addBundled(int id, const char* file, float px) {
     return f;
 }
 
-// The Lucide subset (RCDATA 120 in host.dll, else the file set by setIconFontFile); empty when neither exists.
+// The Lucide subset (the reader's lucide-subset.ttf, else the file set by setIconFontFile); empty when neither exists.
 bool iconFontData(const void** data, int* size) {
-    if (resourceData(120, data, size)) return true;
+    if (g_bundledReader && g_bundledReader("lucide-subset.ttf", data, size) && *data && *size > 0) return true;
     if (g_iconBytes.empty() && !g_iconFile.empty()) readWholeFile(g_iconFile, g_iconBytes);
     if (g_iconBytes.empty()) return false;
     *data = g_iconBytes.data();
@@ -165,13 +175,6 @@ void mergeIcons(float px) {
     ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg,
                                                reinterpret_cast<const ImWchar*>(kIconRanges));
 }
-
-// The theme fonts bundled into host.dll (host.rc, assets\fonts, SIL OFL 1.1).
-const int kResBarlowCondensedXbi = 121; // BarlowCondensed-ExtraBoldItalic.ttf
-const int kResBarlowCondensedBold = 122; // BarlowCondensed-Bold.ttf
-const int kResBarlowRegular = 123;       // Barlow-Regular.ttf
-const int kResBarlowMedium = 124;        // Barlow-Medium.ttf
-const int kResBarlowSemiBold = 125;      // Barlow-SemiBold.ttf
 
 // One font slot: the first source that exists. Every slot adds exactly one font (the last resort is ImGui's own), so
 // both themes have the same number of fonts in the same order and reloadFonts keeps the ImFont objects.
@@ -231,6 +234,14 @@ float scale() {
     return g_scale;
 }
 
+void setBundledFontReader(BundledFontReader reader) {
+    g_bundledReader = reader;
+}
+
+void setSystemFontResolver(SystemFontResolver resolver) {
+    g_systemResolver = resolver;
+}
+
 void setIconFontFile(const std::string& path) {
     g_iconFile = path;
 }
@@ -271,23 +282,23 @@ void addFonts(float scale) {
         g_fonts.display = addFirst({[](float px) { return addSystem("segoeuib.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                    30.0f * s);
     } else {
-        g_fonts.body = addFirst({[](float px) { return addBundled(kResBarlowRegular, "Barlow-Regular.ttf", px); },
+        g_fonts.body = addFirst({[](float px) { return addBundled("Barlow-Regular.ttf", px); },
                                  [](float px) { return addSystem("segoeui.ttf", px); }},
                                 16.0f * s);
-        g_fonts.bodyBold = addFirst({[](float px) { return addBundled(kResBarlowSemiBold, "Barlow-SemiBold.ttf", px); },
+        g_fonts.bodyBold = addFirst({[](float px) { return addBundled("Barlow-SemiBold.ttf", px); },
                                      [](float px) { return addSystem("seguisb.ttf", px); }},
                                     16.0f * s);
-        g_fonts.title = addFirst({[](float px) { return addBundled(kResBarlowCondensedXbi, "BarlowCondensed-ExtraBoldItalic.ttf", px); },
+        g_fonts.title = addFirst({[](float px) { return addBundled("BarlowCondensed-ExtraBoldItalic.ttf", px); },
                                   [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                  30.0f * s);
-        g_fonts.small = addFirst({[](float px) { return addBundled(kResBarlowMedium, "Barlow-Medium.ttf", px); },
+        g_fonts.small = addFirst({[](float px) { return addBundled("Barlow-Medium.ttf", px); },
                                   [](float px) { return addSystem("segoeui.ttf", px); }},
                                  13.5f * s);
         g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
-        g_fonts.label = addFirst({[](float px) { return addBundled(kResBarlowCondensedBold, "BarlowCondensed-Bold.ttf", px); },
+        g_fonts.label = addFirst({[](float px) { return addBundled("BarlowCondensed-Bold.ttf", px); },
                                   [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                  17.0f * s);
-        g_fonts.display = addFirst({[](float px) { return addBundled(kResBarlowCondensedXbi, "BarlowCondensed-ExtraBoldItalic.ttf", px); },
+        g_fonts.display = addFirst({[](float px) { return addBundled("BarlowCondensed-ExtraBoldItalic.ttf", px); },
                                     [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                    44.0f * s);
     }

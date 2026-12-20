@@ -5,8 +5,8 @@
 #include <mutex>
 
 #include "host/host.h"
-#include "host/toast_queue.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/toast_queue.h"
+#include "horizon_ui/ui.h"
 
 namespace horizon {
 namespace {

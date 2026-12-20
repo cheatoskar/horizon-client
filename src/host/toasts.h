@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "horizon_plugin.h"
-#include "host/toast_queue.h"
+#include "horizon_ui/toast_queue.h"
 
 namespace horizon {
 

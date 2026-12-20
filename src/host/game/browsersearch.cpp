@@ -59,7 +59,7 @@
 #include "gamectl/gamectl.h"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
 #include "host/game/browsersearch_core.h"
 #include "host/game/browsersearch_sites.h"
 #include "host/game/browsersearch_draw.h"

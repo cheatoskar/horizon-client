@@ -1,0 +1,237 @@
+// horizon-ui-core on its own: the scale rule, anchors, the font setup without any platform font, and a headless ImGui
+// frame with the menu, the bar, a toast and a widget of a fake plugin (PanelHost with an in-memory settings map).
+// Runs on every platform the library builds for (no window, no GPU). Exit code 0 = all passed.
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "horizon_ui/anchor.h"
+#include "horizon_ui/host_keys.h"
+#include "horizon_ui/panels.h"
+#include "horizon_ui/scale.h"
+#include "horizon_ui/toast_queue.h"
+#include "horizon_ui/ui.h"
+#include "imgui.h"
+#include "horizon_imgui.h" // HZ_ICON_* (after imgui.h)
+#include "horizon_ui/otmf_icons.h"
+
+#ifndef HORIZON_UI_FONT_DIR
+#define HORIZON_UI_FONT_DIR ""
+#endif
+
+namespace {
+
+int g_fail = 0, g_pass = 0;
+void check(bool ok, const char* what) {
+    if (ok) {
+        g_pass++;
+    } else {
+        g_fail++;
+        std::printf("FAIL %s\n", what);
+    }
+}
+bool near(float a, float b) { return std::fabs(a - b) < 0.0015f; }
+
+using namespace horizon::ui;
+
+void testScale() {
+    DisplayScale d = displayScale(1080, 1920, 1080, 0, 0, false);
+    check(near(d.base, 1.0f) && d.contentPct == 100 && d.menuPct == 85 && near(d.user, 1.0f) && near(d.scale, 1.0f), "1080p auto: 1.0");
+    d = displayScale(1440, 2560, 1440, 0, 0, false);
+    check(near(d.base, 1440.0f / 1080.0f) && d.contentPct == 90 && d.menuPct == 80 && near(d.user, 1.2f), "1440p auto: base 1.33 x 90 %");
+    d = displayScale(2160, 3840, 2160, 0, 0, false);
+    check(near(d.base, 2.0f) && near(d.user, 1.8f) && near(d.scale, 1.8f), "2160p auto: 1.8");
+    d = displayScale(4320, 7680, 4320, 0, 0, false);
+    check(near(d.base, 2.0f), "base at most 2");
+    d = displayScale(720, 1280, 720, 0, 0, false);
+    check(near(d.base, 1.0f) && d.contentPct == 100, "base at least 1, 720p");
+    d = displayScale(1440, 2560, 1440, 110, 70, false);
+    check(d.contentPct == 110 && d.menuPct == 70 && near(d.user, 1440.0f / 1080.0f * 1.1f), "settings used");
+    d = displayScale(1080, 1920, 1080, 130, 65, false);
+    check(d.contentPct == 100 && d.menuPct == 85, "out-of-range settings = auto");
+    d = displayScale(1080, 1920, 1080, 79, 0, false);
+    check(d.contentPct == 100, "79 % = auto");
+    // the game window is small on a big monitor (TMUF at 640x480 on 2160p): the menu is made smaller to fit
+    d = displayScale(2160, 640, 480, 0, 0, false);
+    check(d.scale < d.user && d.scale >= 0.8f - 0.001f, "small window: fitted, not below 0.8");
+    check(near(d.scale, fitScale(d.user, 640, 480, 85)), "same as fitScale");
+    d = displayScale(2160, 0, 0, 0, 0, false);
+    check(near(d.scale, d.user), "no window size: user scale");
+    d = displayScale(1080, 1920, 1080, 0, 90, true);
+    check(near(d.scale, fitScale(d.user, 1920, 1080, 95)), "fullscreen menu: 95 % share");
+    check(contentSettingFrom(80) == 80 && contentSettingFrom(125) == 125 && contentSettingFrom(126) == 0, "content setting range");
+    check(menuSizeSettingFrom(60) == 60 && menuSizeSettingFrom(75) == 0, "menu size values");
+}
+
+void testAnchor() {
+    const Anchor a = anchorOf(1700, 900, 200, 100, 1920, 1080);
+    check(a.valid && a.ax == 1.0f && a.ay == 1.0f, "bottom right anchor");
+    float x = 0, y = 0;
+    placeAt(a, 200, 100, 1920, 1080, x, y);
+    check(near(x, 1700) && near(y, 900), "anchor round trip");
+    placeAt(a, 200, 100, 3840, 2160, x, y);
+    check(near(3840 - (x + 200), (1920 - 1900) * 2.0f), "keeps its edge at 4K");
+    check(splitEntry("1,1,0,0,1,100,10,20,300,90,0,1.00", 1, 3) == "1,1,0,0,1,100,10,50,300,30,0,1.00", "split entry");
+}
+
+// ---- fake host for the panels
+std::map<std::string, std::string> g_settings;
+std::vector<std::string> g_log;
+int g_draws = 0;
+HorizonStyle g_style = {};
+struct FakePlugin {
+    std::string id, name;
+    bool running = true, enabled = true;
+} g_plugin{"wr-hunter", "WR Hunter"};
+
+PanelOwner* owner() { return reinterpret_cast<PanelOwner*>(&g_plugin); }
+PanelOwnerInfo info(const PanelOwner* o) {
+    const FakePlugin* p = reinterpret_cast<const FakePlugin*>(o);
+    PanelOwnerInfo i;
+    i.id = p->id;
+    i.name = p->name;
+    return i;
+}
+PanelOwnerState stateOf(const PanelOwner* o) {
+    const FakePlugin* p = reinterpret_cast<const FakePlugin*>(o);
+    return PanelOwnerState{p->running, p->enabled, false};
+}
+void drawWidget(void*) {
+    g_draws++;
+    ImGui::TextUnformatted("12.345");
+}
+
+void frame(float w, float h, bool menu) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(w, h);
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    panelsBeginFrame();
+    PanelsFrame f;
+    f.menuOpen = menu;
+    panelsDrawWindows(f);
+    Model m;
+    m.hostVersion = "test";
+    Actions a;
+    bool open = menu;
+    if (menu) drawMenu(m, a, &open);
+    bool openMenu = false;
+    drawBar(m, a, false, menu, &openMenu);
+    std::vector<ToastView> toasts(1);
+    toasts[0].owner = "host";
+    toasts[0].title = "Toast";
+    toasts[0].text = "from the test";
+    drawToasts(toasts);
+    ImGui::Render();
+}
+
+void testFontsAndFrame() {
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    // no system fonts anywhere (Linux/Android without a resolver): every slot must still get a font
+    setSystemFontResolver([](const char*) { return std::string(); });
+    setFontFolder(HORIZON_UI_FONT_DIR);
+    setIconFontFile(std::string(HORIZON_UI_FONT_DIR) + "lucide-subset.ttf");
+    setTheme(kThemeStadium, HORIZON_GAME_TMNF);
+    const float s = displayScale(1080, 1920, 1080, 0, 0, false).scale;
+    loadFonts(s);
+    applyStyle(s);
+    const Fonts& f = fonts();
+    check(f.body && f.bodyBold && f.title && f.small && f.mono && f.label && f.display, "seven font slots");
+    unsigned char* px = nullptr;
+    int tw = 0, th = 0;
+    io.Fonts->GetTexDataAsRGBA32(&px, &tw, &th);
+    check(px && tw > 0 && th > 0, "atlas builds");
+    const bool barlow = *HORIZON_UI_FONT_DIR && f.body && f.body != f.mono && f.body->FindGlyphNoFallback(0x2014) != nullptr;
+    check(!*HORIZON_UI_FONT_DIR || barlow, "Barlow from the font folder");
+    check(!*HORIZON_UI_FONT_DIR || (f.body && f.body->FindGlyphNoFallback(static_cast<ImWchar>(HZ_ICON_LAYOUT_GRID)) != nullptr), "icons merged");
+    fillHorizonStyle(g_style);
+    check(g_style.size >= sizeof(HorizonStyle) - 64 && near(g_style.scale, s), "HorizonStyle filled");
+
+    PanelHost h;
+    h.ownerInfo = &info;
+    h.ownerState = &stateOf;
+    h.style = []() -> const HorizonStyle* { return &g_style; };
+    h.gameState = []() { return static_cast<int>(HORIZON_STATE_SOLO_RACE); };
+    h.getString = [](const std::string& k, const std::string& fb) {
+        auto it = g_settings.find(k);
+        return it == g_settings.end() ? fb : it->second;
+    };
+    h.setString = [](const std::string& k, const std::string& v) { g_settings[k] = v; };
+    h.getInt = [](const std::string& k, int fb) {
+        auto it = g_settings.find(k);
+        return it == g_settings.end() ? fb : std::atoi(it->second.c_str());
+    };
+    h.setInt = [](const std::string& k, int v) { g_settings[k] = std::to_string(v); };
+    h.log = [](int, const char* who, const char* text) { g_log.push_back(std::string(who) + ": " + text); };
+    setPanelHost(h);
+
+    HorizonPanelDef def = {};
+    def.size = sizeof(def);
+    def.key = "run";
+    def.title = "Run";
+    def.flags = HORIZON_PANEL_HUD;
+    def.draw = &drawWidget;
+    check(panelRegister(owner(), &def) == HORIZON_OK, "register a HUD panel");
+    def.key = "Bad Key";
+    check(panelRegister(owner(), &def) == HORIZON_ERR_INVALID_ARG, "bad key refused");
+    check(!g_log.empty() && g_log[0].rfind("wr-hunter: panel \"run\"", 0) == 0, "logged under the plugin id");
+
+    for (int i = 0; i < 4; i++) frame(1920, 1080, false);
+    check(g_draws > 0, "widget drawn with the menu closed");
+    float r[6] = {};
+    check(panelTestInfo("wr-hunter", "run", r) == 1 && r[2] > 0.0f && r[4] >= 0.0f, "widget placed in its slot");
+    check(panelVisible(owner(), "run") == 1, "panel visible");
+    for (int i = 0; i < 3; i++) frame(1920, 1080, true);
+    check(true, "menu frame");
+
+    panelsSaveAll();
+    const std::string entry = g_settings[std::string(keys::kPanelPrefix) + "wr-hunter.run"];
+    int fields = entry.empty() ? 0 : 1;
+    for (char c : entry) fields += c == ',';
+    check(fields == 16, "saved entry: 12 fields + anchor");
+
+    g_plugin.enabled = false;
+    g_draws = 0;
+    for (int i = 0; i < 2; i++) frame(1920, 1080, false);
+    check(g_draws == 0, "switched-off plugin: no draw");
+    g_plugin.enabled = true;
+
+    panelsRemoveOwner(owner());
+    check(panelTestInfo("wr-hunter", "run", r) == -1, "removed with its owner");
+    ImGui::DestroyContext();
+}
+
+void testToastQueue() {
+    horizon::ToastQueue q;
+    horizon::ToastItem t;
+    t.title = "a";
+    q.push(t);
+    horizon::ToastConditions c;
+    q.step(16, c);
+    check(q.visible().size() == 1, "toast shown");
+}
+
+// otmf_icons.h (OpenTMF names) has the same values as the HZ_ICON_* list; tools/gen_otmf_icons.py --check compares all.
+void testOtmfIcons() {
+    check(OTMF_ICON_SETTINGS == HZ_ICON_SETTINGS && std::string(OTMF_ICON_SETTINGS_U8) == HZ_ICON_SETTINGS_U8, "otmf icon: settings");
+    check(OTMF_ICON_MENU == HZ_ICON_MENU && std::string(OTMF_ICON_MENU_U8) == HZ_ICON_MENU_U8, "otmf icon: menu");
+    check(OTMF_ICON_LAYOUT_GRID == HZ_ICON_LAYOUT_GRID && std::string(OTMF_ICON_LAYOUT_GRID_U8) == HZ_ICON_LAYOUT_GRID_U8,
+          "otmf icon: layout grid");
+    check(OTMF_ICON_COUNT >= 50, "otmf icon count");
+}
+
+} // namespace
+
+int main() {
+    testScale();
+    testAnchor();
+    testToastQueue();
+    testFontsAndFrame();
+    testOtmfIcons();
+    std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

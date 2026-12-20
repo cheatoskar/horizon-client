@@ -56,14 +56,26 @@ extern "C" {
  * horizon_imgui.h. */
 #define HORIZON_IMGUI_VERSION_NUM 19150 /* 1.91.5 */
 
+/* __cdecl on 32-bit Windows (the games); 64-bit Windows, Linux and Android have one C convention each. The ABI on
+   Windows x86 is unchanged. */
 #ifndef HORIZON_CALL
+#if defined(_WIN32) && !defined(_WIN64)
 #define HORIZON_CALL __cdecl
+#else
+#define HORIZON_CALL
+#endif
 #endif
 
+#ifndef HORIZON_EXPORT
 #ifdef HORIZON_PLUGIN_BUILD
+#ifdef _WIN32
 #define HORIZON_EXPORT __declspec(dllexport)
 #else
+#define HORIZON_EXPORT __attribute__((visibility("default")))
+#endif
+#else
 #define HORIZON_EXPORT
+#endif
 #endif
 
 /* ------------------------------------------------------------------ games (bit mask) ---------- */

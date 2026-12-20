@@ -16,9 +16,10 @@
 #endif
 #include "backends/imgui_impl_dx9.h"
 #include "backends/imgui_impl_win32.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
+#include "host/ui/ui_blur.h"
 #include "imgui.h"
-#include "host/ui/ui_common.h" // ckui: the fake module page uses the plugins' rows
+#include "horizon_ui/ui_common.h" // ckui: the fake module page uses the plugins' rows
 #include "preview_game.h"
 
 #include <cstdio>
@@ -388,7 +389,7 @@ int runSizes(const char* tag) {
 #else
         const float s = fitScale(user, static_cast<float>(w), static_cast<float>(h), menuPct);
 #endif
-        setIconFontFile("assets/lucide-subset.ttf");
+        setIconFontFile("ui-core/fonts/lucide-subset.ttf");
         loadFonts(s);
         applyStyle(s);
         ImGui_ImplWin32_Init(hwnd);
@@ -453,7 +454,7 @@ int main(int argc, char** argv) {
     }
     setBackground(g_bgArg == "light" ? kBackgroundLight : g_bgArg == "dark" ? kBackgroundDark : kBackgroundMedium);
     setTheme(themeArg == "exchange" ? kThemeExchange : themeArg == "classic" ? kThemeClassic : kThemeStadium, gameBit(g_game));
-    setFontFolder("assets\\fonts");
+    setFontFolder("ui-core\\fonts");
     if (argc >= 2 && std::strcmp(argv[1], "sizes") == 0) {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         CreateDirectoryW(L"screens", nullptr);
@@ -493,7 +494,7 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     const float scale = g_h > 1080 ? static_cast<float>(g_h) / 1080.0f : 1.0f;
-    setIconFontFile("assets/lucide-subset.ttf");
+    setIconFontFile("ui-core/fonts/lucide-subset.ttf");
     loadFonts(scale);
     applyStyle(scale);
     ImGui_ImplWin32_Init(hwnd);

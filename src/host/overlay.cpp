@@ -21,8 +21,11 @@
 #include "host/panels.h"
 #include "host/toasts.h"
 #include "host/plugins.h"
-#include "host/ui/ui.h"
-#include "host/ui/ui_common.h" // the themed button
+#include "horizon_ui/ui.h"
+#include "horizon_ui/host_keys.h"
+#include "horizon_ui/scale.h"
+#include "host/ui/ui_blur.h"
+#include "horizon_ui/ui_common.h" // the themed button
 #include "imgui.h"
 #include "imgui_internal.h" // ErrorRecoveryStoreState / TryToRecoverState after a plugin threw
 #include "backends/imgui_impl_dx9.h"
@@ -80,16 +83,11 @@ HorizonUiMetrics g_metrics = {};
 bool g_welcome = false;      // the first-start screen comes with the next menu open (until its Start)
 bool g_blurFailed = false;   // logged once: the blur did not work on this device (plain tint)
 
-int menuSizeAuto() { return g_screenH >= 1440 ? 80 : 85; }
-int contentAuto() { return g_screenH >= 1440 ? 90 : 100; }
-int menuSizeSetting() {
-    const int v = hostSettingInt("ui.menu_size", 0);
-    return v == 60 || v == 70 || v == 80 || v == 90 ? v : 0;
-}
-int contentSetting() {
-    const int v = hostSettingInt("ui.content_scale", 0);
-    return v >= 80 && v <= 125 ? v : 0;
-}
+// The scale rule is horizon-ui-core's (horizon_ui/scale.h), so OpenTMF's host computes the same sizes.
+int menuSizeAuto() { return ui::menuSizeAutoPct(static_cast<float>(g_screenH)); }
+int contentAuto() { return ui::contentAutoPct(static_cast<float>(g_screenH)); }
+int menuSizeSetting() { return ui::menuSizeSettingFrom(hostSettingInt(ui::keys::kMenuSize, 0)); }
+int contentSetting() { return ui::contentSettingFrom(hostSettingInt(ui::keys::kContentScale, 0)); }
 int menuSizePct() { return menuSizeSetting() ? menuSizeSetting() : menuSizeAuto(); }
 // General -> Display: the menu fullscreen or as a window (host.json ui.menu_mode, 0 = the theme's own), the blur
 int menuModeSetting() {
@@ -112,7 +110,8 @@ float effectiveScale(int contentPct) {
     g_fitW = rc.right - rc.left;
     g_fitH = rc.bottom - rc.top;
     const bool full = ui::menuFullscreen(menuModeSetting(), hostSettingInt("ui.theme", ui::kThemeStadium));
-    return ui::fitScale(user, static_cast<float>(g_fitW), static_cast<float>(g_fitH), full ? 95 : menuSizePct());
+    return ui::displayScale(static_cast<float>(g_screenH), static_cast<float>(g_fitW), static_cast<float>(g_fitH), contentPct, menuSizeSetting(), full)
+        .scale;
 }
 
 // The game is in a race (or the editor's test drive): no input taken on TMNF/TMUF then.
@@ -166,6 +165,29 @@ void hostFree(void* p, void*) { free(p); }
 
 // The theme for plugins (ABI 1.8): tokens, scaled radii and fonts. Rebuilt with the fonts (scale, theme).
 void fillStyle() { ui::fillHorizonStyle(g_style); }
+
+// horizon-ui-core's bundled fonts (ui-core/fonts) are RCDATA resources of host.dll (host.rc).
+bool bundledFont(const char* file, const void** data, int* size) {
+    static const struct {
+        const char* file;
+        int id;
+    } kFonts[] = {{"lucide-subset.ttf", 120},           {"BarlowCondensed-ExtraBoldItalic.ttf", 121}, {"BarlowCondensed-Bold.ttf", 122},
+                  {"Barlow-Regular.ttf", 123},          {"Barlow-Medium.ttf", 124},                   {"Barlow-SemiBold.ttf", 125}};
+    for (const auto& f : kFonts) {
+        if (strcmp(f.file, file) != 0) continue;
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&bundledFont), &self);
+        HRSRC r = self ? FindResourceW(self, MAKEINTRESOURCEW(f.id), MAKEINTRESOURCEW(10)) : nullptr; // RT_RCDATA
+        HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+        const void* p = g ? LockResource(g) : nullptr;
+        if (!p || SizeofResource(self, r) == 0) return false;
+        *data = p;
+        *size = static_cast<int>(SizeofResource(self, r));
+        return true;
+    }
+    return false;
+}
 
 // General -> Display -> Theme (host.json "ui.theme"): 0 Stadium (default), 1 Exchange, 2 Classic.
 int themeSetting() { return ui::themeFromSetting(hostSettingInt("ui.theme", ui::kThemeStadium)); }
@@ -1185,11 +1207,12 @@ void overlayDeviceCreated(void* device, HWND window, void* params) {
         long height = rc.bottom - rc.top;
         if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi)) height = std::max(height, mi.rcMonitor.bottom - mi.rcMonitor.top);
         g_screenH = height;
-        g_baseScale = std::clamp(static_cast<float>(height) / 1080.0f, 1.0f, 2.0f);
+        g_baseScale = ui::baseScaleFor(static_cast<float>(height));
         // the player's content scale (General -> Display, Ctrl + wheel) on top: 90 % by default at 1440p and up
         g_contentPct = contentPctWanted();
         const float scale = effectiveScale(g_contentPct); // fitted to the window (small windows: smaller)
         pickTheme(); // the fonts are the theme's
+        ui::setBundledFontReader(&bundledFont);
         ui::loadFonts(scale);
         ui::applyStyle(scale);
         fillStyle();

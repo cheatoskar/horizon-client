@@ -6,28 +6,66 @@
 // Widgets (HUD panels and every window kept on screen) get a fixed slot at a screen edge the first time,
 // snap to the screen edges and to each other when moved, and have a layout mode (panelsDrawLayout): a frame
 // per widget to move, resize, minimise to an edge icon and hide.
-#include "host/panels.h"
+//
+// The host side (who owns a panel, settings, game state, log, the guarded call into the plugin) comes through
+// PanelHost (panels.h); a missing hook does the harmless thing (no settings, state "unknown", draw called directly).
+// MSVC: sscanf/fopen/getenv are fine here (no _s variants: the library builds with gcc and clang too)
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include "horizon_ui/panels.h"
 
 #include <cmath>
+#include <cstdarg>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "common/setup.h"
-#include "common/util.h"
-#include "host/plugins.h"
-#include "host/ui/ui_theme.h" // panelHiddenOffMap
-#include "host/ui/ui_common.h" // themed buttons
+#include "horizon_ui/anchor.h"
+#include "horizon_ui/ui_theme.h" // panelHiddenOffMap
+#include "horizon_ui/ui_common.h" // themed buttons
 #include "imgui.h"
 #include "imgui_internal.h" // MovingWindow: snapping while a window is dragged
 #include "horizon_imgui.h"  // HZ_ICON_* (after imgui.h)
 
 namespace horizon {
+namespace ui {
 namespace {
 
+PanelHost g_host;
+
+PanelOwnerState ownerState(const PanelOwner* o) { return g_host.ownerState ? g_host.ownerState(o) : PanelOwnerState{true, true, false}; }
+const HorizonStyle* hostStyle() { return g_host.style ? g_host.style() : nullptr; }
+bool layoutModeOn() { return g_host.layoutMode && g_host.layoutMode(); }
+std::string hostSetting(const std::string& k, const std::string& fb) { return g_host.getString ? g_host.getString(k, fb) : fb; }
+int hostSettingInt(const std::string& k, int fb) { return g_host.getInt ? g_host.getInt(k, fb) : fb; }
+void hostSetSetting(const std::string& k, const std::string& v) {
+    if (g_host.setString) g_host.setString(k, v);
+}
+void hostSetSettingInt(const std::string& k, int v) {
+    if (g_host.setInt) g_host.setInt(k, v);
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+void logLine(int level, const char* owner, const char* fmt, ...) {
+    if (!g_host.log) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_host.log(level, owner, buf);
+}
+#define HLOG(...) logLine(HORIZON_LOG_INFO, "host", __VA_ARGS__)
+
 struct HostPanel {
-    Plugin* plugin = nullptr;
+    PanelOwner* plugin = nullptr;
+    std::string ownerId, ownerName;         // PanelHost::ownerInfo, read at register
+    float minW = 480, minH = 320, prefW = 820, prefH = 560;
     std::string key, title;
     uint32_t icon = 0, flags = 0;
     HorizonPanelDrawFn draw = nullptr;
@@ -52,7 +90,7 @@ struct HostPanel {
     float scale = 1.0f;             // widgets that fit their content: resized = scaled (0.5..2.5)
     // The place as a share of the screen from the nearest edge (common/setup.h), saved with x/y: the widget
     // keeps its edge at any window size and in every game of the shared setup. x/y are where it is now.
-    setup::Anchor anchor;
+    Anchor anchor;
     // per session
     bool placeNext = true;          // apply x/y/w/h when the window is drawn next
     int slotFrames = 0;             // > 0: being put into its slot (the size is known after a frame or two)
@@ -68,7 +106,8 @@ ImVec2 g_screen(0, 0);
 
 // suspend_widgets (ABI minor 5): widgets another plugin hides for a while. Per start only, never saved.
 struct Suspension {
-    Plugin* by = nullptr;
+    PanelOwner* by = nullptr;
+    std::string byId, byName;
     std::string pluginId, prefix;
 };
 std::vector<Suspension> g_suspensions;
@@ -78,13 +117,13 @@ float uiScale() {
     return st && st->scale > 0.0f ? st->scale : 1.0f;
 }
 
-std::string settingKey(const HostPanel& q) { return "panel." + q.plugin->id + "." + q.key; }
+std::string settingKey(const HostPanel& q) { return "panel." + q.ownerId + "." + q.key; }
 
 // The anchor from where the widget is now (the player or its slot put it there).
 void reanchor(HostPanel& q) {
     const float w = q.lastW > 0.0f ? q.lastW : q.w, h = q.lastH > 0.0f ? q.lastH : q.h;
-    if (q.x < 0.0f) q.anchor = setup::Anchor{};
-    else if (g_screen.x > 0.0f && g_screen.y > 0.0f && w > 0.0f) q.anchor = setup::anchorOf(q.x, q.y, w, h, g_screen.x, g_screen.y);
+    if (q.x < 0.0f) q.anchor = Anchor{};
+    else if (g_screen.x > 0.0f && g_screen.y > 0.0f && w > 0.0f) q.anchor = anchorOf(q.x, q.y, w, h, g_screen.x, g_screen.y);
 }
 
 void save(HostPanel& q) {
@@ -115,7 +154,7 @@ void loadVideo(HostPanel& q, bool savedEntry) {
 }
 
 // A widget split into several: a new part without a saved place gets the old widget's entry (shown or not, size,
-// opacity, background), stacked under the parts before it (setup::splitEntry). WR Hunter's "run" (0.4.x test
+// opacity, background), stacked under the parts before it (splitEntry). WR Hunter's "run" (0.4.x test
 // builds) became Checkpoints, Respawns and No respawns.
 void migrateSplit(const HostPanel& q) {
     struct Split {
@@ -126,14 +165,14 @@ void migrateSplit(const HostPanel& q) {
     };
     static const Split kSplits[] = {{"wr-hunter", "run", "run-cp", 0, 3}, {"wr-hunter", "run", "run-respawns", 1, 3}, {"wr-hunter", "run", "run-clean", 2, 3}};
     for (const Split& m : kSplits) {
-        if (q.plugin->id != m.plugin || q.key != m.to) continue;
-        const std::string old = hostSetting("panel." + q.plugin->id + "." + m.from, "");
-        const std::string entry = setup::splitEntry(old, m.index, m.parts);
+        if (q.ownerId != m.plugin || q.key != m.to) continue;
+        const std::string old = hostSetting("panel." + q.ownerId + "." + m.from, "");
+        const std::string entry = splitEntry(old, m.index, m.parts);
         if (entry.empty()) return;
         hostSetSetting(settingKey(q), entry);
-        const int bg = hostSettingInt("panel." + q.plugin->id + "." + m.from + ".bg", -2);
+        const int bg = hostSettingInt("panel." + q.ownerId + "." + m.from + ".bg", -2);
         if (bg != -2) hostSetSettingInt(settingKey(q) + ".bg", bg);
-        HLOG("panels: %s.%s takes the place of %s (part %d of %d)", q.plugin->id.c_str(), m.to, m.from, m.index + 1, m.parts);
+        HLOG("panels: %s.%s takes the place of %s (part %d of %d)", q.ownerId.c_str(), m.to, m.from, m.index + 1, m.parts);
         return;
     }
 }
@@ -144,10 +183,10 @@ bool load(HostPanel& q) {
     int d = 0, k = 0, l = 0, c = 0, hc = 1, o = 100, mn = 0, ax = -1, ay = -1;
     float x = -1, y = -1, w = 0, h = 0, sc = 1.0f, ox = 0, oy = 0;
     const int got = v.empty() ? 0
-                              : sscanf_s(v.c_str(), "%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%f,%d,%d,%f,%f", &d, &k, &l, &c, &hc, &o, &x, &y, &w, &h,
+                              : std::sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%f,%d,%d,%f,%f", &d, &k, &l, &c, &hc, &o, &x, &y, &w, &h,
                                          &mn, &sc, &ax, &ay, &ox, &oy);
     if (got < 6) return false;
-    q.anchor = setup::Anchor{};
+    q.anchor = Anchor{};
     if (got >= 16 && ax >= 0 && ax <= 2 && ay >= 0 && ay <= 2 && ox > -1.0f && ox < 1.0f && oy > -1.0f && oy < 1.0f && x >= 0.0f) {
         q.anchor.ax = static_cast<float>(ax) * 0.5f;
         q.anchor.ay = static_cast<float>(ay) * 0.5f;
@@ -172,9 +211,14 @@ bool load(HostPanel& q) {
     return true;
 }
 
-HostPanel* find(const Plugin* p, const std::string& key) {
+HostPanel* find(const PanelOwner* p, const std::string& key) {
     for (auto& q : g_panels)
         if (q->plugin == p && q->key == key) return q.get();
+    return nullptr;
+}
+HostPanel* findById(const std::string& pluginId, const std::string& key) {
+    for (auto& q : g_panels)
+        if (q->ownerId == pluginId && q->key == key) return q.get();
     return nullptr;
 }
 
@@ -185,49 +229,46 @@ bool validKey(const char* k) {
     return true;
 }
 
-struct PanelCall {
-    HorizonPanelDrawFn fn;
-    void* user;
-};
-bool sehPanel(void* c) {
-    PanelCall* pc = static_cast<PanelCall*>(c);
-    __try {
-        pc->fn(pc->user);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+// The host's guarded call (Horizon: SEH + ImGui stack repair); without one the draw function is called directly.
+bool sehDraw(const HostPanel& q) {
+    if (g_host.callDraw) return g_host.callDraw(q.plugin, q.draw, q.user);
+    q.draw(q.user);
+    return true;
 }
-// a throw closes what the panel left open on the ImGui stacks, so the host's window still ends cleanly
-bool sehDraw(HorizonPanelDrawFn fn, void* user) {
-    PanelCall c{fn, user};
-    return imguiGuardedCall(&sehPanel, &c);
+void crashed(HostPanel& q, const char* where) {
+    if (g_host.crashed) g_host.crashed(q.plugin, where);
 }
 
-bool usable(const HostPanel& q) { return q.plugin->running && q.plugin->enabled && !pluginGated(q.plugin); }
+bool usable(const HostPanel& q) {
+    const PanelOwnerState s = ownerState(q.plugin);
+    return s.running && s.enabled && !s.gated;
+}
 // The plugin that hides this widget right now (suspend_widgets), nullptr none. A request counts only while
 // its plugin runs and is on: switched off or crashed, the widgets are back at once.
-const Plugin* suspendedBy(const HostPanel& q) {
-    for (const Suspension& s : g_suspensions)
-        if (s.by->running && s.by->enabled && s.pluginId == q.plugin->id && q.key.compare(0, s.prefix.size(), s.prefix) == 0) return s.by;
+const Suspension* suspendedBy(const HostPanel& q) {
+    for (const Suspension& s : g_suspensions) {
+        if (s.pluginId != q.ownerId || q.key.compare(0, s.prefix.size(), s.prefix) != 0) continue;
+        const PanelOwnerState st = ownerState(s.by);
+        if (st.running && st.enabled) return &s;
+    }
     return nullptr;
 }
 bool suspended(const HostPanel& q) { return !g_suspensions.empty() && suspendedBy(q) != nullptr; }
 bool bare(const HostPanel& q) { return (q.flags & HORIZON_PANEL_HUD) && (q.flags & HORIZON_PANEL_NO_BACKGROUND); }
 bool autoSized(const HostPanel& q) { return q.w <= 0.0f && q.dw <= 0.0f; }
 bool isWidget(const HostPanel& q) { return q.detached && q.keepOpen; }   // on screen with the menu closed
-bool capturing() { return (hostFlagsAll() & HORIZON_HOST_FLAG_CAPTURE) != 0; }
+bool capturing() { return g_host.hostFlags && (g_host.hostFlags() & HORIZON_HOST_FLAG_CAPTURE) != 0; }
 // HORIZON_PANEL_ON_MAP: a map runs (race, its end screen, a replay); menus, the editor and loading do not count.
 // Logged once per change for each such widget ("tmx-top hidden: not on a map").
 bool offMap(HostPanel& q, bool menuOpen, bool layout, bool log = false) {
     if (!(q.flags & HORIZON_PANEL_ON_MAP)) return false;
-    const int state = static_cast<int>(game().gameState());
+    const int state = g_host.gameState ? g_host.gameState() : static_cast<int>(HORIZON_STATE_UNKNOWN);
     const bool hidden = ui::panelHiddenOffMap(q.flags, menuOpen, layout, state);
     if (!log) return hidden;
     const int was = q.offMapLogged;
     q.offMapLogged = hidden ? 1 : 2;
     if (was != q.offMapLogged)
-        logLine(HORIZON_LOG_INFO, q.plugin->id.c_str(), "%s %s (game state %d, menu %s%s)", q.key.c_str(), hidden ? "hidden: not on a map" : "shown",
+        logLine(HORIZON_LOG_INFO, q.ownerId.c_str(), "%s %s (game state %d, menu %s%s)", q.key.c_str(), hidden ? "hidden: not on a map" : "shown",
                 state, menuOpen ? "open" : "closed", layout ? ", layout mode" : "");
     return hidden;
 }
@@ -251,13 +292,13 @@ void drawBody(HostPanel& q, bool scaled) {
         // ui_metrics: the room of this window or tab; 0 x 0 for a widget that fits its content
         const ImVec2 room = scaled ? ImVec2(0.0f, 0.0f) : ImGui::GetContentRegionAvail();
         const ui::PageRoom r(room.x, room.y);
-        ok = sehDraw(q.draw, q.user);
+        ok = sehDraw(q);
     }
     if (scaled && q.scale != 1.0f) {
         if (st) st->scale = before;
         ImGui::SetWindowFontScale(1.0f);
     }
-    if (!ok) pluginCrashed(q.plugin, "a panel");
+    if (!ok) crashed(q, "a panel");
     ImGui::PopID();
 }
 
@@ -457,7 +498,7 @@ void drawIconBadge(ImDrawList* dl, ImVec2 p, float d, const HostPanel& q, bool h
     dl->AddCircle(c, d * 0.5f, hovered ? ImGui::GetColorU32(ImVec4(st->accent.r, st->accent.g, st->accent.b, 1.0f))
                                        : ImGui::GetColorU32(ImVec4(1, 1, 1, 0.18f)),
                   32, 1.5f * uiScale());
-    const unsigned long long tex = ui::iconFor(q.plugin->id);
+    const unsigned long long tex = ui::iconFor(q.ownerId);
     const float r = d * 0.30f;
     if (tex) {
         dl->AddImageRounded(static_cast<ImTextureID>(tex), ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ImVec2(0, 0), ImVec2(1, 1),
@@ -487,7 +528,7 @@ bool drawMinimisedIcons(bool clickable) {
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
                                  ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
         if (!clickable) flags |= ImGuiWindowFlags_NoInputs;
-        const std::string name = "###hzmin." + q.plugin->id + "." + q.key;
+        const std::string name = "###hzmin." + q.ownerId + "." + q.key;
         if (ImGui::Begin(name.c_str(), nullptr, flags)) {
             // above the menu and the layout mode's full-screen window, which were made later
             ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
@@ -514,7 +555,9 @@ bool drawMinimisedIcons(bool clickable) {
 
 } // namespace
 
-HorizonResult panelRegister(Plugin* p, const HorizonPanelDef* def) {
+void setPanelHost(const PanelHost& host) { g_host = host; }
+
+HorizonResult panelRegister(PanelOwner* p, const HorizonPanelDef* def) {
     if (!p || !def || def->size < offsetof(HorizonPanelDef, default_x) || !validKey(def->key) || !def->title || !*def->title ||
         !def->draw)
         return HORIZON_ERR_INVALID_ARG;
@@ -525,6 +568,15 @@ HorizonResult panelRegister(Plugin* p, const HorizonPanelDef* def) {
         q = g_panels.back().get();
         q->plugin = p;
         q->key = def->key;
+        if (g_host.ownerInfo) {
+            const PanelOwnerInfo info = g_host.ownerInfo(p);
+            q->ownerId = info.id;
+            q->ownerName = info.name;
+            q->minW = info.minW;
+            q->minH = info.minH;
+            q->prefW = info.prefW;
+            q->prefH = info.prefH;
+        }
     }
     q->title = def->title;
     q->icon = def->icon;
@@ -547,11 +599,11 @@ HorizonResult panelRegister(Plugin* p, const HorizonPanelDef* def) {
     }
     if (fresh) loadVideo(*q, saved);
     // START_HIDDEN: stays a tab (listed as hidden in layout mode) until the player shows it
-    logLine(HORIZON_LOG_INFO, p->id.c_str(), "panel \"%s\" (%s)%s", q->key.c_str(), q->title.c_str(), q->detached ? ", in its own window" : "");
+    logLine(HORIZON_LOG_INFO, q->ownerId.c_str(), "panel \"%s\" (%s)%s", q->key.c_str(), q->title.c_str(), q->detached ? ", in its own window" : "");
     return HORIZON_OK;
 }
 
-void panelUnregister(Plugin* p, const char* key) {
+void panelUnregister(PanelOwner* p, const char* key) {
     for (size_t i = 0; i < g_panels.size(); i++) {
         if (g_panels[i]->plugin == p && key && g_panels[i]->key == key) {
             g_panels.erase(g_panels.begin() + static_cast<std::ptrdiff_t>(i));
@@ -560,46 +612,41 @@ void panelUnregister(Plugin* p, const char* key) {
     }
 }
 
-void panelsRemovePlugin(Plugin* p) {
+void panelsRemoveOwner(PanelOwner* p) {
     for (size_t i = g_panels.size(); i-- > 0;)
         if (g_panels[i]->plugin == p) g_panels.erase(g_panels.begin() + static_cast<std::ptrdiff_t>(i));
     for (size_t i = g_suspensions.size(); i-- > 0;)
         if (g_suspensions[i].by == p) g_suspensions.erase(g_suspensions.begin() + static_cast<std::ptrdiff_t>(i));
 }
 
-void panelsSuspend(Plugin* by, const std::string& pluginId, const std::string& keyPrefix, bool on) {
+void panelsSuspend(PanelOwner* by, const std::string& pluginId, const std::string& keyPrefix, bool on) {
+    PanelOwnerInfo info;
+    if (g_host.ownerInfo) info = g_host.ownerInfo(by);
     for (size_t i = 0; i < g_suspensions.size(); i++) {
         const Suspension& s = g_suspensions[i];
         if (s.by != by || s.pluginId != pluginId || s.prefix != keyPrefix) continue;
         if (!on) {
             g_suspensions.erase(g_suspensions.begin() + static_cast<std::ptrdiff_t>(i));
-            logLine(HORIZON_LOG_INFO, by->id.c_str(), "widgets of %s%s%s shown again", pluginId.c_str(), keyPrefix.empty() ? "" : " ",
+            logLine(HORIZON_LOG_INFO, info.id.c_str(), "widgets of %s%s%s shown again", pluginId.c_str(), keyPrefix.empty() ? "" : " ",
                     keyPrefix.c_str());
         }
         return;
     }
     if (!on) return;
-    g_suspensions.push_back(Suspension{by, pluginId, keyPrefix});
-    logLine(HORIZON_LOG_INFO, by->id.c_str(), "widgets of %s%s%s hidden for now", pluginId.c_str(), keyPrefix.empty() ? "" : " ", keyPrefix.c_str());
+    g_suspensions.push_back(Suspension{by, info.id, info.name, pluginId, keyPrefix});
+    logLine(HORIZON_LOG_INFO, info.id.c_str(), "widgets of %s%s%s hidden for now", pluginId.c_str(), keyPrefix.empty() ? "" : " ", keyPrefix.c_str());
 }
 
-int32_t panelVisible(Plugin* p, const char* key) {
+int32_t panelVisible(PanelOwner* p, const char* key) {
     const HostPanel* q = key ? find(p, key) : nullptr;
     return q && q->shownLast ? 1 : 0;
 }
 
-uint32_t hostFlagsAll() {
-    uint32_t f = 0;
-    for (auto& up : plugins())
-        if (up->running) f |= up->hostFlags;
-    return f;
-}
-
-std::vector<ui::PanelView> panelViews(const std::string& pluginId) {
-    std::vector<ui::PanelView> out;
+std::vector<PanelView> panelViews(const std::string& pluginId) {
+    std::vector<PanelView> out;
     for (auto& q : g_panels) {
-        if (q->plugin->id != pluginId) continue;
-        ui::PanelView v;
+        if (q->ownerId != pluginId) continue;
+        PanelView v;
         v.key = q->key;
         v.title = q->title;
         v.icon = q->icon;
@@ -614,8 +661,7 @@ std::vector<ui::PanelView> panelViews(const std::string& pluginId) {
 }
 
 void panelSetWidgetShown(const std::string& pluginId, const std::string& key, bool show) {
-    Plugin* p = findPlugin(pluginId);
-    HostPanel* q = p ? find(p, key) : nullptr;
+    HostPanel* q = findById(pluginId, key);
     if (!q || !usable(*q)) return;
     if (show) showWidget(*q);
     else attach(*q);
@@ -640,24 +686,24 @@ bool panelsWantFrame(bool menuOpen) {
 
 // The tab of a panel on its plugin's page in the menu.
 void panelDrawTab(const std::string& pluginId, const std::string& key) {
-    Plugin* p = findPlugin(pluginId);
-    HostPanel* q = p ? find(p, key) : nullptr;
+    HostPanel* q = findById(pluginId, key);
     if (!q) return;
-    if (!q->plugin->running) {
+    const PanelOwnerState os = ownerState(q->plugin);
+    if (!os.running) {
         ImGui::TextDisabled("This mod is not running.");
         return;
     }
-    if (!q->plugin->enabled) {
+    if (!os.enabled) {
         ImGui::TextDisabled("This mod is off.");
         return;
     }
-    if (pluginGated(q->plugin)) {
+    if (os.gated) {
         ImGui::TextDisabled("Not available online.");
         return;
     }
     if (q->detached) {
-        if (const Plugin* by = suspendedBy(*q)) {
-            ImGui::TextWrapped("Hidden while %s runs.", by->name.empty() ? by->id.c_str() : by->name.c_str());
+        if (const Suspension* by = suspendedBy(*q)) {
+            ImGui::TextWrapped("Hidden while %s runs.", by->byName.empty() ? by->byId.c_str() : by->byName.c_str());
         } else if (q->minimized && q->keepOpen) {
             ImGui::TextWrapped("%s is minimised to an icon at the screen edge.", q->title.c_str());
             if (ui::detail::button("Show")) {
@@ -745,8 +791,8 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         if (popout) {
             const float s = uiScale();
             const float w0 = q.w > 0.0f ? q.w : q.dw * screen.x;
-            const float h0 = q.h > 0.0f ? q.h : (q.dh > 0.0f ? q.dh * screen.y : q.plugin->manifest.uiPrefH * s);
-            fit = ui::fitWindow(q.x, q.y, w0, h0, q.plugin->manifest.uiMinW * s, q.plugin->manifest.uiMinH * s, screen.x, screen.y, 0);
+            const float h0 = q.h > 0.0f ? q.h : (q.dh > 0.0f ? q.dh * screen.y : q.prefH * s);
+            fit = ui::fitWindow(q.x, q.y, w0, h0, q.minW * s, q.minH * s, screen.x, screen.y, 0);
             ImGui::SetNextWindowSizeConstraints(ImVec2(fit.minW, fit.minH), ImVec2(FLT_MAX, FLT_MAX));
         }
         // a widget that fits its content and sits at the right or bottom edge (or the centre): when its content
@@ -794,7 +840,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         } else if (q.anchorFrames > 0) {
             const float w = autoSize ? q.lastW : (q.w > 0.0f ? q.w : q.dw * screen.x);
             const float h = autoSize ? q.lastH : (q.h > 0.0f ? q.h : (q.dh > 0.0f ? q.dh * screen.y : 0.0f));
-            setup::placeAt(q.anchor, std::fmin(w, screen.x), std::fmin(h, screen.y), screen.x, screen.y, q.x, q.y);
+            placeAt(q.anchor, std::fmin(w, screen.x), std::fmin(h, screen.y), screen.x, screen.y, q.x, q.y);
             ImGui::SetNextWindowPos(ImVec2(q.x, q.y), ImGuiCond_Always);
             q.placedW = w;
             q.placedH = h;
@@ -819,7 +865,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
             const float widgetBg = widget ? static_cast<float>(q.bg >= 0 ? q.bg : widgetOpacity()) / 100.0f : 1.0f;
             ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * widgetBg * (static_cast<float>(q.opacity) / 100.0f));
         }
-        const std::string name = q.title + "###hzpanel." + q.plugin->id + "." + q.key;
+        const std::string name = q.title + "###hzpanel." + q.ownerId + "." + q.key;
         bool open = true;
         // a bare widget keeps a small padding in every state (its content must not jump when the frame shows)
         // HORIZON_PANEL_SQUARE: the theme's widget corners (Stadium square, Exchange 4 px) instead of the rounded card, no
@@ -865,7 +911,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
                     q.y = pos.y;
                     reanchor(q);
                     save(q);
-                    logLine(HORIZON_LOG_INFO, q.plugin->id.c_str(), "widget \"%s\" placed in its slot at %.0f,%.0f", q.key.c_str(), pos.x, pos.y);
+                    logLine(HORIZON_LOG_INFO, q.ownerId.c_str(), "widget \"%s\" placed in its slot at %.0f,%.0f", q.key.c_str(), pos.x, pos.y);
                 }
             } else if (q.anchorFrames > 0) {
                 q.anchorFrames--; // placed from its anchor: nothing to save
@@ -1064,7 +1110,7 @@ void panelsDrawLayout() {
         dl->AddRect(ImVec2(a.x - 2.0f, a.y - 2.0f), ImVec2(b.x + 2.0f, b.y + 2.0f), hot ? accent : tok(st->accent, 0.55f),
                     st->radius_sm, 0, hot ? 2.5f : 1.5f);
         dl->AddTriangleFilled(ImVec2(b.x, b.y - grip * 0.8f), ImVec2(b.x, b.y), ImVec2(b.x - grip * 0.8f, b.y), sizeHov ? accent : tok(st->accent, 0.7f));
-        std::string label = q.plugin->name + "  \xC2\xB7  " + q.title;
+        std::string label = q.ownerName + "  \xC2\xB7  " + q.title;
         if (autoSized(q) && q.scale != 1.0f) label += "  " + std::to_string(static_cast<int>(q.scale * 100.0f + 0.5f)) + "%";
         const ImVec2 ls = ImGui::CalcTextSize(label.c_str());
         const ImVec2 lp(a.x, below ? cy - ls.y * 0.5f : a.y - ls.y - 10.0f * s);
@@ -1117,14 +1163,14 @@ void panelsDrawLayout() {
         for (size_t i = 0; i < hidden.size(); i++) {
             ImGui::PushID(static_cast<int>(i));
             if (pill(wl, "##show", ImVec2(x, by), h, chips[i], false)) showWidget(*hidden[i]);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show %s again", hidden[i]->plugin->name.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show %s again", hidden[i]->ownerName.c_str());
             ImGui::PopID();
             x += pillWidth(chips[i]) + gp;
         }
         if (pill(wl, "##reset", ImVec2(x, by), h, "Reset", false)) panelsResetLayout();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("All widgets to their default place.");
         x += pillWidth("Reset") + gp;
-        if (pill(wl, "##done", ImVec2(x, by), h, "Done", true)) setLayoutMode(false, "Done");
+        if (pill(wl, "##done", ImVec2(x, by), h, "Done", true) && g_host.setLayoutMode) g_host.setLayoutMode(false, "Done");
     }
     ImGui::End();
 }
@@ -1143,10 +1189,10 @@ int panelsDrawVideo(uint32_t kind, float screenW, float screenH) {
         const float h = autoSize ? (q.videoH > 0.0f ? q.videoH : q.lastH) : (q.h > 0.0f ? q.h : (q.dh > 0.0f ? q.dh * g_screen.y : q.lastH));
         if (q.x < 0.0f && !q.anchor.valid) continue; // never placed on screen yet
         // its edge as on the screen (an anchor from before 0.3.1 is made from its pixels)
-        setup::Anchor a = q.anchor;
-        if (!a.valid) a = setup::anchorOf(q.x, q.y, q.lastW > 0.0f ? q.lastW : w, q.lastH > 0.0f ? q.lastH : h, g_screen.x, g_screen.y);
+        Anchor a = q.anchor;
+        if (!a.valid) a = anchorOf(q.x, q.y, q.lastW > 0.0f ? q.lastW : w, q.lastH > 0.0f ? q.lastH : h, g_screen.x, g_screen.y);
         float x = 0.0f, y = 0.0f;
-        setup::placeAt(a, std::fmin(w, screenW), std::fmin(h, screenH), screenW, screenH, x, y);
+        placeAt(a, std::fmin(w, screenW), std::fmin(h, screenH), screenW, screenH, x, y);
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         if (autoSize) {
             if (w > 0.0f && h > 0.0f) ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_FirstUseEver); // not hidden in its first frame
@@ -1179,7 +1225,7 @@ int panelsDrawVideo(uint32_t kind, float screenW, float screenH) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         }
-        const std::string name = "###hzvideo." + q.plugin->id + "." + q.key;
+        const std::string name = "###hzvideo." + q.ownerId + "." + q.key;
         const bool begun = ImGui::Begin(name.c_str(), nullptr, flags);
         if (noFrame) ImGui::PopStyleVar(2);
         ImGui::PopStyleVar(square ? 2 : 1);
@@ -1193,13 +1239,13 @@ int panelsDrawVideo(uint32_t kind, float screenW, float screenH) {
                 if (st) st->scale = before * q.scale;
                 ImGui::SetWindowFontScale(q.scale);
             }
-            const bool ok = sehDraw(q.draw, q.user);
+            const bool ok = sehDraw(q);
             if (scaled) {
                 if (st) st->scale = before;
                 ImGui::SetWindowFontScale(1.0f);
             }
             ImGui::PopID();
-            if (!ok) pluginCrashed(q.plugin, "a panel in a video frame");
+            if (!ok) crashed(q, "a panel in a video frame");
             const ImVec2 size = ImGui::GetWindowSize();
             q.videoW = size.x;
             q.videoH = size.y;
@@ -1210,19 +1256,12 @@ int panelsDrawVideo(uint32_t kind, float screenW, float screenH) {
     return drawn;
 }
 
-} // namespace horizon
-
-// Test program only (tests\host_test.cpp): where a panel's window is. out[0..5]: x, y, width, height of its window
-// in the last frame, then the place it keeps (x, y; -1 not placed). Returns 1 when it was drawn in the last
-// frame, 0 when not, -1 unknown panel or in a game.
-extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestPanel(const char* pluginId, const char* key, float* out) {
-    using namespace horizon;
-    if (state().loader != LoaderKind::Test || !pluginId || !key) return -1;
+int panelTestInfo(const std::string& pluginId, const std::string& key, float out[6]) {
     for (auto& up : g_panels) {
         const HostPanel& q = *up;
-        if (q.plugin->id != pluginId || q.key != key) continue;
+        if (q.ownerId != pluginId || q.key != key) continue;
         if (out) {
-            const ImGuiWindow* w = ImGui::GetCurrentContext() ? ImGui::FindWindowByName(("###hzpanel." + q.plugin->id + "." + q.key).c_str()) : nullptr;
+            const ImGuiWindow* w = ImGui::GetCurrentContext() ? ImGui::FindWindowByName(("###hzpanel." + q.ownerId + "." + q.key).c_str()) : nullptr;
             out[0] = w ? w->Pos.x : -1.0f;
             out[1] = w ? w->Pos.y : -1.0f;
             out[2] = w ? w->Size.x : 0.0f;
@@ -1235,13 +1274,5 @@ extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestPanel(const char* p
     return -1;
 }
 
-// Test program only: suspend_widgets as plugin byId would call it (without the API's own-id check, so the single
-// test module can hide its own widget). Returns 0, -1 unknown plugin or in a game.
-extern "C" __declspec(dllexport) int __cdecl HorizonHost_TestSuspend(const char* byId, const char* pluginId, const char* prefix, int on) {
-    using namespace horizon;
-    if (state().loader != LoaderKind::Test || !byId || !pluginId) return -1;
-    Plugin* by = findPlugin(byId);
-    if (!by) return -1;
-    panelsSuspend(by, pluginId, prefix ? prefix : "", on != 0);
-    return 0;
-}
+} // namespace ui
+} // namespace horizon

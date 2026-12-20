@@ -4,7 +4,7 @@
 #include "ui.h"
 #include "imgui.h"
 // the themed shapes the plugins draw too (buttons, segments, tabs, switches), from the HorizonStyle of the theme
-#include "../../../plugins/client-common/ckui.h"
+#include "ckui.h"
 
 #include <algorithm>
 #include <cfloat>

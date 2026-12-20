@@ -16,7 +16,7 @@
 #endif
 #include "backends/imgui_impl_dx9.h"
 #include "backends/imgui_impl_win32.h"
-#include "host/ui/ui.h"
+#include "horizon_ui/ui.h"
 #include "imgui.h"
 
 #include <cstdio>
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    setIconFontFile("assets\\lucide-subset.ttf");
+    setIconFontFile("ui-core\\fonts\\lucide-subset.ttf");
     loadFonts(1.0f);
     applyStyle(1.0f);
     ImGui_ImplWin32_Init(hwnd);

@@ -43,9 +43,20 @@ void loadFonts(float scale);
 // Builds the fonts again (a new scale or theme) between two frames. The ImFont objects stay the same (plugins keep
 // the pointers from HorizonStyle); the caller drops the backend's font texture so it is made again.
 void reloadFonts(float scale);
-// Where to read the icon font from when host.dll has no resource (the UI preview). Call before loadFonts.
+// Where the fonts come from (the platform layer; call before loadFonts):
+// - bundled fonts (ui-core/fonts: the Barlow files and lucide-subset.ttf, asked for by file name) come from the reader
+//   if one is set (Horizon: resources of host.dll), else from the font folder / icon font file below;
+// - system fonts (segoeui.ttf, seguisb.ttf, segoeuib.ttf, bahnschrift.ttf, consola.ttf) come from the resolver, which
+//   returns a full path or "" when the host has none. Default: %WINDIR%\Fonts\ on Windows, nothing elsewhere. A host
+//   off Windows can map these names to substitutes (Selawik for Segoe UI, Inconsolata for Consolas).
+// A slot whose fonts are all missing falls back to Dear ImGui's own font, so a host without any font still works.
+using BundledFontReader = bool (*)(const char* file, const void** data, int* size); // bytes must outlive the atlas
+using SystemFontResolver = std::string (*)(const char* file);
+void setBundledFontReader(BundledFontReader reader);
+void setSystemFontResolver(SystemFontResolver resolver);
+// The icon font file (lucide-subset.ttf) when no reader has it (the previews). Call before loadFonts.
 void setIconFontFile(const std::string& path);
-// Folder with the bundled theme fonts (assets\fonts\) when host.dll has no resources (the previews).
+// Folder with the bundled theme fonts (ui-core\fonts\) when no reader has them (the previews).
 void setFontFolder(const std::string& path);
 const Fonts& fonts();
 float scale();
@@ -62,14 +73,8 @@ Tokens previewTokens(int theme);
 int background();
 void setBackground(int level);
 
-// The blurred game behind the menu (ui_blur.cpp, Direct3D 9). blurUpdate copies the back buffer (device: the
-// IDirect3DDevice9*) into a quarter-size texture and blurs it; call it once a frame while the menu is open, before the
-// menu is rendered and outside BeginScene/EndScene. False when it cannot (then the menu shows the plain tint; after
-// a failure it stays off until blurRelease). blurRelease drops every Direct3D object of it: before a Reset, on a new
-// device, at the end. blurTexture: the ImTextureID (0 until the first blurUpdate) and its size.
-bool blurUpdate(void* device);
-void blurRelease();
-unsigned long long blurTexture(float* w = nullptr, float* h = nullptr);
+// The blurred game behind the menu is the host's (Horizon: src/host/ui/ui_blur.h, Direct3D 9): it passes the texture
+// in Model::blurTex and HorizonStyle.menu_blur.
 
 enum class PluginStatus {
     On,            // loaded and running
