@@ -58,6 +58,11 @@ void setSystemFontResolver(SystemFontResolver resolver);
 void setIconFontFile(const std::string& path);
 // Folder with the bundled theme fonts (ui-core\fonts\) when no reader has them (the previews).
 void setFontFolder(const std::string& path);
+// The product name the menu shows in its logo slab, the title line (without the wordmark texture) and the section label.
+// Drawn exactly as given, so pass it in capitals ("HORIZON", "OPENTMF"); the library does not convert. nullptr or ""
+// brings back the default "HORIZON". The pointer is copied. Call before the first frame.
+void setProductName(const char* name);
+const char* productName();
 const Fonts& fonts();
 float scale();
 // Colours, rounding, spacing of the current context's ImGuiStyle from tokens(), scaled.

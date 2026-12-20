@@ -246,6 +246,13 @@ void setIconFontFile(const std::string& path) {
     g_iconFile = path;
 }
 
+namespace {
+std::string g_productName = "HORIZON";
+} // namespace
+
+void setProductName(const char* name) { g_productName = (name && *name) ? name : "HORIZON"; }
+const char* productName() { return g_productName.c_str(); }
+
 void setFontFolder(const std::string& path) {
     g_fontFolder = path;
     if (!g_fontFolder.empty() && g_fontFolder.back() != '\\' && g_fontFolder.back() != '/') g_fontFolder += '\\';

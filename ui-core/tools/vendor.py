@@ -31,7 +31,11 @@ def main():
         print(__doc__)
         return 2
     dest = os.path.abspath(args[0])
-    if os.path.commonpath([dest, REPO]) == REPO and not dest.startswith(os.path.join(REPO, "build")):
+    try:
+        inside = os.path.commonpath([dest, REPO]) == REPO
+    except ValueError:  # another drive: certainly not this repo
+        inside = False
+    if inside and not dest.startswith(os.path.join(REPO, "build")):
         print("refusing to vendor into this repo itself:", dest)
         return 2
     if os.path.isdir(dest):
