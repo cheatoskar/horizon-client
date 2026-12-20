@@ -1,0 +1,4 @@
+opentmf_plugin.h and opentmf_imgui.h copied unchanged from the OpenTMF repo (TMNF-Rust), docs/plugin-api/,
+last changed in commit 9b79419d266a587aebc4f6bc430ba459c5dd6db1 (2026-12-20, "docs: plugin interface ABI v1 revised
+after review"); repo HEAD at copy time 9c2fc204d9a969449499c5fd9d9a019d95707835. DRAFT revision 2.
+Only for the adapter's compile test: do not edit, copy again when OpenTMF changes them.
