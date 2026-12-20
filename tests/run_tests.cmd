@@ -11,6 +11,9 @@ build\test\unit_tests.exe || set FAIL=1
 echo === menu input (dim layer, display change)
 build\test\ui_input_test.exe || set FAIL=1
 
+echo === otmf_icons.h matches the HZ_ICON_* list
+python -I ui-core\tools\gen_otmf_icons.py --check || set FAIL=1
+
 echo === controller hot-plug: tracker and game side against a fake input port
 build\test\hp_tests.exe || set FAIL=1
 

@@ -1,5 +1,5 @@
 // horizon_on_opentmf.h - a Horizon plugin (horizon_plugin.h, ABI 1.13) as an OpenTMF plugin (opentmf_plugin.h, ABI 1).
-// C++17, header only, MIT licence. Written against opentmf_plugin.h DRAFT revision 2 (OpenTMF commit 9b79419).
+// C++17, header only, MIT licence. Written against opentmf_plugin.h DRAFT revision 2 (OpenTMF commit 33c27b9).
 //
 // The plugin's code stays as it is. One file of the plugin (or a new one) adds:
 //
@@ -29,6 +29,7 @@
 #endif
 
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -176,6 +177,13 @@ void fail(const char* where, const char* what) {
         t.title = info && info->name ? info->name : "Plugin";
         t.text = "Stopped after an error. Details in the log.";
         g_otmf->notify(self(), &t);
+    }
+    // ABI v1 revision 2 (OpenTMF 33c27b9): ask the host to switch the plugin off and list it as failed. A host whose
+    // table ends before the entry (or leaves it NULL) gets nothing; g_failed above is the fallback.
+    if (g_otmf && g_otmf->size >= offsetof(OtmfHostApi, disable_self) + sizeof(g_otmf->disable_self) && g_otmf->disable_self) {
+        char reason[512];
+        std::snprintf(reason, sizeof(reason), "%s failed (%s)", where, what ? what : "unknown exception");
+        g_otmf->disable_self(self(), reason);
     }
 }
 

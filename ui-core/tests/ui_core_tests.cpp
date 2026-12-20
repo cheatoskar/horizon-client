@@ -15,6 +15,7 @@
 #include "horizon_ui/ui.h"
 #include "imgui.h"
 #include "horizon_imgui.h" // HZ_ICON_* (after imgui.h)
+#include "horizon_ui/otmf_icons.h"
 
 #ifndef HORIZON_UI_FONT_DIR
 #define HORIZON_UI_FONT_DIR ""
@@ -214,6 +215,15 @@ void testToastQueue() {
     check(q.visible().size() == 1, "toast shown");
 }
 
+// otmf_icons.h (OpenTMF names) has the same values as the HZ_ICON_* list; tools/gen_otmf_icons.py --check compares all.
+void testOtmfIcons() {
+    check(OTMF_ICON_SETTINGS == HZ_ICON_SETTINGS && std::string(OTMF_ICON_SETTINGS_U8) == HZ_ICON_SETTINGS_U8, "otmf icon: settings");
+    check(OTMF_ICON_MENU == HZ_ICON_MENU && std::string(OTMF_ICON_MENU_U8) == HZ_ICON_MENU_U8, "otmf icon: menu");
+    check(OTMF_ICON_LAYOUT_GRID == HZ_ICON_LAYOUT_GRID && std::string(OTMF_ICON_LAYOUT_GRID_U8) == HZ_ICON_LAYOUT_GRID_U8,
+          "otmf icon: layout grid");
+    check(OTMF_ICON_COUNT >= 50, "otmf icon count");
+}
+
 } // namespace
 
 int main() {
@@ -221,6 +231,7 @@ int main() {
     testAnchor();
     testToastQueue();
     testFontsAndFrame();
+    testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

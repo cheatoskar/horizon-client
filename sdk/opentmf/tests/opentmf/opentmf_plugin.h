@@ -347,7 +347,8 @@ typedef struct OtmfStyle {
 
 typedef struct OtmfUiMetrics {
     uint32_t size;
-    float scale, content_scale; /* Horizon's rule: clamp(H/1080, 1, 2) x content, fitted to the window, floor 0.5 */
+    float scale, content_scale; /* computed by horizon-ui-core's ui::displayScale; content_scale is the player's
+                                   ui.content_scale / 100 */
     float display_w, display_h;
     float menu_w, menu_h;
     float page_w, page_h;
@@ -562,6 +563,11 @@ typedef struct OtmfHostApi {
     OtmfResult (*shader_get_vec4)(OtmfPluginHandle plugin, const char* param, float out_xyzw[4]);
     OtmfResult (*shader_set_enabled)(OtmfPluginHandle plugin, const char* pass, int32_t on);
     OtmfResult (*shader_load_look)(OtmfPluginHandle plugin, const char* look_file);
+
+    /* disable_self: any thread. The host stops calling the plugin after the current call returns (only shutdown is
+     * still called once at exit), cancels its HTTP requests and lists it as failed with reason until the next start.
+     * OTMF_GUARD calls it after catching an exception. */
+    void (*disable_self)(OtmfPluginHandle plugin, const char* reason);
 } OtmfHostApi;
 
 /* ------------------------------------------------------------------ plugin side -------------------- */

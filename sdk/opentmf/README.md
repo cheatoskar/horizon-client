@@ -1,7 +1,7 @@
 # Horizon plugins on OpenTMF (`horizon_on_opentmf.h`)
 
 OpenTMF (the Rust TMNF/TMUF) loads native plugins through its own ABI, `opentmf_plugin.h` (DRAFT revision 2,
-OpenTMF commit 9b79419). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
+OpenTMF commit 33c27b9). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
 build as an OpenTMF plugin without changing its code: it builds a `HorizonHostApi` (ABI 1.13) on top of OpenTMF's
 table and exports `otmf_plugin_info` / `otmf_plugin_init`.
 
@@ -46,8 +46,10 @@ checkpoint times, HTTP, shader parameters, `subscribe_ex`, `current_view`).
 | hotkeys, `subscribe`, `post_replay_saved`, `play_map_file`, `return_to_menu`, `save_replay`, `get_game_state`, `is_online`, `actions_allowed`, `run_on_game_thread`, `menu_open`, `request_restart_note`, textures, panels, `set_host_flag`, `host_flags`, `open_page`, `notify`, `suspend_widgets`, `select_panel` | same names | direct; callbacks (hotkeys, panel draws, queued calls) go through a guard |
 
 Guard: a C++ exception in any call into the plugin is caught, logged ("stopped: a panel failed (...)"), shown as
-an error toast, and the plugin gets no more calls until it is loaded again. OpenTMF has no host call for "switch me
-off", so the plugin stays listed as on (noted in the review, 10.).
+an error toast, and the plugin gets no more calls until it is loaded again. The adapter also calls OpenTMF's
+`disable_self(plugin, reason)` (ABI v1, OpenTMF 33c27b9), so the host lists the plugin as failed and stops calling it
+(only `shutdown` at exit). A host table that ends before that entry, or leaves it NULL, gets no call; the adapter's own
+stop is the fallback.
 
 ## What does not map
 

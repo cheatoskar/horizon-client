@@ -52,6 +52,13 @@ OtmfGameInfo g_game = {};
 void h(OtmfPluginHandle p) {
     if (p != kHandle) g_badHandle = true;
 }
+int g_disableCalls = 0;
+std::string g_disableReason;
+void disableSelf(OtmfPluginHandle p, const char* reason) {
+    h(p);
+    g_disableCalls++;
+    g_disableReason = reason ? reason : "";
+}
 void hostLog(OtmfPluginHandle p, int32_t level, const char* text) {
     h(p);
     g_log.push_back(std::to_string(level) + " " + (text ? text : ""));
@@ -224,6 +231,7 @@ OtmfHostApi makeHost() {
     a.add_menu_entry = &addMenuEntry;
     a.remove_menu_entry = &removeMenuEntry;
     a.menu_context_path = &menuContextPath;
+    a.disable_self = &disableSelf;
     return a; // http_* and shader_* stay NULL: the adapter never calls them
 }
 
@@ -339,9 +347,13 @@ int main() {
         ImGui::Render();
         check(has(g_log, "stopped: a panel failed (panel test throw)"), "exception caught and logged");
         check(g_toasts.size() == 2 && g_toasts[1].kind == OTMF_TOAST_ERROR, "error toast");
+        check(g_disableCalls == 1 && g_disableReason.find("panel test throw") != std::string::npos,
+              "disable_self called once with the reason");
         e.type = OTMF_EVENT_MAP_LOADED;
         cb.on_event(&e);
         check(std::string(hzot_test_last()) == "hotkey", "no more calls after the failure");
+        if (g_hotkeyCb) g_hotkeyCb(g_hotkeyUser);
+        check(g_disableCalls == 1, "disable_self stays at one call after later calls");
     } else if (id == "sample") {
         check(cb.draw_menu && cb.draw_overlay && cb.on_event && cb.set_enabled, "sample: all callbacks");
         check(has(g_log, "loaded in OpenTMF"), "sample: Init ran, game_info works");
