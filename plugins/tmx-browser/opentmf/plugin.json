@@ -12,7 +12,7 @@
   },
   "online": "online-ok",
   "description": "Search TMX and play maps in the game.",
-  "author": "The TM Horizon authors",
+  "author": "cheatoskar",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": true,

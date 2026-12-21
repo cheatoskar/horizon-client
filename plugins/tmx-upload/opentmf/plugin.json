@@ -12,7 +12,7 @@
   },
   "online": "online-ok",
   "description": "Lets the TMX uploader pick up your new replays.",
-  "author": "The TM Horizon authors",
+  "author": "cheatoskar",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": false,

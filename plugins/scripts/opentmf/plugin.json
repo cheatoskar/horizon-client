@@ -12,7 +12,7 @@
   },
   "online": "online-ok",
   "description": "Runs scripts from the scripts folder.",
-  "author": "The TM Horizon authors",
+  "author": "cheatoskar",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": false,
