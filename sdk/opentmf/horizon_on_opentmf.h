@@ -1,5 +1,5 @@
 // horizon_on_opentmf.h - a Horizon plugin (horizon_plugin.h, ABI 1.13) as an OpenTMF plugin (opentmf_plugin.h, ABI 1).
-// C++17, header only, MIT licence. Written against opentmf_plugin.h ABI 1.1 (OpenTMF commit c230475).
+// C++17, header only, MIT licence. Written against opentmf_plugin.h ABI 1.1 (OpenTMF commit ca9ba34).
 //
 // The plugin's code stays as it is. One file of the plugin (or a new one) adds:
 //

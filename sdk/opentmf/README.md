@@ -1,7 +1,7 @@
 # Horizon plugins on OpenTMF (`horizon_on_opentmf.h`)
 
 OpenTMF (the Rust TMNF/TMUF) loads native plugins through its own ABI, `opentmf_plugin.h` (ABI 1.1, OpenTMF commit
-c230475; the adapter needs ABI 1.0). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
+ca9ba34; the adapter needs ABI 1.0). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
 build as an OpenTMF plugin without changing its code: it builds a `HorizonHostApi` (ABI 1.13) on top of OpenTMF's
 table and exports `otmf_plugin_info` / `otmf_plugin_init`.
 

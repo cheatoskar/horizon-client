@@ -1,6 +1,6 @@
 opentmf_plugin.h, opentmf_imgui.h and LICENSE copied unchanged from the OpenTMF repo (TMNF-Rust), docs/plugin-api/,
-last changed in commit c2304751dba9418a86a54bb282895398ab5712a0 (2026-12-21, "docs(plugin-api): SDK headers
-opentmf_plugin.h and opentmf_imgui.h under MIT"). ABI 1.1: OtmfHostApi::shader_set_look, shader_get_look and
-OtmfGameInfo::environments, added at the ends of their structs.
+at commit ca9ba342f79bd9c27d386527df259e46c6f7e2e1 (2026-12-21). ABI 1.1: shader_set_look, shader_get_look,
+capture_keyboard, capture_view, gpu_times, get_hud_rects and set_map_comments at the end of OtmfHostApi,
+OtmfGameInfo::environments.
 The two headers are MIT (LICENSE in this folder); the rest of OpenTMF is GPLv3.
 Only for the adapter's compile test: do not edit, copy again when OpenTMF changes them.
