@@ -100,9 +100,8 @@ tests pass. One change for it: `plugins/tmx-browser/src/tmx_browser.cpp:6-7`, a 
 ELF, so only `otmf_plugin_info` and `otmf_plugin_init` are exported (before, std::thread typeinfo of the worker threads
 leaked out of `libtmx-browser.so` and `libwr-hunter.so`). The plugins' HTTP goes through the host (`http_request_sync`
 in `tmx_net.cpp:328-340`, `http_request` in `tmx_direct.cpp:200`); WinHTTP is only in the Horizon path.
-Open: with clang (Release, -O1 and up) `otmf_scripts_test` segfaults at engine start on Linux (-O0 and ASan/UBSan builds
-pass, `-fno-builtin` avoids the crash); gcc is fine. Suspect AngelScript's x64 inline-assembler call path under clang
-(`third_party/angelscript`), not investigated further. Build the Linux `scripts` plugin with gcc until then.
+The crash of `otmf_scripts_test` with clang (-O1 and up) at engine start is fixed (2026-12-21, "The clang crash" below);
+the Linux plugins can be built with gcc or clang.
 
 ## Test
 
@@ -121,7 +120,7 @@ cmake -S sdk/opentmf/tests -B build/hzot -G Ninja && cmake --build build/hzot &&
 ## Horizon Scripts on 64-bit
 
 AngelScript 2.38.0 needs one assembler file per target for its native calls (C++ functions called from scripts).
-Both are now in `third_party/angelscript/source/`, unchanged from the official SDK zip, and
+Both assembler files are now in `third_party/angelscript/source/`, unchanged from the official SDK zip, and
 `third_party/angelscript/CMakeLists.txt` picks them:
 
 | Target | AngelScript config | File |
@@ -132,15 +131,39 @@ Both are now in `third_party/angelscript/source/`, unchanged from the official S
 | Android arm64 / Linux arm64 | `AS_ARM64` | `as_callfunc_arm64_gcc.S` |
 
 `plugins/scripts/CMakeLists.txt` builds the library and `as_native_calls` (ints, int64, float/double mixed, a string
-by value, a method on an object, called from a script). Checked: runs on Windows x64 (MSVC, the MASM file is
-assembled and linked); builds and links for Android arm64 (`CallARM64*` from the `.S` file in the binary) and x86_64
-with NDK 28 clang. A real Linux build with gcc 13 / glibc (Ubuntu 24.04 in WSL2, 2026-12-21, only `plugins/` below, not
-this AngelScript test) is checked; not checked: a run on an arm64 device.
+by value, a method on an object, `bool`/8/16-bit arguments with dirty upper bytes, called from a script). Checked: runs
+on Windows x64 (MSVC, the MASM file is assembled and linked) and on Linux x86_64 with gcc 13 and clang 18 (Ubuntu 24.04
+in WSL2, 2026-12-21); builds and links for Android arm64 (`CallARM64*` from the `.S` file in the binary) and x86_64 with
+NDK 28 clang. Not checked: a run on an arm64 device.
 
 AngelScript 2.38.0 itself does not build for Android as shipped: in `add_on/scriptstdstring/scriptstdstring.cpp`
 (`parseFloat`) an `#endif` stands one line too early, so with `ANDROID` defined `uselocale(orig_locale)` names an
 undeclared variable. I did not edit the vendored file; the CMake build compiles that one file with `-UANDROID`
 (bionic has `uselocale` since API 21). Worth reporting upstream.
+
+### The clang crash (x86-64, fixed 2026-12-21)
+
+With clang from -O1 the scripts plugin crashed at engine start, in `string + bool` (`AddStringBool` of the string add-on).
+The cause is how AngelScript passes small arguments, not its inline assembler:
+
+- a `bool` (or 8/16-bit integer) argument has a 32-bit slot on the script stack, and only its low byte is defined. A
+  `bool` a C++ function returned is stored with the whole 32 bits of EAX, whose upper bytes the ABI leaves open;
+- `CallSystemFunctionNative` (`as_callfunc_x64_gcc.cpp`) copied the raw slot into the register. The value in the crash:
+  `0x88026a01`, meant as `true`;
+- gcc's callees use only the low byte. clang's callees on x86-64 expect the caller to have extended small arguments to
+  32 bits (gcc and clang callers always do; the ABI document does not ask for it). It compiles the length of
+  `b ? "true" : "false"` as `b ^ 5`: `0x88026a04` bytes to copy, segfault.
+
+That is why -O0 (tests bit 0) and `-fno-builtin` (`strlen` is called instead of folded) hid it; every other `bool`,
+`int8`, `int16` argument could still arrive wrong. The fix extends these arguments in `CallSystemFunctionNative`
+(`ExtendSmallArg`, my one change to AngelScript, `third_party/README.md`); no build option does that.
+`as_native_calls` now calls C++ with such dirty slots.
+
+Which targets had it: x86-64 with clang, so Linux and also Android x86_64 (emulator, ChromeOS). Android arm64 did not:
+clang follows the AAPCS64 there, which leaves the upper bits to the callee, and the arm64 build of the test masks them
+(`tst w0, #0x1` in `boolLength`, `ldrb` for a `bool` on the stack, `tst w21, #0x1` in `AddStringBool`). Checked by running:
+Linux x86_64 with clang 18 and gcc, Android x86_64 (NDK 28, a static `as_native_calls` on a Linux kernel): both clang
+builds failed the new checks before the fix and pass now. arm64: read from the disassembly, not run (no device, no qemu).
 
 What the plugin itself still needs before it builds outside Windows x86 (none of it is AngelScript's):
 
