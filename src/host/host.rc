@@ -21,3 +21,7 @@
 123 RCDATA "ui-core/fonts/Barlow-Regular.ttf"
 124 RCDATA "ui-core/fonts/Barlow-Medium.ttf"
 125 RCDATA "ui-core/fonts/Barlow-SemiBold.ttf"
+
+// Player names: Greek, Cyrillic, symbols, kana (Noto Sans subsets, SIL OFL 1.1, licence in
+// ui-core/fonts/OFL-Noto.txt), merged behind the body fonts, see ui-core/src/ui_style.cpp.
+126 RCDATA "ui-core/fonts/NotoFallback-Subset.ttf"

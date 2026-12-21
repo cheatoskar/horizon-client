@@ -49,7 +49,7 @@ def main():
         return 1
     for d in ("include", "src", "fonts", "tests"):
         shutil.copytree(os.path.join(CORE, d), os.path.join(dest, d))
-    for f in ("CMakeLists.txt", "LICENSE", "VERSION", "README.md"):
+    for f in ("CMakeLists.txt", "LICENSE", "VERSION", "README.md", "CHANGELOG.md"):
         shutil.copy2(os.path.join(CORE, f), os.path.join(dest, f))
     os.makedirs(os.path.join(dest, "abi"))
     for f in ("horizon_plugin.h", "horizon_imgui.h"):

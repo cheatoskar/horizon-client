@@ -11,7 +11,7 @@ and x64, Linux and Android arm64 (CMake). MIT licence (`LICENSE`); the fonts kee
 ## Where it lives and why
 
 I keep it as the folder `ui-core/` of the horizon-client repo, released with tags `ui-core-vX.Y.Z`
-(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`), and not as a repo of its own:
+(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; see `CHANGELOG.md`), and not as a repo of its own:
 
 - Horizon Client is the only place it is developed and tested today: the previews (`tests\ui_preview_standalone.cmd`,
   `tests\plugin_preview.cmd`), the host test with real screenshots and the plugin previews all run against it. A second
@@ -47,10 +47,11 @@ The library draws; the host owns the window, the renderer backend, the settings 
 
 | Hook | What | Horizon |
 |---|---|---|
-| `ui::setBundledFontReader(fn)` | bytes of a bundled font by file name (`lucide-subset.ttf`, `Barlow-*.ttf`, `BarlowCondensed-*.ttf`) | RCDATA 120-125 of host.dll |
+| `ui::setBundledFontReader(fn)` | bytes of a bundled font by file name (`lucide-subset.ttf`, `NotoFallback-Subset.ttf`, `Barlow-*.ttf`, `BarlowCondensed-*.ttf`) | RCDATA 120-126 of host.dll |
 | `ui::setFontFolder(path)`, `ui::setIconFontFile(path)` | the same files from a folder when there is no reader | previews: `ui-core/fonts/` |
 | `ui::setSystemFontResolver(fn)` | full path of a system font (`segoeui.ttf`, `seguisb.ttf`, `segoeuib.ttf`, `bahnschrift.ttf`, `consola.ttf`) or "" | default: `%WINDIR%\Fonts`; elsewhere none |
 | `ui::setProductName(name)` | the name in the menu's logo slab, title line and section label; capitals as shown, nullptr/"" = `HORIZON` | not called (default) |
+| `ui::setProductLabel(label)` | the host's name in the footer ("<label> <version>") and the first row of About; as it should read ("OpenTMF"); nullptr/"" = `Horizon Client`. The version is `Model::hostVersion` | not called (default) |
 | `ui::setPanelHost(PanelHost)` | panel owners (opaque `PanelOwner*`), settings get/set, log, game state, layout mode, host flags, the guarded call into a plugin's draw function | `src/host/panels_glue.cpp` (SEH + ImGui stack repair) |
 | `ui::Model`, `ui::Actions` | what the menu shows and what its buttons do, every frame | `src/host/overlay.cpp` |
 | `Model::blurTex` | the blurred game behind the menu (optional) | `src/host/ui/ui_blur.cpp`, Direct3D 9 |
@@ -87,6 +88,13 @@ copied between Horizon and OpenTMF looks the same: `ui.theme`, `ui.content_scale
 
 - Barlow Regular, Medium, SemiBold and Barlow Condensed Bold, ExtraBold Italic: SIL OFL 1.1 (`OFL-Barlow.txt`),
   unchanged from google/fonts, hashes in `SHA256SUMS`.
+- `NotoFallback-Subset.ttf`: the glyphs of player names that Barlow lacks (Greek, Cyrillic, Latin additional, arrows,
+  geometric shapes, symbols such as stars and suits, dingbats, hiragana and katakana, fullwidth Latin), 1834 codepoints,
+  265 KB. A subset of Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2 and Noto Sans JP (SIL OFL 1.1, `OFL-Noto.txt`),
+  made by `tools/make_fallback_font.py` and merged behind the body, bold and small fonts of every theme (not the titles
+  and labels: each font with the fallback adds about 2 MB to the atlas). No kanji (a full set is several MB); a name
+  with kanji, Arabic, Hebrew, Thai or Korean still shows `?` for those characters. A host without the file loses only
+  these glyphs.
 - `lucide-subset.ttf`: a subset of Lucide 1.62.0 made by `tools/make_icon_font.py` (repo root), ISC
   (`LICENSE-Lucide.txt`). The codepoints are the `HZ_ICON_*` of `include/horizon_imgui.h`.
 

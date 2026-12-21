@@ -172,7 +172,8 @@ bool bundledFont(const char* file, const void** data, int* size) {
         const char* file;
         int id;
     } kFonts[] = {{"lucide-subset.ttf", 120},           {"BarlowCondensed-ExtraBoldItalic.ttf", 121}, {"BarlowCondensed-Bold.ttf", 122},
-                  {"Barlow-Regular.ttf", 123},          {"Barlow-Medium.ttf", 124},                   {"Barlow-SemiBold.ttf", 125}};
+                  {"Barlow-Regular.ttf", 123},          {"Barlow-Medium.ttf", 124},                   {"Barlow-SemiBold.ttf", 125},
+                  {"NotoFallback-Subset.ttf", 126}};
     for (const auto& f : kFonts) {
         if (strcmp(f.file, file) != 0) continue;
         HMODULE self = nullptr;

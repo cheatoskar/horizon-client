@@ -231,3 +231,17 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+==============================================================================
+Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2, Noto Sans JP (fonts)
+==============================================================================
+Subsets of these fonts (Greek, Cyrillic, symbols, kana), merged into ui-core/fonts/NotoFallback-Subset.ttf by
+ui-core/tools/make_fallback_font.py, for player names the Barlow fonts have no glyph for. Modified (subset, merged,
+renamed "Noto Fallback Subset"); the glyphs are unchanged.
+From https://github.com/notofonts/notofonts.github.io and https://github.com/notofonts/noto-cjk.
+
+Copyright 2022 The Noto Project Authors
+Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
+
+Licensed under the SIL Open Font License, Version 1.1; the text is the same as for Barlow above and in
+ui-core/fonts/OFL-Noto.txt.

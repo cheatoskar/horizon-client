@@ -1543,7 +1543,7 @@ void drawAbout(const Model& model) {
     const float s = scale();
     const Tokens& t = tokens();
     if (beginCard("##about", 24.0f, 20.0f, true)) {
-        infoRow("Horizon Client", model.hostVersion);
+        infoRow(productLabel(), model.hostVersion);
         infoRow("Game", model.gameName);
         infoRow("Game version", model.exeVersion);
         infoRow("Profile", model.profileName.empty() ? "none" : model.profileName);
@@ -1577,7 +1577,7 @@ void drawFooter(const Model& model, float height) {
     dl->AddLine(ImVec2(p.x, p.y), ImVec2(p.x + width, p.y), W(0.07f), 1.0f);
     const float ty = p.y + (height - F(f.small)->FontSize) * 0.5f + 2.0f * s;
     const std::string key = model.menuKey.empty() ? std::string("Esc") : model.menuKey + " or Esc";
-    const std::string right = "Horizon Client " + model.hostVersion;
+    const std::string right = std::string(productLabel()) + " " + model.hostVersion;
     const float rightW = textSize(f.small, right).x;
     const float leftW = width - rightW - 16.0f * s;
     std::string left = key + " closes  \xC2\xB7  Ctrl + wheel: text size " + std::to_string(model.contentPct) + "%";
@@ -1845,7 +1845,7 @@ void drawStadiumFooter(const Model& model, float height) {
     const float width = ImGui::GetContentRegionAvail().x;
     const float boxH = 20.0f * s, keySize = std::floor(11.0f * s), textSz = std::floor(12.0f * s);
     const float cy = p.y + height * 0.5f;
-    const std::string right = "Horizon Client " + model.hostVersion;
+    const std::string right = std::string(productLabel()) + " " + model.hostVersion;
     const float rightW = labelWidth(textSz, right);
     labelText(dl, ImVec2(p.x + width - rightW, cy - textSz * 0.5f), textSz, U(t.muted), right);
     struct Hint {
