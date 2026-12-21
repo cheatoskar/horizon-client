@@ -1,5 +1,5 @@
 // horizon_on_opentmf.h - a Horizon plugin (horizon_plugin.h, ABI 1.13) as an OpenTMF plugin (opentmf_plugin.h, ABI 1).
-// C++17, header only, MIT licence. Written against opentmf_plugin.h DRAFT revision 2 (OpenTMF commit 33c27b9).
+// C++17, header only, MIT licence. Written against opentmf_plugin.h ABI 1.1 (OpenTMF commit c230475).
 //
 // The plugin's code stays as it is. One file of the plugin (or a new one) adds:
 //
@@ -32,9 +32,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <list>
-#include <memory>
 #include <mutex>
 #include <string>
 
@@ -131,6 +131,8 @@ const OtmfHostApi* host();
 OtmfPluginHandle plugin();
 // True after a call into the plugin failed (exception): it gets no more calls until it is loaded again.
 bool failed();
+// Fingers instead of a mouse (OtmfUiMetrics.touch, phones): small click areas need more room.
+bool touch();
 
 } // namespace hzot
 
@@ -243,18 +245,31 @@ struct Call {
     HorizonCallback fn;
     void* user;
     const char* where;
+    std::string key; // panels: the panel's key
 };
 std::mutex g_callsLock;
 std::list<Call> g_hotkeys;           // stable addresses, kept until shutdown
-std::list<Call> g_panels;            // one per registered panel (the newest per key is used)
+std::list<Call> g_panels;            // one per panel key
 void callTrampoline(void* p) {
     Call* c = static_cast<Call*>(p);
     guard(c->where, [&] { c->fn(c->user); });
 }
-void queuedTrampoline(void* p) {
-    std::unique_ptr<Call> c(static_cast<Call*>(p));
-    guard(c->where, [&] { c->fn(c->user); });
+// run_on_game_thread: the calls wait in a list of my own and OpenTMF's queue only says when. OpenTMF drops what it was
+// handed once the plugin is switched off; on Horizon queued calls still run then, and plugins count on it (they free the
+// user pointer and reset "busy" there). cbSetEnabled and cbShutdown run what is left.
+std::deque<Call> g_queue; // under g_callsLock
+void runQueued(int rounds) {
+    for (int i = 0; i < rounds; i++) {
+        std::deque<Call> now;
+        {
+            std::lock_guard<std::mutex> lock(g_callsLock);
+            now.swap(g_queue);
+        }
+        if (now.empty()) return;
+        for (const Call& c : now) guard(c.where, [&] { c.fn(c.user); });
+    }
 }
+void queuedTrampoline(void*) { runQueued(1); }
 
 // ---- the HorizonHostApi entries
 void HORIZON_CALL tLog(HorizonPluginHandle, int32_t level, const char* fmt, ...) {
@@ -328,11 +343,15 @@ void* HORIZON_CALL tEnginePointer(uint32_t) { return nullptr; }
 int32_t HORIZON_CALL tRegisterHotkey(HorizonPluginHandle, const char* action, const char* name, const char* key, HorizonCallback cb, void* user) {
     if (!cb) return g_otmf->register_hotkey(self(), action, name, key, nullptr, nullptr);
     std::lock_guard<std::mutex> lock(g_callsLock);
-    g_hotkeys.push_back(Call{cb, user, "a hotkey"});
+    g_hotkeys.push_back(Call{cb, user, "a hotkey", std::string()});
     return g_otmf->register_hotkey(self(), action, name, key, &callTrampoline, &g_hotkeys.back());
 }
 const char* HORIZON_CALL tHotkeyText(HorizonPluginHandle, int32_t h) { return g_otmf->hotkey_text(self(), h); }
-void HORIZON_CALL tSubscribe(HorizonPluginHandle, uint32_t mask) { g_otmf->subscribe(self(), mask); }
+uint32_t g_subscribed = 0;
+void HORIZON_CALL tSubscribe(HorizonPluginHandle, uint32_t mask) {
+    g_subscribed = mask;
+    g_otmf->subscribe(self(), mask);
+}
 void HORIZON_CALL tPostReplaySaved(HorizonPluginHandle, const char* path) { g_otmf->post_replay_saved(self(), path); }
 HorizonResult HORIZON_CALL tPlayMapFile(HorizonPluginHandle, const char* path, uint32_t flags) { return g_otmf->play_map_file(self(), path, flags); }
 HorizonResult HORIZON_CALL tReturnToMenu(HorizonPluginHandle) { return g_otmf->return_to_menu(self()); }
@@ -341,7 +360,11 @@ int32_t HORIZON_CALL tIsOnline(void) { return g_otmf->is_online(); }
 int32_t HORIZON_CALL tActionsAllowed(HorizonPluginHandle) { return g_otmf->actions_allowed(self()); }
 void HORIZON_CALL tRunOnGameThread(HorizonPluginHandle, HorizonCallback cb, void* user) {
     if (!cb) return;
-    g_otmf->run_on_game_thread(self(), &queuedTrampoline, new Call{cb, user, "a queued call"});
+    {
+        std::lock_guard<std::mutex> lock(g_callsLock);
+        g_queue.push_back(Call{cb, user, "a queued call", std::string()});
+    }
+    g_otmf->run_on_game_thread(self(), &queuedTrampoline, nullptr);
 }
 void* HORIZON_CALL tDevice(void) { return nullptr; } // no Direct3D 9 device: OpenTMF does not hand out its GPU device
 void HORIZON_CALL tSetDeviceCallbacks(HorizonPluginHandle, const HorizonDeviceCallbacks*) {
@@ -371,11 +394,18 @@ HorizonResult HORIZON_CALL tRegisterPanel(HorizonPluginHandle, const HorizonPane
         d.default_h = def->default_h;
     }
     if (def->size >= offsetof(HorizonPanelDef, default_bg) + sizeof(int32_t)) d.default_bg = def->default_bg;
-    Call* c;
+    Call* c = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_callsLock);
-        g_panels.push_back(Call{def->draw, def->user, "a panel"});
-        c = &g_panels.back();
+        const std::string key = def->key ? def->key : "";
+        for (Call& p : g_panels)
+            if (p.key == key) c = &p; // registered again (other flags, another place): the same entry
+        if (!c) {
+            g_panels.push_back(Call{nullptr, nullptr, "a panel", key});
+            c = &g_panels.back();
+        }
+        c->fn = def->draw;
+        c->user = def->user;
     }
     d.draw = &callTrampoline;
     d.user = c;
@@ -483,9 +513,20 @@ void buildApi() {
 
 // ---- events: OtmfEvent -> HorizonEvent (the map converted too)
 HorizonMapInfo g_eventMap = {};
+#ifdef HZOT_ON_EVENT
+std::string g_seenMap;     // the map of the last MAP_LOADED, "" after MENU_ENTERED
+int32_t g_seenState = -1;  // the state of the last GAME_STATE
+std::string mapKey(const OtmfMapInfo* m) {
+    if (!m) return std::string();
+    return std::string(m->uid ? m->uid : "") + "|" + (m->path ? m->path : "") + "|" + (m->name ? m->name : "");
+}
+#endif
 void cbOnEvent(const OtmfEvent* e) {
 #ifdef HZOT_ON_EVENT
     if (!e || g_failed) return;
+    if (e->type == OTMF_EVENT_MAP_LOADED) g_seenMap = mapKey(OTMF_HAS(OtmfEvent, e, map) ? e->map : nullptr);
+    else if (e->type == OTMF_EVENT_MENU_ENTERED) g_seenMap.clear();
+    else if (e->type == OTMF_EVENT_GAME_STATE) g_seenState = static_cast<int32_t>(e->game_state);
     HorizonEvent h = {};
     const size_t n = e->size < offsetof(HorizonEvent, engine_race) ? e->size : offsetof(HorizonEvent, engine_race);
     std::memcpy(&h, e, n);
@@ -504,15 +545,49 @@ void cbOnEvent(const OtmfEvent* e) {
     (void)e;
 #endif
 }
+// OpenTMF sends a plugin that is switched off no events and does not repeat them when it is on again. What the plugin
+// missed and would stay wrong until the next map: the game state, the map (or that it is back in the menu).
+void catchUp() {
+#ifdef HZOT_ON_EVENT
+    if (g_failed || !g_otmf->get_game_state) return;
+    const int32_t state = g_otmf->get_game_state();
+    const OtmfMapInfo* map = g_otmf->current_map ? g_otmf->current_map(self()) : nullptr;
+    OtmfEvent e = {};
+    e.size = sizeof(e);
+    e.play_mode = state == OTMF_STATE_REPLAY ? OTMF_MODE_REPLAY : OTMF_MODE_SOLO;
+    e.game_state = state;
+    e.map = map;
+    e.time_ms = -1;
+    e.checkpoint_index = -1;
+    e.respawns = -1;
+    e.speed_kmh = -1.0f;
+    e.is_local_player = 1;
+    auto send = [&](auto type) {
+        e.type = type;
+        if (g_subscribed & (1u << type)) cbOnEvent(&e);
+    };
+    if (state != g_seenState) send(OTMF_EVENT_GAME_STATE);
+    if (map && mapKey(map) != g_seenMap) send(OTMF_EVENT_MAP_LOADED);
+    else if (!map && !g_seenMap.empty() && state == OTMF_STATE_MAIN_MENU) send(OTMF_EVENT_MENU_ENTERED);
+#endif
+}
 void cbShutdown() {
+    runQueued(8); // as Horizon: queued calls run before Shutdown
     if (!g_failed) guard("shutdown", [] { HorizonPlugin_Shutdown(); });
     std::lock_guard<std::mutex> lock(g_callsLock);
     g_hotkeys.clear();
     g_panels.clear();
+    g_queue.clear();
 }
+// Always registered, also for a plugin without HorizonPlugin_SetEnabled: the queued calls and the missed map.
+void cbSetEnabled(int32_t on) {
+    if (on) runQueued(8);
 #ifdef HZOT_SET_ENABLED
-void cbSetEnabled(int32_t on) { guard("set_enabled", [&] { HorizonPlugin_SetEnabled(on); }); }
+    guard("set_enabled", [&] { HorizonPlugin_SetEnabled(on); });
 #endif
+    if (on) catchUp();
+    else runQueued(8);
+}
 #ifdef HZOT_DRAW_MENU
 void cbDrawMenu() { guard("draw_menu", [] { HorizonPlugin_DrawMenu(); }); }
 #endif
@@ -544,6 +619,10 @@ OtmfPluginInfo g_info = {};
 const OtmfHostApi* host() { return detail::g_otmf; }
 OtmfPluginHandle plugin() { return detail::self(); }
 bool failed() { return detail::g_failed; }
+bool touch() {
+    const OtmfUiMetrics* m = detail::g_otmf && detail::g_otmf->ui_metrics ? detail::g_otmf->ui_metrics() : nullptr;
+    return m && OTMF_HAS(OtmfUiMetrics, m, touch) && m->touch != 0;
+}
 
 } // namespace hzot
 
@@ -599,9 +678,7 @@ extern "C" OTMF_EXPORT int32_t otmf_plugin_init(const OtmfHostApi* host, OtmfPlu
     OtmfPluginCallbacks mine = {};
     mine.size = sizeof(mine);
     mine.shutdown = &cbShutdown;
-#ifdef HZOT_SET_ENABLED
     mine.set_enabled = &cbSetEnabled;
-#endif
 #ifdef HZOT_ON_EVENT
     mine.on_event = &cbOnEvent;
 #endif

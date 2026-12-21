@@ -24,6 +24,7 @@ void HORIZON_CALL drawRun(void*) {
     if (g_host->get_int(g_host->plugin, "throw_in_panel", 0)) throw std::runtime_error("panel test throw");
 }
 void HORIZON_CALL onKey(void*) { g_last = "hotkey"; }
+void HORIZON_CALL onQueued(void*) { g_last = "queued"; }
 } // namespace
 
 extern "C" {
@@ -89,4 +90,11 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
 
 // test access for the fake host (same executable)
 extern "C" const char* hzot_test_last() { return g_last.c_str(); }
-extern "C" int32_t hzot_test_hook(const char*, char*, int32_t) { return -1; }
+extern "C" int32_t hzot_test_hook(const char* cmd, char*, int32_t) {
+    const std::string c = cmd ? cmd : "";
+    if (c == "queue") g_host->run_on_game_thread(g_host->plugin, &onQueued, nullptr);
+    else if (c == "clear") g_last = "none";
+    else if (c == "hotkey") onKey(nullptr);
+    else return -1;
+    return 0;
+}
