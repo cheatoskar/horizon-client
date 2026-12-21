@@ -96,6 +96,9 @@ tests pass. One change for it: `plugins/tmx-browser/src/tmx_browser.cpp:6-7`, a 
 ELF, so only `otmf_plugin_info` and `otmf_plugin_init` are exported (before, std::thread typeinfo of the worker threads
 leaked out of `libtmx-browser.so` and `libwr-hunter.so`). The plugins' HTTP goes through the host (`http_request_sync`
 in `tmx_net.cpp:328-340`, `http_request` in `tmx_direct.cpp:200`); WinHTTP is only in the Horizon path.
+Open: with clang (Release, -O1 and up) `otmf_scripts_test` segfaults at engine start on Linux (-O0 and ASan/UBSan builds
+pass, `-fno-builtin` avoids the crash); gcc is fine. Suspect AngelScript's x64 inline-assembler call path under clang
+(`third_party/angelscript`), not investigated further. Build the Linux `scripts` plugin with gcc until then.
 
 ## Test
 
