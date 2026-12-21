@@ -880,6 +880,10 @@ int main() {
         const std::string top = hook("top");
         std::printf("  wr-hunter top: %s\n", top.c_str());
         check(field(top, "state") == "2" && field(top, "n") == "2" && field(top, "rank") == "#1", "wr-hunter: TMX top (api/replays, one per driver)");
+        int trackAsks = 0;
+        for (const std::string& u : g_httpUrls)
+            if (u == "https://tmuf.exchange/api/tracks?uid=uid&fields=TrackId") ++trackAsks;
+        check(trackAsks == 0, "wr-hunter: the top list reuses the record's TrackId, no own tracks?uid request (" + std::to_string(trackAsks) + ")");
         // the race's fastest ghost as the target (times from get_ghost / get_ghost_checkpoints)
         hook("target 2");
         for (int f = 0; f < 62; f++) drawFrame(cb);

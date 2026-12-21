@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -118,8 +119,19 @@ struct Call {
     long long trackId = 0;
     uint64_t id = 0;
     bool dead = false;
+    bool waiting = false; // a records call waiting for the record call of the same map (its TrackId)
 };
 std::vector<Call*> g_calls;
+
+// TrackId per site and map UID, from the record question: the top list (/v1/tmx/records) then skips its own
+// tracks?uid request (one API second per site saved; the host spaces TMX requests 1 s apart).
+std::map<std::string, long long> g_trackIds;
+std::string mapKey(const std::string& host, const std::string& uid) { return host + "|" + uid; }
+
+std::string replaysUrl(const Call* c) {
+    return "https://" + c->host + "/api/replays?trackId=" + std::to_string(c->trackId) + "&count=" + std::to_string(std::min(c->count * 6, 40)) +
+           "&fields=ReplayId,ReplayTime,User.Name,User.UserId";
+}
 
 std::string queryValue(const std::string& path, const char* key) {
     const size_t q = path.find('?');
@@ -152,6 +164,33 @@ void finish(Call* c) {
 
 bool send(Call* c, const std::string& url, uint32_t maxBody);
 
+// The records calls that waited for this map's record call go on: with the TrackId straight to the replay list,
+// without one (record call failed) with their own tracks?uid request.
+void wakeWaiting(const std::string& host, const std::string& uid) {
+    const auto known = g_trackIds.find(mapKey(host, uid));
+    const std::vector<Call*> calls = g_calls;
+    for (Call* w : calls) {
+        if (!w->waiting || w->host != host || w->uid != uid) continue;
+        w->waiting = false;
+        if (w->dead) {
+            finish(w);
+            continue;
+        }
+        bool sent;
+        if (known != g_trackIds.end()) {
+            w->trackId = known->second;
+            w->kind = kRecords;
+            sent = send(w, replaysUrl(w), 0);
+        } else {
+            sent = send(w, "https://" + host + "/api/tracks?uid=" + uid + "&fields=TrackId", 0);
+        }
+        if (!sent) {
+            answer(w, 502, std::string(), "");
+            finish(w);
+        }
+    }
+}
+
 void onHttp(void* user, const OtmfHttpResponse* r) {
     Call* c = static_cast<Call*>(user);
     if (c->dead) {
@@ -161,10 +200,18 @@ void onHttp(void* user, const OtmfHttpResponse* r) {
     const int32_t st = r ? r->status : OTMF_HTTP_ERR_NETWORK;
     const std::string body = r && r->body && r->body_len ? std::string(static_cast<const char*>(r->body), r->body_len) : std::string();
     switch (c->kind) {
-    case kRecord:
+    case kRecord: {
         if (st != 200) answer(c, 502, std::string(), "");
-        else answer(c, 200, recordAnswer(body, c->host), "application/json");
-        break;
+        else {
+            const long long tid = trackIdOf(body);
+            if (tid > 0) g_trackIds[mapKey(c->host, c->uid)] = tid;
+            answer(c, 200, recordAnswer(body, c->host), "application/json");
+        }
+        const std::string host = c->host, uid = c->uid;
+        finish(c);
+        wakeWaiting(host, uid);
+        return;
+    }
     case kTrackOfRecords: {
         if (st != 200) {
             answer(c, 502, std::string(), "");
@@ -175,10 +222,9 @@ void onHttp(void* user, const OtmfHttpResponse* r) {
             answer(c, 200, "{\"ok\":true,\"found\":false,\"records\":[]}", "application/json");
             break;
         }
+        g_trackIds[mapKey(c->host, c->uid)] = c->trackId;
         c->kind = kRecords;
-        const std::string url = "https://" + c->host + "/api/replays?trackId=" + std::to_string(c->trackId) + "&count=" + std::to_string(std::min(c->count * 6, 40)) +
-                                "&fields=ReplayId,ReplayTime,User.Name,User.UserId";
-        if (send(c, url, 0)) return; // the same call goes on
+        if (send(c, replaysUrl(c), 0)) return; // the same call goes on
         answer(c, 502, std::string(), "");
         break;
     }
@@ -245,8 +291,20 @@ HorizonResult tmxDirectRequest(const char* method, const char* path, HorizonBrid
     } else {
         return HORIZON_ERR_NOT_SUPPORTED;
     }
+    if (c->kind == kTrackOfRecords) {
+        const auto known = g_trackIds.find(mapKey(c->host, c->uid));
+        if (known != g_trackIds.end()) {
+            c->trackId = known->second;
+            c->kind = kRecords;
+            url = replaysUrl(c.get());
+        } else {
+            for (const Call* o : g_calls)
+                if (o->kind == kRecord && !o->dead && o->host == c->host && o->uid == c->uid) c->waiting = true;
+        }
+    }
     Call* raw = c.release();
     g_calls.push_back(raw);
+    if (raw->waiting) return HORIZON_OK; // sent when the record call of this map is answered (wakeWaiting)
     if (!send(raw, url, maxBody)) {
         finish(raw);
         return HORIZON_ERR_NOT_SUPPORTED;
@@ -259,7 +317,8 @@ void tmxDirectCancel() {
     const std::vector<Call*> calls = g_calls;
     for (Call* c : calls) {
         c->dead = true;
-        if (h && h->http_cancel) h->http_cancel(hzot::plugin(), c->id); // its callback still comes once and frees it
+        if (c->waiting) finish(c); // never sent: no callback will free it
+        else if (h && h->http_cancel) h->http_cancel(hzot::plugin(), c->id); // its callback still comes once and frees it
     }
 }
 
