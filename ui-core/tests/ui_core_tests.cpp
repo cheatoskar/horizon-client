@@ -1,6 +1,7 @@
 // horizon-ui-core on its own: the scale rule, anchors, the font setup without any platform font, and a headless ImGui
 // frame with the menu, the bar, a toast and a widget of a fake plugin (PanelHost with an in-memory settings map).
 // Runs on every platform the library builds for (no window, no GPU). Exit code 0 = all passed.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -248,6 +249,67 @@ void testToastQueue() {
     check(q.visible().size() == 1, "toast shown");
 }
 
+// ---- atlas size per scale (Stadium, no system fonts: what a phone gets)
+struct AtlasInfo {
+    int w = 0, h = 0, usedH = 0, glyphs = 0;
+    unsigned long long hash = 0; // FNV-1a over the Alpha8 pixels: the same number = the same atlas
+    double ms = 0.0;
+    bool names = true; // body, bodyBold and small have the name glyphs of kNameGlyphs
+};
+
+const ImWchar kNameGlyphs[] = {0x0142, 0x0110, 0x1EA1, 0x0416, 0x0436, 0x03A9, 0x03B1, 0x2605,
+                               0x2660, 0x2192, 0x2713, 0x30C4, 0x3042, 0xFF21, 0x266A};
+
+AtlasInfo atlasAt(float scale) {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    setSystemFontResolver([](const char*) { return std::string(); });
+    setFontFolder(HORIZON_UI_FONT_DIR);
+    setIconFontFile(std::string(HORIZON_UI_FONT_DIR) + "lucide-subset.ttf");
+    setTheme(kThemeStadium, HORIZON_GAME_TMNF);
+    AtlasInfo a;
+    const auto t0 = std::chrono::steady_clock::now();
+    loadFonts(scale);
+    unsigned char* px = nullptr;
+    io.Fonts->GetTexDataAsAlpha8(&px, &a.w, &a.h);
+    a.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    a.hash = 1469598103934665603ull;
+    for (size_t i = 0, n = static_cast<size_t>(a.w) * static_cast<size_t>(a.h); px && i < n; ++i)
+        a.hash = (a.hash ^ px[i]) * 1099511628211ull;
+    for (int y = a.h - 1; px && y >= 0 && !a.usedH; --y)
+        for (int x = 0; x < a.w; ++x)
+            if (px[static_cast<size_t>(y) * a.w + x]) {
+                a.usedH = y + 1;
+                break;
+            }
+    for (int i = 0; i < io.Fonts->Fonts.Size; ++i) a.glyphs += io.Fonts->Fonts[i]->Glyphs.Size;
+    const Fonts& f = fonts();
+    for (ImFont* slot : {f.body, f.bodyBold, f.small})
+        for (ImWchar cp : kNameGlyphs)
+            if (!slot || !slot->FindGlyphNoFallback(cp)) a.names = false;
+    ImGui::DestroyContext(ctx);
+    return a;
+}
+
+// The phone case (OpenTMF, content scale 125 %): scale 1.25 (720p/1080p), 1.67 (1440p), 2.5 (2160p). 1.0 is the desktop
+// at 1080p and must stay as it was; 1.8 is the desktop at 2160p. Bounds: 1.0 within 2048 x 2048 (1.0.2), every scale
+// within 2048 x 4096 (8 MB as Alpha8), all with the name glyphs.
+void testAtlasSizes() {
+    if (!*HORIZON_UI_FONT_DIR) return; // without the bundled fonts the atlas says nothing
+    for (float s : {1.0f, 1.2f, 1.25f, 1.67f, 1.8f, 2.0f, 2.5f}) {
+        const AtlasInfo a = atlasAt(s);
+        std::printf("atlas scale %.2f: %d x %d (%.0f MB Alpha8, rows used %d), %d glyphs, %s, hash %016llx, %.0f ms\n", s, a.w, a.h,
+                    a.w * static_cast<double>(a.h) / (1024.0 * 1024.0), a.usedH, a.glyphs, a.names ? "name glyphs" : "NAME GLYPHS MISSING",
+                    a.hash, a.ms);
+        char what[96];
+        std::snprintf(what, sizeof(what), "atlas at scale %.2f within %s", s, s < 1.1f ? "2048 x 2048" : "2048 x 4096");
+        check(s < 1.1f ? (a.w <= 2048 && a.h <= 2048) : (a.w <= 2048 && a.h <= 4096) || (a.w <= 4096 && a.h <= 2048), what);
+        std::snprintf(what, sizeof(what), "name glyphs at scale %.2f", s);
+        check(a.names, what);
+    }
+}
+
 // otmf_icons.h (OpenTMF names) has the same values as the HZ_ICON_* list; tools/gen_otmf_icons.py --check compares all.
 void testOtmfIcons() {
     check(OTMF_ICON_SETTINGS == HZ_ICON_SETTINGS && std::string(OTMF_ICON_SETTINGS_U8) == HZ_ICON_SETTINGS_U8, "otmf icon: settings");
@@ -265,6 +327,7 @@ int main() {
     testProductName();
     testToastQueue();
     testFontsAndFrame();
+    testAtlasSizes();
     testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
