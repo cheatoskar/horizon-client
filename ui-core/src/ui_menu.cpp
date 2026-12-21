@@ -157,13 +157,13 @@ float displayText(ImDrawList* dl, ImVec2 p, float size, ImU32 col, const std::st
     return f->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str()).x;
 }
 
-// The accent slab with "HORIZON" (Stadium: slanted, dark ink on the accent; Exchange: rounded). size: the text's px.
+// The accent slab with the product name (default "HORIZON") (Stadium: slanted, dark ink on the accent; Exchange: rounded). size: the text's px.
 // Returns its height; *wOut its width.
 float drawSlab(ImDrawList* dl, ImVec2 p, float size, float* wOut = nullptr) {
     const float s = scale();
     const Tokens& t = tokens();
     ImFont* f = F(fonts().display);
-    const char* text = "HORIZON";
+    const char* text = productName();
     const float tw = f->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
     const float h = std::floor(size * 1.18f);
     const float k = h * t.skew;
@@ -394,8 +394,8 @@ void drawHeader(const Model& model, bool* open) {
     } else {
         const std::string tm = "TM ";
         drawText(dl, f.title, p, U(t.text), tm);
-        drawText(dl, f.title, ImVec2(p.x + textSize(f.title, tm).x, p.y), U(t.accent), "HORIZON");
-        logoEnd = p.x + textSize(f.title, tm + "HORIZON").x;
+        drawText(dl, f.title, ImVec2(p.x + textSize(f.title, tm).x, p.y), U(t.accent), productName());
+        logoEnd = p.x + textSize(f.title, tm + productName()).x;
     }
 
     const float closeD = 30.0f * s;
@@ -688,7 +688,7 @@ void drawSidebar(const Model& model, const Actions& actions, float width, float 
         for (const PluginView& p : model.plugins)
             if (!groupOfPlugin(model, p.id)) pluginRow(p, actions);
 
-        sectionLabel("HORIZON");
+        sectionLabel(productName());
         horizonRow("General", "general", HZ_ICON_SETTINGS_U8);
         horizonRow("Hotkeys", "hotkeys", HZ_ICON_KEYBOARD_U8);
         horizonRow("Log", "log", HZ_ICON_SCROLL_TEXT_U8);

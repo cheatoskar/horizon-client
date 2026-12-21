@@ -11,7 +11,7 @@ and x64, Linux and Android arm64 (CMake). MIT licence (`LICENSE`); the fonts kee
 ## Where it lives and why
 
 I keep it as the folder `ui-core/` of the horizon-client repo, released with tags `ui-core-vX.Y.Z`
-(first: `ui-core-v1.0.0`), and not as a repo of its own:
+(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`), and not as a repo of its own:
 
 - Horizon Client is the only place it is developed and tested today: the previews (`tests\ui_preview_standalone.cmd`,
   `tests\plugin_preview.cmd`), the host test with real screenshots and the plugin previews all run against it. A second
@@ -50,6 +50,7 @@ The library draws; the host owns the window, the renderer backend, the settings 
 | `ui::setBundledFontReader(fn)` | bytes of a bundled font by file name (`lucide-subset.ttf`, `Barlow-*.ttf`, `BarlowCondensed-*.ttf`) | RCDATA 120-125 of host.dll |
 | `ui::setFontFolder(path)`, `ui::setIconFontFile(path)` | the same files from a folder when there is no reader | previews: `ui-core/fonts/` |
 | `ui::setSystemFontResolver(fn)` | full path of a system font (`segoeui.ttf`, `seguisb.ttf`, `segoeuib.ttf`, `bahnschrift.ttf`, `consola.ttf`) or "" | default: `%WINDIR%\Fonts`; elsewhere none |
+| `ui::setProductName(name)` | the name in the menu's logo slab, title line and section label; capitals as shown, nullptr/"" = `HORIZON` | not called (default) |
 | `ui::setPanelHost(PanelHost)` | panel owners (opaque `PanelOwner*`), settings get/set, log, game state, layout mode, host flags, the guarded call into a plugin's draw function | `src/host/panels_glue.cpp` (SEH + ImGui stack repair) |
 | `ui::Model`, `ui::Actions` | what the menu shows and what its buttons do, every frame | `src/host/overlay.cpp` |
 | `Model::blurTex` | the blurred game behind the menu (optional) | `src/host/ui/ui_blur.cpp`, Direct3D 9 |

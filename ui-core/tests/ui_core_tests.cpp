@@ -205,6 +205,17 @@ void testFontsAndFrame() {
     ImGui::DestroyContext();
 }
 
+void testProductName() {
+    check(std::string(horizon::ui::productName()) == "HORIZON", "product name: default");
+    horizon::ui::setProductName("OPENTMF");
+    check(std::string(horizon::ui::productName()) == "OPENTMF", "product name: set");
+    horizon::ui::setProductName(nullptr);
+    check(std::string(horizon::ui::productName()) == "HORIZON", "product name: nullptr falls back");
+    horizon::ui::setProductName("OPENTMF");
+    horizon::ui::setProductName("");
+    check(std::string(horizon::ui::productName()) == "HORIZON", "product name: empty falls back");
+}
+
 void testToastQueue() {
     horizon::ToastQueue q;
     horizon::ToastItem t;
@@ -229,6 +240,7 @@ void testOtmfIcons() {
 int main() {
     testScale();
     testAnchor();
+    testProductName();
     testToastQueue();
     testFontsAndFrame();
     testOtmfIcons();
