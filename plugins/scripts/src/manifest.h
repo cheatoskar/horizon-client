@@ -23,6 +23,9 @@ enum Perm : uint32_t {
     PermGameControl = 0x08, // Game::PlayMapFile / Game::ReturnToMenu (offline only)
 };
 
+// OpenTMF's game bit (OTMF_GAME_OPENTMF in opentmf_plugin.h; the adapter reports it as game_info()->game).
+constexpr uint32_t kGameOpenTMF = 0x20u;
+
 enum class OnlineMode { SoloOnly, OnlineOk };
 
 struct Manifest {

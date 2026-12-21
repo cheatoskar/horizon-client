@@ -9,7 +9,8 @@
 namespace hs {
 namespace {
 
-const uint32_t kSupportedGames = HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL | HORIZON_GAME_TMNF | HORIZON_GAME_TMUF;
+// "all" and the default: the five original games and OpenTMF ("forever" means the Forever engine, not OpenTMF)
+const uint32_t kSupportedGames = HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL | HORIZON_GAME_TMNF | HORIZON_GAME_TMUF | kGameOpenTMF;
 
 // One manifest value: a string or a list of strings (numbers and booleans are not used by any key).
 struct Value {
@@ -226,6 +227,7 @@ uint32_t gameBits(const std::string& name) {
     if (name == "tmnf") return HORIZON_GAME_TMNF;
     if (name == "tmuf") return HORIZON_GAME_TMUF;
     if (name == "forever") return HORIZON_GAME_TMNF | HORIZON_GAME_TMUF;
+    if (name == "opentmf") return kGameOpenTMF;
     if (name == "all") return kSupportedGames;
     return 0;
 }
@@ -263,7 +265,11 @@ std::string gamesText(uint32_t games) {
     const struct {
         uint32_t bit;
         const char* name;
-    } names[] = {{HORIZON_GAME_ESWC, "ESWC"}, {HORIZON_GAME_SUNRISE, "Sunrise"}, {HORIZON_GAME_ORIGINAL, "Original"}, {HORIZON_GAME_TMNF, "TMNF"}, {HORIZON_GAME_TMUF, "TMUF"}};
+    } names[] = {{HORIZON_GAME_ESWC, "ESWC"}, {HORIZON_GAME_SUNRISE, "Sunrise"}, {HORIZON_GAME_ORIGINAL, "Original"}, {HORIZON_GAME_TMNF, "TMNF"}, {HORIZON_GAME_TMUF, "TMUF"},
+#ifdef HZ_OPENTMF
+                 {kGameOpenTMF, "OpenTMF"},  // only named where it runs: Horizon Client shows the five games as before
+#endif
+    };
     for (const auto& n : names)
         if (games & n.bit) t += (t.empty() ? "" : ", ") + std::string(n.name);
     return t.empty() ? "none" : t;

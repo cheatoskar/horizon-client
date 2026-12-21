@@ -1,0 +1,22 @@
+{
+  "id": "input-display",
+  "name": "Input Display",
+  "version": "0.3.1",
+  "kind": "native",
+  "abi": 1,
+  "min_host": "0.4.0",
+  "games": ["opentmf"],
+  "binaries": {
+    "windows-x64": "input-display.dll",
+    "linux-x64": "libinput-display.so",
+    "android-arm64": "libinput-display.so"
+  },
+  "online": "online-ok",
+  "description": "Steering, gas, brake and speed on screen.",
+  "author": "cheatoskar",
+  "license": "MIT",
+  "icon": "icon.png",
+  "enabled_by_default": false,
+  "ui": { "min_w": 320, "min_h": 240, "pref_w": 480, "pref_h": 400 },
+  "permissions": ["ui", "settings", "read-game"]
+}

@@ -9,9 +9,10 @@
 //               ~50 per checkpoint) counts once, unknown times come from the run's own clock (wrh::CpEvents).
 //   TMNF, TMUF: read-only polling of the local player's checkpoint list (client-common/gameread), by
 //               reflection member names; no hook, no write, no game call (Competition Patch 2.0 rule).
+//   OpenTMF:    its plugin ABI (src/game_opentmf.cpp): get_car_state / get_checkpoint_times, ghosts by get_ghost, TMX
+//               straight from the exchange (src/tmx_direct.cpp). What reads the game sits behind src/game.h.
 // TMX rules: split times are allowed online; nothing shows where a checkpoint is, nothing draws a path.
 #define HORIZON_PLUGIN_BUILD
-#include <windows.h>
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +39,8 @@
 #include "mapident.h"
 #include "replayfile.h"
 #include "replayinput.h"
+#include "src/game.h"
+#include "src/plat.h"
 #include "src/splits.h"
 
 namespace {
@@ -50,18 +53,15 @@ const HorizonHostApi* g_host = nullptr;
 bool g_ui = false;
 bool g_enabled = true;
 unsigned g_generation = 1; // bridge answers of an older generation (before a map change / Shutdown) are ignored
-ck::LiveMem g_mem;
-std::unique_ptr<ck::Reader> g_reader;
-bool g_forever = false;
+std::unique_ptr<wrh::Game> g_game; // what reads the game (src/game.h)
+bool g_forever = false;             // TMNF/TMUF and OpenTMF: splits polled, ghosts, Race the record
+bool g_otmf = false;                // OpenTMF (game id 0x20): play_map_file takes OTMF_PLAY_AGAINST
 // The exchanges a map's UID is looked up on, in order (United Forever: TMUF-X, then TMNF-X), and where the record
 // and the top list of the current map were found.
 std::vector<std::string> g_sites;
 std::string g_recSite, g_topSite;
 void askRecord();
 void askTop();
-ck::IdTable g_ids;
-bool g_idsTried = false;
-int g_uidOffset = -1;
 
 // the map and its stats
 bool g_haveMap = false;
@@ -85,11 +85,8 @@ wrh::FinishResult g_lastFinish;
 uint64_t g_flashUntil = 0;
 // TMNF/TMUF: the run a watched replay shows (replay viewer, replay editor, a video being shot). The run widgets follow its
 // ghost there (its checkpoint list, its respawn presses) at the replay's time, instead of hiding as since 0.4.3.
-std::unique_ptr<ck::ReplayWatcher> g_replay;
 bool g_replayOn = false;           // a replay's run is what the run widgets show now
 wrh::ReplayRun g_replayRun;
-uintptr_t g_replayGhost = 0;       // the ghost whose checkpoint list is in g_replayCps
-std::vector<int> g_replayCps;      // its checkpoint times, the finish last (unfinished: INT_MAX last)
 bool g_runInRace = true;           // the run widgets are registered with HORIZON_PANEL_IN_RACE (hidden in replays)
 uint32_t g_videoSerial = 0;        // the video frame read last (ABI 1.13)
 // the detailed table: at most this many split lines, then it scrolls
@@ -131,7 +128,7 @@ struct MapRow {
 std::vector<MapRow> g_allMaps;
 bool g_allMapsLoaded = false;
 
-uint64_t clockMs() { return g_testClock ? g_testClock : GetTickCount64(); }
+uint64_t clockMs() { return g_testClock ? g_testClock : wrh::plat::tickMs(); }
 
 int setting(const char* k, int fallback) { return g_host->get_int(g_host->plugin, k, fallback); }
 void setSetting(const char* k, int v) { g_host->set_int(g_host->plugin, k, v); }
@@ -149,26 +146,7 @@ void save() {
 }
 
 // ---------------------------------------------------------------- the map's identity
-// The engine's id table (map UIDs; in replays the input action names), searched in the exe once.
-void ensureIds() {
-    if (g_idsTried) return;
-    g_idsTried = true;
-    const HorizonGameInfo* gi = g_host->game_info();
-    const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
-    if (size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids))
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table found (stride %d)", g_ids.stride);
-    else
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map UIDs: id table not found; maps are kept by name");
-    if (g_forever) g_uidOffset = 0xdc;
-}
-
-std::string readMapUid(const HorizonEvent* e) {
-    if (e && e->map && e->map->uid && *e->map->uid) return e->map->uid;
-    const uintptr_t challenge = reinterpret_cast<uintptr_t>(e && e->engine_challenge ? e->engine_challenge : g_host->engine_pointer(HORIZON_ENGINE_CHALLENGE));
-    if (!challenge) return std::string();
-    ensureIds();
-    return ck::challengeUid(g_mem, g_ids, challenge, &g_uidOffset);
-}
+std::string readMapUid(const HorizonEvent* e) { return g_game ? g_game->mapUid(e) : std::string(); }
 
 // ---------------------------------------------------------------- the target
 void setTargetFromReplay(const ck::Replay& r, const std::string& name) {
@@ -288,10 +266,10 @@ void refreshTarget() {
 }
 
 void pollGhost() {
-    if (setting("Target", kTargetTmx) != kTargetGhost || !g_forever || !g_reader) return;
+    if (setting("Target", kTargetTmx) != kTargetGhost || !g_forever || !g_game) return;
     if (++g_ghostTimer % 60 != 1) return;
     ck::GhostTimes gt;
-    if (g_reader->bestGhost(g_mem, &gt) && (gt.raceTime != g_target.time || gt.cps != g_target.splits)) {
+    if (g_game->bestGhost(&gt) && (gt.raceTime != g_target.time || gt.cps != g_target.splits)) {
         g_target.name = "Ghost";
         g_target.time = gt.raceTime;
         g_target.splits = gt.cps;
@@ -302,10 +280,10 @@ void pollGhost() {
 // Twice a second: is the ghost I added still in the race's ghost list? The game rebuilds the list when the race ends
 // or the opponents are picked again (then the marks go).
 void pollRaced() {
-    if (g_raced.state == wrh::GhostState::None || !g_forever || !g_reader) return;
+    if (g_raced.state == wrh::GhostState::None || !g_forever || !g_game) return;
     if (++g_racedTimer % 30 != 1) return;
     std::vector<ck::GhostTimes> list;
-    const bool read = g_reader->raceGhosts(g_mem, &list);
+    const bool read = g_game->raceGhosts(&list);
     std::vector<int> times;
     std::vector<std::vector<int>> cps;
     for (const ck::GhostTimes& g : list) {
@@ -378,7 +356,7 @@ void finishRun(int time, int respawns) {
         const std::string text = fmtTime(time) + "  (" + fmtDelta(time - oldPb) + ")";
         ck::toast(g_host, HORIZON_TOAST_OK, "New personal best", text.c_str(), HZ_ICON_TROPHY);
     }
-    g_flashUntil = GetTickCount64() + 2500;
+    g_flashUntil = wrh::plat::tickMs() + 2500;
 }
 
 // ---------------------------------------------------------------- TMX top (the side list)
@@ -387,7 +365,7 @@ void finishRun(int time, int respawns) {
 // is only loaded through the game's own "Play against" (see "Race the record" below).
 enum TopState { kTopIdle = 0, kTopLoading, kTopReady, kTopOff, kTopFailed };
 constexpr int kTopCount = 5;
-constexpr ULONGLONG kTopCacheMs = 24ull * 3600ull * 1000ull;
+constexpr uint64_t kTopCacheMs = 24ull * 3600ull * 1000ull;
 int g_topState = kTopIdle;
 wrh::TopList g_top;
 std::string g_topUid, g_topMap, g_topMsg;
@@ -400,19 +378,7 @@ std::wstring topCachePath(const std::string& uid, const std::string& site) {
     return dataFolder() + L"records\\" + horizon::wide(wrh::fileKey(uid)) + tag + L".top.json";
 }
 
-// Age of a file in ms (a huge number when it is missing).
-ULONGLONG fileAgeMs(const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return ~0ull;
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    ULARGE_INTEGER a, b;
-    a.LowPart = fa.ftLastWriteTime.dwLowDateTime;
-    a.HighPart = fa.ftLastWriteTime.dwHighDateTime;
-    b.LowPart = now.dwLowDateTime;
-    b.HighPart = now.dwHighDateTime;
-    return b.QuadPart > a.QuadPart ? (b.QuadPart - a.QuadPart) / 10000ull : 0ull;
-}
+using wrh::plat::fileAgeMs;
 
 void HORIZON_CALL onTopList(void* user, int32_t status, const char*, const void* body, uint32_t len) {
     if (reinterpret_cast<uintptr_t>(user) != g_generation || !g_host) return;
@@ -526,12 +492,12 @@ void loadMap(const HorizonEvent* e) {
     refreshTarget();
 }
 
-// Forever: the checkpoint list of the local player, read once a frame.
+// Forever, OpenTMF: the checkpoint list of the local player, read once a frame.
 void pollForever() {
-    if (!g_forever || !g_reader || !g_haveMap) return;
-    void* race = g_host->engine_pointer(HORIZON_ENGINE_RACE);
-    g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
-    const ck::Run& r = g_reader->run();
+    if (!g_forever || !g_game || !g_haveMap) return;
+    const ck::Run* run = g_game->pollRun();
+    if (!run) return;
+    const ck::Run& r = *run;
     if (!r.race) return;
     if (r.state == 1) g_nowMs = r.timeMs;
     if (g_runState != 1) return;
@@ -542,42 +508,20 @@ void pollForever() {
     }
 }
 
-// In a replay: the watched ghost's run at the replay's time (read only, as Input Display reads its inputs). Its checkpoint
-// list (TMNF/TMUF CGameCtnGhost +0x94, the one the race's ghosts have; ESWC/Sunrise/Original CConstructionGhost +0x88,
-// client-common/legacyreplay.h), checked against its race time; the respawns from its recorded "Respawn" presses.
-// Nothing found: g_replayOn stays false and the run widgets stay hidden. Sunrise and Original count as a replay from
-// host 0.4.3 (before, the host said "Loading" there).
+// In a replay: the watched run at the replay's time (src/game.h: on Horizon the watched ghost's checkpoint list and its
+// recorded "Respawn" presses, read only; on OpenTMF the followed car's state). Nothing found: g_replayOn stays false and
+// the run widgets stay hidden. Sunrise and Original count as a replay from host 0.4.3 (before, the host said "Loading" there).
 void pollReplay() {
     const bool was = g_replayOn;
     g_replayOn = false;
-    if (!g_replay || !g_reader || !g_host->get_game_state || g_host->get_game_state() != HORIZON_STATE_REPLAY) {
+    if (!g_game || !g_game->followsReplays() || !g_host->get_game_state || g_host->get_game_state() != HORIZON_STATE_REPLAY) {
         if (was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets show the player's run again");
+        if (was && g_game) g_game->replayGone();
         return;
     }
-    ensureIds();
-    g_replay->poll(g_mem, g_ids, reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP)));
-    const uintptr_t ghost = g_replay->playing() ? g_replay->ghost() : 0;
-    if (ghost && (ghost != g_replayGhost || g_replayCps.empty())) {
-        g_replayGhost = ghost;
-        g_replayCps.clear();
-        std::vector<int> cps;
-        int raceTime = -1;
-        if (g_replay->ghostRun(g_mem, &cps, &raceTime) && !cps.empty()) {
-            if (raceTime > 0 && cps.back() == raceTime) g_replayCps = cps;      // a finished run: the finish last
-            else if (raceTime <= 0) {                                            // not finished: no finish to reach
-                g_replayCps = cps;
-                g_replayCps.push_back(0x7fffffff);
-            }
-        }
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found, %u checkpoint times%s", static_cast<unsigned>(cps.size()),
-                    g_replayCps.empty() ? " (not usable: the run widgets stay hidden)" : "");
-    }
-    if (!ghost || ghost != g_replayGhost || g_replayCps.empty()) return;
-    std::vector<int> respawnTimes;
-    const int respawns = g_replay->watching() ? ck::respawnsAt(g_replay->timeline(), 0x7fffffff, &respawnTimes) : -1;
-    g_replayRun = wrh::replayRunAt(g_replayCps, g_replay->timeMs(), respawnTimes, respawns);
+    if (!g_game->replayRun(&g_replayRun)) return;
     g_replayOn = true;
-    if (!was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets follow the replay (%s)", respawns < 0 ? "respawns not in its inputs" : "with its respawns");
+    if (!was) g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the run widgets follow the replay (%s)", g_replayRun.respawns < 0 ? "respawns not in its inputs" : "with its respawns");
 }
 
 // What the run widgets show: a replay's run while one plays (pollReplay), else the player's own.
@@ -585,7 +529,7 @@ const std::vector<int>& shownLive() { return g_replayOn ? g_replayRun.live : g_l
 int shownState() { return g_replayOn ? g_replayRun.state : g_runState; }
 int shownNow() { return g_replayOn ? g_replayRun.nowMs : g_nowMs; }
 // In a replay without its run (not found yet, a clip without a ghost): the run widgets draw nothing.
-bool replayWithoutRun() { return !g_replayOn && g_replay && g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_REPLAY; }
+bool replayWithoutRun() { return !g_replayOn && g_game && g_game->followsReplays() && g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_REPLAY; }
 
 // A video's frame (ABI 1.13, HORIZON_PANEL_VIDEO): the replay read again for that frame, once per frame of it (the export
 // renders the frame before the host's own frame reads the game).
@@ -1076,7 +1020,7 @@ RunView runView() {
     if (g_replayOn) {
         // a replay's run: its own checkpoint count, its respawns (-1: the replay does not say)
         const wrh::ReplayRun& r = g_replayRun;
-        if (g_replayCps.size() > 1 && g_replayCps.back() != 0x7fffffff) v.total = static_cast<int>(g_replayCps.size()) - 1;
+        if (g_game && g_game->replayTotal() >= 0) v.total = g_game->replayTotal();
         v.finished = r.state == 2;
         v.passed = std::max(0, static_cast<int>(r.live.size()) - (v.finished ? 1 : 0));
         v.respawns = r.respawns;
@@ -1159,7 +1103,7 @@ void HORIZON_CALL drawSplits(void*) {
     g_rowsShown = 0;
     if (setting("Layout", 0) == 1) drawDetailed(p, rows);
     else drawCompact(p, rows);
-    if (!g_replayOn && g_runState == 2 && GetTickCount64() < g_flashUntil && g_lastFinish.pb) {
+    if (!g_replayOn && g_runState == 2 && wrh::plat::tickMs() < g_flashUntil && g_lastFinish.pb) {
         ImGui::PushStyleColor(ImGuiCol_Text, p.gold);
         ImGui::TextUnformatted(g_lastFinish.firstRun ? "First finish" : "Personal best!");
         ImGui::PopStyleColor();
@@ -1169,19 +1113,13 @@ void HORIZON_CALL drawSplits(void*) {
 
 void loadAllMaps() {
     g_allMaps.clear();
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((mapsFolder() + L"*.json").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) {
-        g_allMapsLoaded = true;
-        return;
-    }
-    do {
+    for (const wrh::plat::DirEntry& f : wrh::plat::listDir(mapsFolder(), L"*.json", SIZE_MAX)) {
         std::string text;
         wrh::MapStats st;
-        if (horizon::readFile(mapsFolder() + fd.cFileName, text) && wrh::fromJson(text, &st))
+        if (horizon::readFile(mapsFolder() + f.name, text) && wrh::fromJson(text, &st))
             g_allMaps.push_back(MapRow{st.name.empty() ? st.key : st.name, st.key, st.pbTime(), st.attempts, st.finishes});
-    } while (FindNextFileW(h, &fd) && g_allMaps.size() < 2000);
-    FindClose(h);
+        if (g_allMaps.size() >= 2000) break;
+    }
     std::sort(g_allMaps.begin(), g_allMaps.end(), [](const MapRow& a, const MapRow& b) { return a.attempts > b.attempts; });
     g_allMapsLoaded = true;
 }
@@ -1254,7 +1192,7 @@ void HORIZON_CALL drawHistory(void*) {
                 char when[32] = "-";
                 const time_t t = static_cast<time_t>(r.at);
                 tm lt;
-                if (r.at > 0 && localtime_s(&lt, &t) == 0) strftime(when, sizeof(when), narrow ? "%d.%m. %H:%M" : "%Y-%m-%d %H:%M", &lt);
+                if (r.at > 0 && wrh::plat::localTime(t, &lt)) strftime(when, sizeof(when), narrow ? "%d.%m. %H:%M" : "%Y-%m-%d %H:%M", &lt);
                 ImGui::TextUnformatted(when);
             }
             ImGui::EndTable();
@@ -1302,6 +1240,7 @@ void HORIZON_CALL drawHistory(void*) {
 // solo race the race is left first (return_to_menu) and the file is handed over once the main menu is back.
 // TMNF/TMUF: main menu only. The host has no safe way out of a race there: its old return_to_menu pressed the race's
 // quit button, the game opened the puzzle editor and crashed in TMUnlimiter (my test 2026-11-24).
+constexpr uint32_t kOtmfPlayAgainst = 0x02u; // OTMF_PLAY_AGAINST (opentmf_plugin.h); Horizon has no such flag
 struct RaceReq {
     bool pending = false;
     std::wstring file;
@@ -1337,7 +1276,7 @@ bool canRaceRecord() {
 bool canAddGhost() { return g_forever && ck::abiAtLeast(g_host, 6) && g_host->play_map_file; }
 
 wrh::RaceButton raceButtonNow() {
-    return wrh::raceButton(g_host->is_online() != 0, GetModuleHandleW(L"TMCompPatch.dll") != nullptr, g_host->get_game_state(), g_forever,
+    return wrh::raceButton(g_host->is_online() != 0, wrh::plat::moduleLoaded(L"TMCompPatch.dll"), g_host->get_game_state(), g_forever,
                            canAddGhost(), g_race.pending);
 }
 
@@ -1353,7 +1292,9 @@ void savedOnly() {
 void handOverRecord() {
     g_race.pending = false;
     g_race.retryAt = 0;
-    const HorizonResult r = g_host->play_map_file(g_host->plugin, horizon::utf8(g_race.file).c_str(), 0);
+    // OpenTMF: OTMF_PLAY_AGAINST loads the map with the replay's ghost (without it the replay is watched); Horizon on
+    // TMNF/TMUF: the game asks "Play against / Watch" itself.
+    const HorizonResult r = g_host->play_map_file(g_host->plugin, wrh::plat::hostPath(g_race.file).c_str(), g_otmf ? kOtmfPlayAgainst : 0u);
     g_host->log(g_host->plugin, HORIZON_LOG_INFO, "race the record: play_map_file -> %d", r);
     // ESWC, Sunrise, Original right after leaving a race: the main menu is there, but the menus still settle (TMO
     // 2026-11-26: refused once, then "Go to the main menu first" although the player was in it). Again every 0.5 s
@@ -1366,7 +1307,7 @@ void handOverRecord() {
         return;
     }
     if (r == HORIZON_OK) {
-        g_raceStatus = g_forever ? "Handed to the game. Close this menu and pick Play against." : "Starting the race against the replay.";
+        g_raceStatus = g_forever && !g_otmf ? "Handed to the game. Close this menu and pick Play against." : "Starting the race against the replay.";
     } else if (r == HORIZON_ERR_BLOCKED_ONLINE) {
         g_raceStatus = "Not while online or in a Competition Patch race.";
     } else if (r == HORIZON_ERR_WRONG_STATE) {
@@ -1404,7 +1345,7 @@ void startRaceFile(const std::wstring& cached, const std::string& mapName) {
         if (!folder.empty()) dir = folder + L"Downloaded\\";
     }
     const std::wstring dest = dir + horizon::wide(file);
-    if (dir.empty() || !horizon::ensureDir(dir) || !CopyFileW(cached.c_str(), dest.c_str(), FALSE)) {
+    if (dir.empty() || !horizon::ensureDir(dir) || !wrh::plat::copyFile(cached, dest)) {
         g_raceStatus = g_forever ? "Could not copy the replay." : "Could not save the replay.";
         return;
     }
@@ -1454,7 +1395,7 @@ void addGhostFile(const std::wstring& file, const std::string& name, long long r
         g_raceStatus = "Replay of another map.";
         return;
     }
-    const HorizonResult r = g_host->play_map_file(g_host->plugin, horizon::utf8(file).c_str(), HORIZON_PLAY_ADD_GHOST);
+    const HorizonResult r = g_host->play_map_file(g_host->plugin, wrh::plat::hostPath(file).c_str(), HORIZON_PLAY_ADD_GHOST);
     g_host->log(g_host->plugin, HORIZON_LOG_INFO, "add ghost %s: play_map_file -> %d", horizon::utf8(file).c_str(), r);
     if (r == HORIZON_OK || r == HORIZON_OK_GHOST_AT_RESTART) {
         const std::string label = name.empty() ? std::string("Ghost") : name;
@@ -1778,24 +1719,19 @@ void scanReplays(std::wstring folder, std::string uid) {
     while (!dirs.empty() && files < 4000) {
         const std::wstring d = dirs.back();
         dirs.pop_back();
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((d + L"*").c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            const std::wstring name = fd.cFileName;
-            if (name == L"." || name == L"..") continue;
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        for (const wrh::plat::DirEntry& f : wrh::plat::listDir(d, L"*", SIZE_MAX)) {
+            const std::wstring& name = f.name;
+            if (f.dir) {
                 if (dirs.size() < 200) dirs.push_back(d + name + L"\\");
                 continue;
             }
-            if (name.size() < 11 || _wcsicmp(name.c_str() + name.size() - 11, L".replay.gbx") != 0) continue;
+            if (!wrh::plat::endsWithNoCase(name, L".replay.gbx")) continue;
             files++;
             ck::Replay r;
             std::string err;
             if (ck::readReplayHeader(d + name, r, err) && r.mapUid == uid)
                 found.push_back(ReplayEntry{d + name, ck::stripCodes(r.driver), horizon::utf8(name), r.raceTime});
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+        }
     }
     std::sort(found.begin(), found.end(), [](const ReplayEntry& a, const ReplayEntry& b) { return a.time < b.time; });
     std::lock_guard<std::mutex> lock(g_pickMutex);
@@ -1883,9 +1819,6 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     if (!host || host->abi != HORIZON_ABI) return 1;
     g_host = host;
     // a fresh start (the DLL stays loaded when the plugin is switched off and on, or between test runs)
-    g_ids = ck::IdTable();
-    g_idsTried = false;
-    g_uidOffset = -1;
     g_haveMap = false;
     g_mapName.clear();
     g_stats = wrh::MapStats();
@@ -1906,7 +1839,11 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_enabled = true;
     g_ui = horizon_imgui_attach(host);
     if (!g_ui) host->log(host->plugin, HORIZON_LOG_WARN, "Dear ImGui version differs from the host: no widget");
-    g_forever = ck::isForever(host);
+    {
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        g_otmf = gi && gi->game == 0x20u; // OTMF_GAME_OPENTMF (horizon_on_opentmf.h)
+    }
+    g_forever = ck::isForever(host) || g_otmf;
     g_sites = ck::lookupSites(ck::siteCode(host));
     {
         std::string list;
@@ -1914,33 +1851,12 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         host->log(host->plugin, HORIZON_LOG_INFO, "TMX records: %s (%s)", list.c_str(),
                   ck::gameVariant(host) == HORIZON_VARIANT_UNITED ? "United Forever" : ck::gameVariant(host) == HORIZON_VARIANT_NATIONS ? "Nations Forever" : "the game's own");
     }
-    const bool reflect = ck::liveReflectInit(host);
-    std::string missing;
-    const ck::Layout L = ck::resolveLayout(g_forever ? ck::Engine::Forever : ck::Engine::Legacy, &ck::liveOffset, &missing);
-    g_reader.reset(new ck::Reader(L));
-    g_replay.reset();
+    g_game.reset();
     g_replayOn = false;
-    g_replayGhost = 0;
-    g_replayCps.clear();
     g_runInRace = true;
     g_videoSerial = 0;
-    if (g_forever && reflect) {
-        // replays: the watched ghost's run (without the class names any readable object would pass as a clip viewer)
-        std::string rmissing;
-        g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
-        host->log(host->plugin, HORIZON_LOG_INFO, "replays: the run widgets follow the replay's ghost; %s", rmissing.c_str());
-    } else if (reflect) {
-        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
-        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
-        std::string rlog;
-        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
-                                             : ck::LegacyReplayLayout();
-        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
-        host->log(host->plugin, HORIZON_LOG_INFO, "replays: %s", gi ? rlog.c_str() : "no game info: the run widgets stay hidden in replays");
-    }
-    host->log(host->plugin, HORIZON_LOG_INFO, "times from %s; reflection %s; %s",
-              g_forever ? "the player's checkpoint list (read only, once a frame)" : "the host's checkpoint events", reflect ? "ready" : "not available",
-              missing.c_str());
+    g_game = wrh::makeGame(host); // logs where the times come from
+    g_host = g_game->host();      // OpenTMF: its bridge_request asks TMX directly
     host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MAP_LOADED) | HORIZON_EVENT_BIT(HORIZON_EVENT_RACE_START) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_CHECKPOINT) | HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) |
                                       HORIZON_EVENT_BIT(HORIZON_EVENT_RESPAWN) | HORIZON_EVENT_BIT(HORIZON_EVENT_MENU_ENTERED));
@@ -1975,11 +1891,10 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
-    g_replay.reset();
     save();
     g_generation++;
     if (g_scanThread.joinable()) g_scanThread.join();
-    g_reader.reset();
+    g_game.reset();
     g_host = nullptr;
 }
 
@@ -2071,7 +1986,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
         }
     }
     if (target == kTargetTmx && g_uidKnown && ck::buttonRow(g_host, "TMX record", "Reload")) {
-        DeleteFileW((dataFolder() + L"records\\" + horizon::wide(wrh::fileKey(g_stats.uid)) + L".Replay.Gbx").c_str());
+        wrh::plat::deleteFile(dataFolder() + L"records\\" + horizon::wide(wrh::fileKey(g_stats.uid)) + L".Replay.Gbx");
         g_chosenPath.clear();
         refreshTarget();
     }
@@ -2110,7 +2025,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
         std::string how;
         if (g_haveMap)
             how = std::string(g_uidKnown ? "By UID" : "By name") + "  ·  " +
-                  (g_forever ? (g_reader && g_reader->run().cpsFromList ? "CP list" : "CP counter") : "Host events");
+                  (g_game ? g_game->splitSource() : "Host events");
         ck::valueRow(g_host, "Map", g_haveMap ? (g_mapName.empty() ? "(no name)" : g_mapName.c_str()) : "No map",
                      g_haveMap ? "Where the stats are kept and the split times come from." : nullptr, how.c_str());
     }
@@ -2144,7 +2059,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
 }
 
 // Test hook (tests\wr_hunter_fakehost.cpp, the preview): "state" -> a one-line summary.
-HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
+HORIZON_EXPORT int32_t HORIZON_CALL HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
     if (!cmd || !g_host) return -1;
     std::string reply;
     if (!strcmp(cmd, "state")) {
@@ -2195,7 +2110,7 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
         // "fakeghost <rank> <live 0/1>": the ghost of that TMX top row was added to the race (after toplist); split
         // target with three even checkpoints. "fakeghost 0 0": none.
         int rank = 0, live = 1;
-        if (sscanf_s(cmd + 10, "%d %d", &rank, &live) < 1) return -1;
+        if (sscanf(cmd + 10, "%d %d", &rank, &live) < 1) return -1;
         g_raced = wrh::RaceGhost();
         for (const wrh::TopEntry& e : g_top.entries) {
             if (e.rank != rank) continue;
@@ -2251,6 +2166,10 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
     } else if (!strcmp(cmd, "raced")) {
         reply = "state=" + std::to_string(static_cast<int>(g_raced.state)) + " name=" + g_raced.name + " row=" + std::to_string(wrh::ghostTopRow(g_raced, g_top)) +
                 " target=" + (racedIsTarget() ? "1" : "0");
+    } else if (!strcmp(cmd, "race")) {
+        // "race": the menu's "Race the record" Start button; the answer is its status line
+        startRaceRecord();
+        reply = g_raceStatus;
     } else if (!strncmp(cmd, "layout ", 7)) {
         setSetting("Layout", atoi(cmd + 7));
         reply = "ok";
@@ -2258,7 +2177,7 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
         return -1;
     }
     if (out && outSize > 0) {
-        strncpy_s(out, static_cast<size_t>(outSize), reply.c_str(), _TRUNCATE);
+        snprintf(out, static_cast<size_t>(outSize), "%s", reply.c_str());
     }
     return static_cast<int32_t>(reply.size());
 }

@@ -6,7 +6,9 @@
 // This one detaches instead. Normal shutdown code still joins as before.
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <thread>
 #include <utility>
@@ -17,9 +19,13 @@ namespace horizon {
 // destructors must then do nothing that waits: no thread join, no WinHTTP/WinINet close (it waits in IPHLPAPI/NSI
 // for threads that no longer exist: the game's quit hung ~1 min in tmx-browser, 2026-11-27). Leaking is fine then.
 inline bool processExiting() {
+#ifdef _WIN32
     using Fn = BOOLEAN(NTAPI*)(void);
     static const Fn f = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
     return f && f() != 0;
+#else
+    return false; // Linux/Android (OpenTMF): the host unloads plugins after Shutdown, no ExitProcess case
+#endif
 }
 
 class ExitSafeThread : public std::thread {

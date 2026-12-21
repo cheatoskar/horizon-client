@@ -843,6 +843,7 @@ inline const char* siteCode(const HorizonHostApi* h) {
     case HORIZON_GAME_ORIGINAL: return "tmo";
     case HORIZON_GAME_TMNF: return "tmnf";
     case HORIZON_GAME_TMUF: return "tmuf";
+    case 0x20u: return gameVariant(h) == HORIZON_VARIANT_UNITED ? "tmuf" : "tmnf"; // OpenTMF (OTMF_GAME_OPENTMF): the packs it reads
     default: return "";
     }
 }

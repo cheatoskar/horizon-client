@@ -8,8 +8,10 @@
 // Script widgets (UI::AddWidget + RenderWidget) become host panels (HUD, off until shown): the layout mode
 // moves, resizes and minimises them like any module's widget and the host saves their place per widget.
 #define HORIZON_PLUGIN_BUILD
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +28,10 @@
 #include "angelscript.h"
 #include "engine.h"
 #include "fsutil.h"
+#include "platform.h"
+#ifdef HZ_OPENTMF
+#include "horizon_on_opentmf.h" // hzot::host(): OpenTMF's scripts folder
+#endif
 
 namespace {
 
@@ -38,7 +44,7 @@ bool g_enabled = true;
 Manager g_mgr;
 std::string g_selected;
 bool g_cp = false;
-ULONGLONG g_cpCheckAt = 0;
+uint64_t g_cpCheckAt = 0;
 uint64_t g_lastFrameUs = 0;
 std::string g_initError;
 
@@ -136,17 +142,28 @@ void dot(ImVec4 c) {
     ImGui::Dummy(ImVec2(12.0f * s, h));
 }
 
+// Explorer on Windows. Linux and Android have no "open this folder" the plugin could call: no buttons there.
+#ifdef _WIN32
+const bool kCanOpenFolders = true;
 void openFolder(const std::wstring& path) {
     makeDirs(path);
     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
+#else
+const bool kCanOpenFolders = false;
+void openFolder(const std::wstring& path) { makeDirs(path); }
+#endif
 
 // ---------------------------------------------------------------- state ---------------------------
 void checkCompetitionPatch() {
-    const ULONGLONG now = GetTickCount64();
+    const uint64_t now = tickMs();
     if (now < g_cpCheckAt) return;
     g_cpCheckAt = now + 1000;
+#ifdef _WIN32
     g_cp = (g_host->game_info()->game & HORIZON_GAME_FOREVER) && GetModuleHandleW(L"TMCompPatch.dll") != nullptr;
+#else
+    g_cp = false; // the Competition Patch exists only for TmForever on Windows
+#endif
 }
 
 void updateGate() {
@@ -213,7 +230,7 @@ void drawSettingWidget(Script& s, ScriptSetting& st) {
         if (st.typeId == stringType) {
             std::string* v = static_cast<std::string*>(st.addr);
             char buf[4096]; // like the host settings read
-            strncpy_s(buf, sizeof(buf), v->c_str(), _TRUNCATE);
+            copyCut(buf, sizeof(buf), v->c_str());
             changed = m.multiline ? ImGui::InputTextMultiline(label.c_str(), buf, sizeof(buf), ImVec2(0, 80.0f * uiScale()))
                                   : ImGui::InputText(label.c_str(), buf, sizeof(buf));
             if (changed) *v = buf;
@@ -313,10 +330,12 @@ void drawDetails(Script& s) {
     const char* folderL = HZ_ICON_FOLDER_OPEN_U8 " Open folder";
     const char* dataL = HZ_ICON_FOLDER_OPEN_U8 " Data folder";
     if (ImGui::Button(reloadL)) g_mgr.reload(s);
-    sameLineIfFits(buttonWidth(folderL));
-    if (ImGui::Button(folderL)) openFolder(s.folder);
-    sameLineIfFits(buttonWidth(dataL));
-    if (ImGui::Button(dataL)) openFolder(s.dataFolder);
+    if (kCanOpenFolders) {
+        sameLineIfFits(buttonWidth(folderL));
+        if (ImGui::Button(folderL)) openFolder(s.folder);
+        sameLineIfFits(buttonWidth(dataL));
+        if (ImGui::Button(dataL)) openFolder(s.dataFolder);
+    }
     if (s.loaded()) {
         char b[96];
         snprintf(b, sizeof(b), "last call %.2f ms, slowest %.2f ms", s.lastMs, s.maxMs);
@@ -388,8 +407,10 @@ void drawScriptsTab() {
     snprintf(line, sizeof(line), "%d script%s, %d running", static_cast<int>(scripts.size()), scripts.size() == 1 ? "" : "s", running);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(line);
-    sameLineIfFits(buttonWidth(HZ_ICON_FOLDER_OPEN_U8 " Scripts folder"));
-    if (ImGui::Button(HZ_ICON_FOLDER_OPEN_U8 " Scripts folder")) openFolder(g_mgr.scriptsDir());
+    if (kCanOpenFolders) {
+        sameLineIfFits(buttonWidth(HZ_ICON_FOLDER_OPEN_U8 " Scripts folder"));
+        if (ImGui::Button(HZ_ICON_FOLDER_OPEN_U8 " Scripts folder")) openFolder(g_mgr.scriptsDir());
+    }
     sameLineIfFits(buttonWidth(HZ_ICON_REFRESH_CW_U8 " Reload all"));
     if (ImGui::Button(HZ_ICON_REFRESH_CW_U8 " Reload all")) {
         g_mgr.rescan();
@@ -624,7 +645,12 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     if (!g_imgui) host->log(host->plugin, HORIZON_LOG_WARN, "ImGui attach failed: no page, no script UI");
     const HorizonGameInfo* gi = host->game_info();
     const std::wstring gameFolder = widen(gi && gi->game_folder ? gi->game_folder : "");
-    const std::wstring scriptsDir = gameFolder + L"horizon\\scripts\\";
+    std::wstring scriptsDir = gameFolder + L"horizon\\scripts\\";
+#ifdef HZ_OPENTMF
+    // OpenTMF: <data>/scripts/ (game_info()->scripts_folder); the IO data in <data>/plugins/data/scripts/<id>/ as below
+    const OtmfGameInfo* og = hzot::host() && hzot::host()->game_info ? hzot::host()->game_info() : nullptr;
+    if (OTMF_HAS(OtmfGameInfo, og, scripts_folder) && og->scripts_folder && *og->scripts_folder) scriptsDir = widen(og->scripts_folder);
+#endif
     const wchar_t* df = host->data_folder_w ? host->data_folder_w(host->plugin) : nullptr;
     const std::wstring dataDir = df && *df ? std::wstring(df) : gameFolder + L"horizon\\data\\scripts\\";
     loadConfig();
@@ -666,7 +692,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     if (!g_panels) host->log(host->plugin, HORIZON_LOG_WARN, "this host has no panels (ABI 1.2): scripts run, but the Scripts page needs host 0.2.0 or newer");
     if (g_mgr.ready()) {
         updateGate();
-        g_mgr.tick(GetTickCount64()); // first scan: scripts load right away
+        g_mgr.tick(tickMs()); // first scan: scripts load right away
     }
     host->log(host->plugin, HORIZON_LOG_INFO, "AngelScript %s, scripts folder %s, %u scripts", ANGELSCRIPT_VERSION_STRING,
               narrow(scriptsDir).c_str(), static_cast<unsigned>(g_mgr.scripts().size()));
@@ -687,7 +713,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (g_lastFrameUs) g_mgr.frameMs = static_cast<float>(us - g_lastFrameUs) / 1000.0f;
     g_lastFrameUs = us;
     updateGate();
-    g_mgr.tick(GetTickCount64());
+    g_mgr.tick(tickMs());
     syncWidgets();
     reflectionBeginFrame(g_mgr.cfg.readLimit);
     if (!g_imgui || !g_enabled) return;

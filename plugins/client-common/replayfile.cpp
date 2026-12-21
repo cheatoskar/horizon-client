@@ -2,7 +2,11 @@
 // Ported from TM Vibrant Shaders (src/misc/replay.cpp of the practice work, my own code): the GBX format as
 // GBX.NET and the community docs describe it, LZO1X written from the format. Only the file is read.
 #include "replayfile.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <string>
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -269,6 +273,7 @@ bool parseReplay(const std::vector<unsigned char>& file, bool body, Replay& out,
     return true;
 }
 
+#ifdef _WIN32
 bool readFile(const std::wstring& path, size_t limit, std::vector<unsigned char>& data, std::string& error) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
@@ -290,6 +295,38 @@ bool readFile(const std::wstring& path, size_t limit, std::vector<unsigned char>
     if (!ok) error = "can't read the file";
     return ok;
 }
+
+#else
+// OpenTMF on Linux/Android: the same with stdio; the path's backslashes become '/', wide chars UTF-8.
+bool readFile(const std::wstring& path, size_t limit, std::vector<unsigned char>& data, std::string& error) {
+    std::string p;
+    for (wchar_t c : path) {
+        const unsigned u = static_cast<unsigned>(c == L'\\' ? L'/' : c);
+        if (u < 0x80) p += static_cast<char>(u);
+        else if (u < 0x800) { p += static_cast<char>(0xC0 | (u >> 6)); p += static_cast<char>(0x80 | (u & 0x3F)); }
+        else if (u < 0x10000) { p += static_cast<char>(0xE0 | (u >> 12)); p += static_cast<char>(0x80 | ((u >> 6) & 0x3F)); p += static_cast<char>(0x80 | (u & 0x3F)); }
+        else { p += static_cast<char>(0xF0 | (u >> 18)); p += static_cast<char>(0x80 | ((u >> 12) & 0x3F)); p += static_cast<char>(0x80 | ((u >> 6) & 0x3F)); p += static_cast<char>(0x80 | (u & 0x3F)); }
+    }
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) {
+        error = "can't open the file";
+        return false;
+    }
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    if (size <= 0 || static_cast<unsigned long>(size) > kMaxBody || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        error = "file size not as expected";
+        return false;
+    }
+    const size_t n = static_cast<size_t>(size) < limit ? static_cast<size_t>(size) : limit;
+    data.resize(n);
+    const bool ok = fread(data.data(), 1, n, f) == n;
+    fclose(f);
+    if (!ok) error = "can't read the file";
+    return ok;
+}
+#endif
 
 bool readReplayHeader(const std::wstring& path, Replay& out, std::string& error) {
     std::vector<unsigned char> data;

@@ -5,9 +5,9 @@ set "OD=build\plugins\wr-hunter"
 set "PK=dist-client\plugins\wr-hunter"
 for %%d in ("%OD%" "%PK%") do if not exist %%d mkdir %%d
 if exist "%OD%\*.obj" del /q "%OD%\*.obj"
-%CXX% /Iplugins\client-common /I%PD% /Fo"%OD%\\" /Fd"%OD%\p.pdb" %PD%\wr_hunter.cpp %PD%\src\splits.cpp || exit /b 1
+%CXX% /Iplugins\client-common /I%PD% /Fo"%OD%\\" /Fd"%OD%\p.pdb" %PD%\wr_hunter.cpp %PD%\src\splits.cpp %PD%\src\game_horizon.cpp || exit /b 1
 link /nologo /DLL /DEBUG /OPT:REF /OPT:ICF /MACHINE:X86 /SAFESEH /DYNAMICBASE /NXCOMPAT /OUT:"%OD%\wr-hunter.dll" /PDB:"%OD%\wr-hunter.pdb" /IMPLIB:"%OD%\wr-hunter.lib" ^
-  "%OD%\wr_hunter.obj" "%OD%\splits.obj" build\client\ckcommon.lib build\common.lib build\imgui_core.lib bcrypt.lib user32.lib kernel32.lib shell32.lib || exit /b 1
+  "%OD%\wr_hunter.obj" "%OD%\splits.obj" "%OD%\game_horizon.obj" build\client\ckcommon.lib build\common.lib build\imgui_core.lib bcrypt.lib user32.lib kernel32.lib shell32.lib || exit /b 1
 copy /y %PD%\plugin.json "%OD%\plugin.json" >nul || exit /b 1
 copy /y %PD%\icon.png "%OD%\icon.png" >nul || exit /b 1
 if exist %PD%\icon-alt.png copy /y %PD%\icon-alt.png "%OD%\icon-alt.png" >nul

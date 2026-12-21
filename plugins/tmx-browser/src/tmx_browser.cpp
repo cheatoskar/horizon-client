@@ -3,18 +3,28 @@
 // tmx_net.cpp: WinHTTP on worker threads, rate limited, user agent TM-Horizon/<version>); TM Horizon is not
 // needed. The pure logic (URLs, parsing, map check, favourites, file names) is in tmx_logic.cpp / tmx_api.cpp.
 //
-// Play: ESWC, Sunrise and Original download the map into the game's Tracks\Challenges\Downloaded\_Horizon\
-// folder and start it with the host's play_map_file (main menu only, never online). TMNF/TMUF stay read-only:
+// Play: ESWC, Sunrise and Original download the map into the folder _Horizon under the game's
+// Tracks\Challenges\Downloaded and start it with the host's play_map_file (main menu only, never online). TMNF/TMUF stay read-only:
 // the plugin asks TMX for the map's play link (https://<exchange>/trackplay/<id> answers with a one-time
 // tmtp:///:tmx:download:... link) and hands it to the game the way Windows does for a clicked tmtp link (the
 // game's own single-instance message), so the game downloads and opens the map itself.
+//
+// OpenTMF (horizon_on_opentmf.h, built with HZ_OPENTMF): requests through the host's http_request_sync (tmx_net.cpp),
+// thumbnails through the host's create_texture_rgba; maps of every exchange are downloaded into the user folder's
+// Tracks\Challenges\Downloaded\_Horizon\ and started with play_map_file (no tmtp link there).
 //
 // Threads: everything here runs on the game thread (panels, DrawOverlay); network answers are picked up in
 // pumpNet() once a frame. Late answers: every request has an entry in g_pending and the generation it was
 // sent in. Shutdown and switching the plugin off clear g_pending and bump g_gen.
 #define HORIZON_PLUGIN_BUILD
 #define IMGUI_DEFINE_MATH_OPERATORS
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+
+#include <chrono>
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -40,6 +50,27 @@ using tmx::Track;
 
 namespace {
 
+#ifdef _WIN32
+uint64_t tickMs() { return GetTickCount64(); }
+uint64_t processId() { return GetCurrentProcessId(); }
+bool localTm(time_t t, struct tm* out) { return localtime_s(out, &t) == 0; }
+#else
+uint64_t tickMs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+uint64_t processId() { return static_cast<uint64_t>(getpid()); }
+bool localTm(time_t t, struct tm* out) { return localtime_r(&t, out) != nullptr; }
+#endif
+
+// A path as play_map_file takes it: the plugin's backslashes become '/' off Windows.
+std::string hostPath(std::string p) {
+#ifndef _WIN32
+    for (char& c : p)
+        if (c == '\\') c = '/';
+#endif
+    return p;
+}
+
 constexpr char kVersion[] = "0.3.0";
 constexpr size_t kMaxTextures = 48;
 constexpr int kMaxThumbsInFlight = 6;
@@ -53,6 +84,7 @@ std::string g_site;          // the exchange searched now (the player can switch
 std::string g_gameSite;      // the running game's own exchange
 std::vector<std::string> g_sites; // the ones offered (United Forever: TMUF-X and TMNF-X)
 bool g_forever = true;
+bool g_otmf = false; // OpenTMF (game 0x20): downloads into the user folder, play_map_file (no tmtp link)
 tmx::Net g_net;
 std::string g_thumbDir;
 
@@ -95,7 +127,7 @@ bool g_large = false;
 struct Msg {
     std::string text;
     int kind = 0; // 0 info, 1 ok, 2 warn
-    ULONGLONG at = 0;
+    uint64_t at = 0;
 } g_msg;
 bool g_mapBusy = false;
 std::string g_lastFile, g_lastLink;
@@ -126,7 +158,7 @@ std::unordered_set<int> g_noThumb, g_thumbInflight;
 std::vector<int> g_wanted;
 std::vector<uint64_t> g_deferred;
 int g_frame = -1;
-ULONGLONG g_thumbPause = 0;
+uint64_t g_thumbPause = 0;
 int g_created = 0, g_released = 0, g_cacheHits = 0;
 
 // ---------------------------------------------------------------- small helpers
@@ -135,7 +167,7 @@ void logf(int level, const char* fmt, ...) {
     char buf[400];
     va_list ap;
     va_start(ap, fmt);
-    _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     g_host->log(g_host->plugin, level, "%s", buf);
 }
@@ -143,7 +175,7 @@ void logf(int level, const char* fmt, ...) {
 void setMsg(const std::string& text, int kind) {
     g_msg.text = text;
     g_msg.kind = kind;
-    g_msg.at = GetTickCount64();
+    g_msg.at = tickMs();
 }
 
 // "" when Play may run now. Never a game call while online, in a race or during a run.
@@ -256,7 +288,7 @@ void toggleFav(const Track& t) {
     char d[16] = "";
     const time_t now = time(nullptr);
     struct tm lt;
-    if (localtime_s(&lt, &now) == 0) strftime(d, sizeof(d), "%Y-%m-%d", &lt);
+    if (localTm(now, &lt)) strftime(d, sizeof(d), "%Y-%m-%d", &lt);
     e.added = d;
     g_favs.insert(g_favs.begin(), std::move(e));
     saveFavs();
@@ -427,7 +459,7 @@ void cancelLater() {
 
 std::string mapPathFor(const std::string& name, int id) {
     const HorizonGameInfo* gi = g_host->game_info();
-    const std::string dir = tmx::downloadFolder(g_forever, gi && gi->user_folder ? gi->user_folder : "", gi && gi->game_folder ? gi->game_folder : "");
+    const std::string dir = tmx::downloadFolder(g_forever || g_otmf, gi && gi->user_folder ? gi->user_folder : "", gi && gi->game_folder ? gi->game_folder : "");
     return dir + tmx::mapFileName(name, id);
 }
 
@@ -447,9 +479,9 @@ void runStart() {
         setMsg(block, 2);
         return;
     }
-    const ULONGLONG t0 = GetTickCount64();
-    const HorizonResult r = g_host->play_map_file(g_host->plugin, file.c_str(), 0);
-    logf(HORIZON_LOG_INFO, "play_map_file -> %d in %llu ms", r, GetTickCount64() - t0);
+    const uint64_t t0 = tickMs();
+    const HorizonResult r = g_host->play_map_file(g_host->plugin, hostPath(file).c_str(), 0);
+    logf(HORIZON_LOG_INFO, "play_map_file -> %d in %llu ms", r, static_cast<unsigned long long>(tickMs() - t0));
     const std::string text = tmx::playResultText(r);
     if (r == HORIZON_OK) {
         setMsg(text, 1);
@@ -547,7 +579,7 @@ void handleSendLink(const Pending& p, const tmx::NetResult& res) {
 void handleThumb(const Pending& p, tmx::NetResult& res) {
     g_thumbInflight.erase(p.id);
     if (res.r.status == 429 || res.r.status == -2) {
-        g_thumbPause = GetTickCount64() + 3000; // try again later, the card asks again
+        g_thumbPause = tickMs() + 3000; // try again later, the card asks again
         return;
     }
     if (!res.decoded) {
@@ -601,7 +633,7 @@ void handleList(const Pending& p, const tmx::NetResult& res) {
         g_b.err = "No map found";
         return;
     }
-    const size_t pick = static_cast<size_t>((GetTickCount64() ^ (static_cast<ULONGLONG>(GetCurrentProcessId()) << 7)) % tracks.size());
+    const size_t pick = static_cast<size_t>((tickMs() ^ (processId() << 7)) % tracks.size());
     g_view[0].detail = true;
     g_view[0].t = std::move(tracks[pick]);
     g_msg.text.clear();
@@ -668,7 +700,7 @@ const Track* trackById(int id) {
 }
 
 void pumpThumbs() {
-    if (GetTickCount64() < g_thumbPause) return;
+    if (tickMs() < g_thumbPause) return;
     size_t i = 0;
     while (i < g_wanted.size() && static_cast<int>(g_thumbInflight.size()) < kMaxThumbsInFlight) {
         const int id = g_wanted[i++];
@@ -879,7 +911,7 @@ void gridSizeCombo(float width) {
 
 void msgLine(const ck::Palette& pal) {
     if (g_msg.text.empty()) return;
-    if (GetTickCount64() - g_msg.at > 20000 && g_msg.kind != 0) return;
+    if (tickMs() - g_msg.at > 20000 && g_msg.kind != 0) return;
     const ImVec4 c = g_msg.kind == 1 ? pal.ok : g_msg.kind == 2 ? pal.warn : pal.muted;
     ImGui::PushStyleColor(ImGuiCol_Text, c);
     ImGui::TextWrapped("%s", g_msg.text.c_str());
@@ -1352,6 +1384,10 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_forever = ck::isForever(host);
     {
         const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
+        g_otmf = gi && gi->game == 0x20u; // OTMF_GAME_OPENTMF
+    }
+    {
+        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
         const std::string ver = gi && gi->host_version && *gi->host_version ? gi->host_version : "0.3.0";
         g_net.configure("TM-Horizon/" + ver + " (+https://tm-horizon.com)", 1000, 250);
         g_thumbDir = std::string(host->data_folder(host->plugin)) + "thumbs\\";
@@ -1407,16 +1443,16 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) { pumpNet(); }
 
 // Test seam for the fake-host test and the previews: a fetcher and a link sender instead of WinHTTP and the
 // game window; requests run at once (no gaps). fetch returns the HTTP status and hands the answer to put().
-typedef void(__cdecl* TmxPutFn)(void* ctx, const char* type, const char* location, const void* body, int32_t len);
-typedef int32_t(__cdecl* TmxFetchFn)(const char* url, int32_t follow, TmxPutFn put, void* ctx);
-typedef int32_t(__cdecl* TmxLinkFn)(const char* link);
-static void __cdecl testPut(void* ctx, const char* type, const char* location, const void* body, int32_t len) {
+typedef void(HORIZON_CALL* TmxPutFn)(void* ctx, const char* type, const char* location, const void* body, int32_t len);
+typedef int32_t(HORIZON_CALL* TmxFetchFn)(const char* url, int32_t follow, TmxPutFn put, void* ctx);
+typedef int32_t(HORIZON_CALL* TmxLinkFn)(const char* link);
+static void HORIZON_CALL testPut(void* ctx, const char* type, const char* location, const void* body, int32_t len) {
     tmx::NetResponse* r = static_cast<tmx::NetResponse*>(ctx);
     r->type = type ? type : "";
     r->location = location ? location : "";
     if (body && len > 0) r->body.assign(static_cast<const char*>(body), static_cast<size_t>(len));
 }
-HORIZON_EXPORT void __cdecl HorizonClient_TestNet(TmxFetchFn fetch, TmxLinkFn link) {
+HORIZON_EXPORT void HORIZON_CALL HorizonClient_TestNet(TmxFetchFn fetch, TmxLinkFn link) {
     g_net.stop();
     g_net.setSync(fetch != nullptr);
     if (fetch)
@@ -1453,7 +1489,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) {
 //   later / cancel  "Play later" for the open map / cancel it   pump               pick up answers (also done before each command)
 //   form k=v ...    name author tags(3,5) diff len awards  grid small|large        card size
 //   state           the state text only
-HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
+HORIZON_EXPORT int32_t HORIZON_CALL HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
     if (!cmd) return hookOut(out, outSize, "error: no command", -1);
     std::string line = cmd;
     while (!line.empty() && (line.back() == ' ' || line.back() == '\r' || line.back() == '\n')) line.pop_back();

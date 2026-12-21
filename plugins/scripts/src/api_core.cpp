@@ -1,5 +1,4 @@
 // Core script API: string, array<T>, math (AngelScript add-ons), vec2/vec3/vec4, print/Log, Time.
-#include <windows.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +10,7 @@
 #include "angelscript.h"
 #include "api_types.h"
 #include "engine.h"
+#include "platform.h"
 #include "scriptarray/scriptarray.h"
 #include "scriptmath/scriptmath.h"
 #include "scriptstdstring/scriptstdstring.h"
@@ -72,7 +72,7 @@ int64_t timeStamp() { return static_cast<int64_t>(::time(nullptr)); }
 std::string timeFormat(const std::string& fmt) {
     const time_t now = ::time(nullptr);
     struct tm lt;
-    if (localtime_s(&lt, &now) != 0) return std::string();
+    if (!localTime(now, &lt)) return std::string();
     std::string out;
     for (size_t i = 0; i < fmt.size(); i++) {
         if (fmt[i] != '%' || i + 1 >= fmt.size()) {

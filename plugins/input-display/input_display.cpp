@@ -11,8 +11,6 @@
 // ESWC, Sunrise, Original: the replay's clock from the exe's code, client-common/legacyreplay.h, only replays with
 // one ghost keep inputs).
 #define HORIZON_PLUGIN_BUILD
-#include <windows.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -26,102 +24,14 @@
 
 #include "ckui.h"
 #include "gameread.h"
-#include "legacyreplay.h"
-#include "mapident.h"
-#include "replayinput.h"
+#include "source.h"
 
 namespace {
 
 const HorizonHostApi* g_host = nullptr;
 bool g_ui = false;
 bool g_enabled = true;
-bool g_forever = false;
-ck::LiveMem g_mem;
-std::unique_ptr<ck::Reader> g_reader;
-std::unique_ptr<ck::ReplayWatcher> g_replay; // a watched replay's inputs (all games with reflection)
-ck::IdTable g_ids;                            // the engine's id names (the replay's input action names)
-bool g_idsTried = false;
-// the replay search as last logged (one line per change: a replay found, its ghost found or lost, its end)
-ck::ReplayWatcher::Stage g_loggedStage = ck::ReplayWatcher::Stage::None;
-uintptr_t g_loggedGhost = 0;
-bool g_loggedInputs = false;
-ck::ReplayWatcher::NoInputs g_loggedWhy = ck::ReplayWatcher::NoInputs::Shown;
-
-// Which path the shown replay's inputs came from, or why there are none (the next test's log tells).
-void logReplayInputs(const char* from, double sec) {
-    using Why = ck::ReplayWatcher::NoInputs;
-    const ck::ReplayWatcher::Source& src = g_replay->source();
-    // the store: on the ghost (Forever) or on the replay record (ESWC/Sunrise/Original: the ghosts' tick never reads inputs)
-    const char* where = g_replay->legacy() ? "the replay record's input store" : "the ghost's input store";
-    const unsigned owner = static_cast<unsigned>(src.owner);
-    if (g_replay->watching()) {
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: its inputs shown (%u events, from %s %08x +0x%x)", from,
-                    sec, static_cast<unsigned>(g_replay->timeline().count), where, owner, src.offset);
-        return;
-    }
-    switch (g_replay->noInputs()) {
-    case Why::NoEvents:
-        if (g_replay->legacy())
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO,
-                        "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has none (record %08x: EventsDuration %u, 1 ghost). "
-                        "The game's own Autosaves never keep inputs; My Replays files (Save replay, Autosave & Login-Fix) do",
-                        from, sec, owner, static_cast<unsigned>(src.duration));
-        else
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x is empty", from, sec, where,
-                        owner, src.offset);
-        break;
-    case Why::ManyGhosts:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
-                    "replay: plays (%s), ghost found at %.2f s: no inputs, the replay has %d ghosts (EventsDuration %u; the game keeps inputs only "
-                    "for one)",
-                    from, sec, src.ghosts, static_cast<unsigned>(src.duration));
-        break;
-    case Why::NoNames:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: plays (%s), ghost found at %.2f s: no inputs yet, the action names are not known", from, sec);
-        break;
-    default:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO,
-                    "replay: plays (%s), ghost found at %.2f s: no inputs, %s %08x +0x%x does not read (count %u, items %08x, capacity %u, "
-                    "head %u, %u actions, %u known; EventsDuration %u)",
-                    from, sec, where, owner, src.offset, static_cast<unsigned>(src.count), static_cast<unsigned>(src.items),
-                    static_cast<unsigned>(src.capacity), static_cast<unsigned>(src.head), static_cast<unsigned>(src.actions),
-                    static_cast<unsigned>(src.known), static_cast<unsigned>(src.duration));
-        break;
-    }
-}
-
-void logReplayStage() {
-    using Stage = ck::ReplayWatcher::Stage;
-    const Stage st = g_replay->stage();
-    const uintptr_t ghost = g_replay->seenGhost();
-    const bool inputs = g_replay->watching();
-    const ck::ReplayWatcher::NoInputs why = g_replay->noInputs();
-    if (st == g_loggedStage && ghost == g_loggedGhost && inputs == g_loggedInputs && why == g_loggedWhy) return;
-    g_loggedStage = st;
-    g_loggedGhost = ghost;
-    g_loggedInputs = inputs;
-    g_loggedWhy = why;
-    const char* from = g_replay->editor() ? "replay editor" : g_replay->legacy() ? "replay" : "clip viewer";
-    const double sec = g_replay->seenTime() / 1000.0;
-    switch (st) {
-    case Stage::None:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: none plays");
-        break;
-    case Stage::ViewerDone:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: the clip viewer is done (ViewerStatus %d): nothing shown", g_replay->viewerStatus());
-        break;
-    case Stage::NoGhost:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, g_replay->legacy() ? "replay: no ghost of the replay plays: nothing shown"
-                                                                         : "replay: a clip plays without a ghost (intro, MediaTracker): nothing shown");
-        break;
-    case Stage::Waiting:
-        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay: ghost found (%s, at %.2f s), its time does not move: nothing shown until it does", from, sec);
-        break;
-    case Stage::Playing:
-        logReplayInputs(from, sec);
-        break;
-    }
-}
+std::unique_ptr<inp::Source> g_src;           // where the values come from (source.h)
 // a short trail of the inputs (graph style)
 constexpr int kTrail = 180;
 
@@ -164,8 +74,8 @@ struct Axis {
     int between = 0;           // frames in a row with a value between off and full
     bool analog = false;
     float held = 0.0f;         // -1 / 1 while held on
-    ULONGLONG heldUntil = 0;
-    float filter(float v, ULONGLONG now) {
+    uint64_t heldUntil = 0;
+    float filter(float v, uint64_t now) {
         const float m = std::fabs(v);
         if (m > 0.05f && m < 0.95f) {
             if (++between >= 6) analog = true;
@@ -456,44 +366,15 @@ void drawController(ImDrawList* dl, ImVec2 o, float w, const ck::Palette& p, flo
 }
 
 // Why nothing is shown (the menu's "Now" and the dimmed widget).
-const char* whyEmpty() {
-    if (g_replay && g_replay->playing()) {
-        // ESWC/Sunrise/Original: a replay saved without inputs (the game's Autosaves), or one with several ghosts
-        if (g_replay->legacy() && g_replay->noInputs() == ck::ReplayWatcher::NoInputs::NoEvents) return "Replay saved without inputs";
-        if (g_replay->noInputs() == ck::ReplayWatcher::NoInputs::ManyGhosts) return "No inputs: several ghosts";
-        return "No inputs in replay";
-    }
-    return g_s->inRace ? "No data" : "Waiting for race";
-}
+const char* whyEmpty() { return g_src->whyEmpty(g_s->inRace); }
 
 // Reads the car (or the watched replay's ghost) into what is shown now (*g_s), filtered on the clock now (ms).
-void update(ULONGLONG now) {
-    void* race = g_host->engine_pointer(HORIZON_ENGINE_RACE);
-    g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
-    g_s->inRace = g_reader->run().race;
-    g_s->car = g_reader->car();
-    // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
-    // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
-    g_s->fromReplay = false;
-    if (g_replay) {
-        const uintptr_t app = reinterpret_cast<uintptr_t>(g_host->engine_pointer(HORIZON_ENGINE_APP));
-        g_replay->poll(g_mem, g_ids, app);
-        // the id table (the action names) is searched in the exe once, when a replay first plays; read next frame
-        if (g_replay->playing() && !g_idsTried) {
-            g_idsTried = true;
-            const HorizonGameInfo* gi = g_host->game_info ? g_host->game_info() : nullptr;
-            const size_t size = gi ? ck::imageSize(g_mem, gi->exe_base) : 0;
-            const bool found = size && ck::findIdTable(g_mem, gi->exe_base, size, &g_ids);
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "replay inputs: id table %s", found ? "found" : "not found (replays show no inputs)");
-            if (found) g_replay->poll(g_mem, g_ids, app); // the names known now: this frame's inputs
-        }
-        logReplayStage();
-        const bool myRun = g_s->car.ok && g_reader->run().state != 2;
-        if (g_replay->playing() && !myRun) {
-            g_s->fromReplay = true;
-            g_s->car = g_replay->car();
-        }
-    }
+void update(uint64_t now) {
+    inp::Reading r;
+    g_src->read(&r);
+    g_s->inRace = r.inRace;
+    g_s->car = r.car;
+    g_s->fromReplay = r.fromReplay;
     g_s->view = g_s->car;
     if (g_s->car.ok) {
         g_s->view.steer = g_s->axSteer.filter(g_s->car.steer, now);
@@ -515,12 +396,12 @@ struct ShownScope {
             return;
         }
         g_s = &g_video;
-        if (video->serial == g_videoSerial || !g_reader || !g_enabled) return;
+        if (video->serial == g_videoSerial || !g_src || !g_enabled) return;
         g_videoSerial = video->serial;
         // a new video (its clock went back): nothing carried over from the last one
         if (video->time_ms < 0 || video->time_ms < g_videoLastMs) g_video = Shown();
         g_videoLastMs = video->time_ms;
-        update(video->time_ms >= 0 ? static_cast<ULONGLONG>(video->time_ms) : GetTickCount64());
+        update(video->time_ms >= 0 ? static_cast<uint64_t>(video->time_ms) : inp::tickMs());
     }
     ~ShownScope() { g_s = &g_screen; }
     ShownScope(const ShownScope&) = delete;
@@ -607,36 +488,8 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_videoSerial = 0;
     g_videoLastMs = -1;
     g_ui = horizon_imgui_attach(host);
-    g_forever = ck::isForever(host);
     migrateDefaults();
-    const bool reflect = ck::liveReflectInit(host);
-    std::string missing;
-    const ck::Layout L = ck::resolveLayout(g_forever ? ck::Engine::Forever : ck::Engine::Legacy, &ck::liveOffset, &missing);
-    g_reader.reset(new ck::Reader(L));
-    host->log(host->plugin, HORIZON_LOG_INFO, "car read %s (reflection %s); %s", L.vNamed ? "by member names" : "at default offsets, checked",
-              reflect ? "ready" : "not available", missing.c_str());
-    g_ids = ck::IdTable();
-    g_idsTried = false;
-    g_replay.reset();
-    g_loggedStage = ck::ReplayWatcher::Stage::None;
-    g_loggedGhost = 0;
-    g_loggedInputs = false;
-    if (g_forever && reflect) {
-        std::string rmissing;
-        g_replay.reset(new ck::ReplayWatcher(ck::replayLayout(&ck::liveOffset, &rmissing)));
-        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", rmissing.c_str());
-    } else if (reflect) {
-        // ESWC, Sunrise, Original: the replay's clock from the exe's code (client-common/legacyreplay.h)
-        const HorizonGameInfo* gi = host->game_info ? host->game_info() : nullptr;
-        std::string rlog;
-        const ck::LegacyReplayLayout LL = gi ? ck::legacyReplayLayout(g_mem, &ck::liveOffset, gi->exe_timestamp, gi->exe_base, &rlog)
-                                             : ck::LegacyReplayLayout();
-        if (LL.ok) g_replay.reset(new ck::ReplayWatcher(LL));
-        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: %s", gi ? rlog.c_str() : "no game info");
-    } else {
-        // without the class names every readable object would pass as a clip viewer or ghost: no replay inputs
-        host->log(host->plugin, HORIZON_LOG_INFO, "replay inputs: off (no engine reflection)");
-    }
+    g_src = inp::makeSource(host);
     if (ck::abiAtLeast(host, 2) && host->register_panel) {
         HorizonPanelDef d = {};
         d.size = sizeof(d);
@@ -655,17 +508,16 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
-    g_reader.reset();
-    g_replay.reset();
+    g_src.reset();
     g_host = nullptr;
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) { g_enabled = enabled != 0; }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
-    if (!g_host || !g_enabled || !g_reader) return;
+    if (!g_host || !g_enabled || !g_src) return;
     g_s = &g_screen;
-    update(GetTickCount64());
+    update(inp::tickMs());
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
@@ -712,18 +564,18 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     } else {
         ck::note(g_host, "%s", whyEmpty());
     }
-    if (g_s->fromReplay && g_s->car.ok) ck::note(g_host, "From replay, %.2f s", g_replay->timeMs() / 1000.0);
+    if (g_s->fromReplay && g_s->car.ok) ck::note(g_host, "From replay, %.2f s", g_src->replayTimeMs() / 1000.0);
     ck::note(g_host, "Read only");
 }
 
-HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
+HORIZON_EXPORT int32_t HORIZON_CALL HorizonClient_TestHook(const char* cmd, char* out, int32_t outSize) {
     if (!cmd || !g_host) return -1;
     char b[256];
     if (!strcmp(cmd, "state")) {
         snprintf(b, sizeof(b), "car=%d race=%d steer=%.2f gas=%.2f brake=%.2f speed=%d gear=%d rpm=%d replay=%d rt=%d editor=%d", g_s->car.ok ? 1 : 0,
                  g_s->inRace ? 1 : 0, g_s->car.steer, g_s->car.gas, g_s->car.brake, g_s->car.haveSpeed ? static_cast<int>(g_s->car.speedKmh) : -1,
                  g_s->car.haveGear ? g_s->car.gear : -1, g_s->car.haveRpm ? static_cast<int>(g_s->car.rpm) : -1, g_s->fromReplay ? 1 : 0,
-                 g_replay ? g_replay->timeMs() : -1, g_replay && g_replay->editor() ? 1 : 0);
+                 g_src ? g_src->replayTimeMs() : -1, g_src && g_src->replayEditor() ? 1 : 0);
     } else if (!strcmp(cmd, "view")) {
         // what is drawn: digital inputs held steady, and whether the pedals count as analog
         snprintf(b, sizeof(b), "steer=%.2f gas=%.2f brake=%.2f analog=%d style=%d graph=%d", g_s->view.steer, g_s->view.gas, g_s->view.brake,
@@ -734,7 +586,7 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
     } else if (!strncmp(cmd, "fake ", 5)) {
         // "fake steer gas brake speed": a car at that state, for previews (the preview never calls DrawOverlay)
         float st = 0, ga = 0, br = 0, sp = 0;
-        sscanf_s(cmd + 5, "%f %f %f %f", &st, &ga, &br, &sp);
+        sscanf(cmd + 5, "%f %f %f %f", &st, &ga, &br, &sp); // %f only: the same as sscanf_s
         g_s->car = ck::Car();
         g_s->car.ok = true;
         g_s->car.steer = st;
@@ -750,7 +602,7 @@ HORIZON_EXPORT int32_t __cdecl HorizonClient_TestHook(const char* cmd, char* out
     } else {
         return -1;
     }
-    if (out && outSize > 0) strncpy_s(out, static_cast<size_t>(outSize), b, _TRUNCATE);
+    if (out && outSize > 0) snprintf(out, static_cast<size_t>(outSize), "%s", b);
     return static_cast<int32_t>(strlen(b));
 }
 

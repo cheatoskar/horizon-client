@@ -1,0 +1,26 @@
+{
+  "id": "wr-hunter",
+  "name": "WR Hunter",
+  "version": "0.2.3",
+  "kind": "native",
+  "abi": 1,
+  "min_host": "0.4.0",
+  "games": ["opentmf"],
+  "binaries": {
+    "windows-x64": "wr-hunter.dll",
+    "linux-x64": "libwr-hunter.so",
+    "android-arm64": "libwr-hunter.so"
+  },
+  "online": "online-ok",
+  "description": "Splits against your PB and the TMX record.",
+  "author": "cheatoskar",
+  "license": "MIT",
+  "icon": "icon.png",
+  "enabled_by_default": false,
+  "ui": { "min_w": 380, "min_h": 300, "pref_w": 620, "pref_h": 560 },
+  "permissions": ["ui", "settings", "read-game", "game-control", "network"],
+  "network": {
+    "hosts": ["tmnf.exchange", "tmuf.exchange"],
+    "why": "TMX record and top times of the current track, and their replays."
+  }
+}

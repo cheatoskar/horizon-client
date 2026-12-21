@@ -1,13 +1,27 @@
 // TMX Browser: HTTP client (WinHTTP) with two lanes, a thumbnail disk cache and decoding off the game thread.
-// See tmx_net.h.
+// See tmx_net.h. Built for OpenTMF (HZ_OPENTMF) the requests go through the host's http_request_sync instead of
+// WinHTTP (the only HTTP path on Linux/Android; the host keeps the allow list and its budget), images on its media
+// lane, and there is no tmtp link to hand over (OpenTMF downloads the map and starts it with play_map_file).
 #include "tmx_net.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#endif
+#ifdef HZ_OPENTMF
+#include "horizon_on_opentmf.h"
+#else
 #include <winhttp.h>
 
-#include "common/exit_safe_thread.h" // processExiting
-
 #include <d3d9.h>
+#endif
+
+#include "common/exit_safe_thread.h" // processExiting
 
 #include <algorithm>
 #include <chrono>
@@ -18,7 +32,15 @@ namespace tmx {
 
 namespace {
 
+#ifdef _WIN32
 uint64_t nowMs() { return GetTickCount64(); }
+#else
+uint64_t nowMs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+#endif
+
+#ifdef _WIN32
 
 std::wstring widen(const std::string& s) {
     if (s.empty()) return std::wstring();
@@ -27,6 +49,7 @@ std::wstring widen(const std::string& s) {
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
     return w;
 }
+#ifndef HZ_OPENTMF
 std::string narrow(const std::wstring& w) {
     if (w.empty()) return std::string();
     const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -34,7 +57,11 @@ std::string narrow(const std::wstring& w) {
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
     return s;
 }
+#endif
 
+#endif
+
+#ifndef HZ_OPENTMF
 std::wstring queryHeader(HINTERNET req, DWORD what) {
     DWORD len = 0;
     WinHttpQueryHeaders(req, what, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &len, WINHTTP_NO_HEADER_INDEX);
@@ -57,6 +84,9 @@ bool hostOfUrl(const std::wstring& url, std::wstring& host, bool& https) {
     return true;
 }
 
+#endif
+
+#ifdef _WIN32
 bool readFileBytes(const std::string& path, std::string& out, size_t maxBytes) {
     HANDLE f = CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
@@ -78,6 +108,37 @@ void writeCache(const std::string& path, const std::string& bytes) {
     if (!MoveFileExW(widen(tmp).c_str(), widen(path).c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(widen(tmp).c_str());
 }
 
+void deleteFile(const std::string& path) { DeleteFileW(widen(path).c_str()); }
+#else
+std::string osPath(std::string p) { // the plugin builds Windows paths: backslashes become '/'
+    for (char& c : p)
+        if (c == '\\') c = '/';
+    return p;
+}
+
+bool readFileBytes(const std::string& path, std::string& out, size_t maxBytes) {
+    FILE* f = fopen(osPath(path).c_str(), "rb");
+    if (!f) return false;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    bool ok = size > 0 && static_cast<unsigned long>(size) <= maxBytes && fseek(f, 0, SEEK_SET) == 0;
+    if (ok) {
+        out.resize(static_cast<size_t>(size));
+        ok = fread(&out[0], 1, out.size(), f) == out.size();
+    }
+    fclose(f);
+    return ok;
+}
+
+void writeCache(const std::string& path, const std::string& bytes) {
+    const std::string tmp = path + ".tmp";
+    if (!createDirs(path) || !writeFile(tmp, bytes.data(), bytes.size())) return;
+    if (rename(osPath(tmp).c_str(), osPath(path).c_str()) != 0) unlink(osPath(tmp).c_str());
+}
+
+void deleteFile(const std::string& path) { unlink(osPath(path).c_str()); }
+#endif
+
 } // namespace
 
 void Net::configure(const std::string& userAgent, int apiGapMs, int imageGapMs) {
@@ -97,6 +158,7 @@ void Net::submit(const NetJob& job) {
     std::lock_guard<std::mutex> lock(m_);
     if (threads_.empty()) {
         stopping_ = false;
+#ifndef HZ_OPENTMF
         if (!session_) {
             const std::wstring ua = widen(ua_);
             HINTERNET s = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -111,6 +173,7 @@ void Net::submit(const NetJob& job) {
             }
             session_ = s;
         }
+#endif
         threads_.emplace_back(&Net::worker, this, Lane::Api);
         for (int i = 0; i < 3; i++) threads_.emplace_back(&Net::worker, this, Lane::Image);
     }
@@ -161,10 +224,14 @@ void Net::stop() {
         gen_++;
         threads.swap(threads_);
         // closing the session makes the running requests fail at once
+#ifdef HZ_OPENTMF
+        if (!threads.empty() && hzot::host() && hzot::host()->http_cancel_all) hzot::host()->http_cancel_all(hzot::plugin());
+#else
         if (session_) {
             WinHttpCloseHandle(static_cast<HINTERNET>(session_));
             session_ = nullptr;
         }
+#endif
     }
     cv_.notify_all();
     for (std::thread& t : threads)
@@ -219,7 +286,7 @@ NetResult Net::run(const NetJob& job) {
             const uint64_t now = nowMs();
             nextStart_[li] = std::max(nextStart_[li], now) + static_cast<uint64_t>(gapMs_[li]);
         }
-        res.r = fetch(job.url, job.maxBytes, job.follow);
+        res.r = fetch(job.url, job.maxBytes, job.follow, job.lane);
         bytes = std::move(res.r.body);
         res.r.body.clear();
     }
@@ -230,7 +297,7 @@ NetResult Net::run(const NetJob& job) {
             res.decoded = true;
             if (!res.fromCache && !job.cacheFile.empty()) writeCache(job.cacheFile, bytes);
         } else if (res.fromCache) {
-            DeleteFileW(widen(job.cacheFile).c_str()); // unreadable cache file: fetched again next time
+            deleteFile(job.cacheFile); // unreadable cache file: fetched again next time
         }
     } else {
         res.r.body = std::move(bytes);
@@ -238,7 +305,63 @@ NetResult Net::run(const NetJob& job) {
     return res;
 }
 
-NetResponse Net::fetch(const std::string& url, size_t maxBytes, bool follow) {
+#ifdef HZ_OPENTMF
+namespace {
+// "https://host/..." -> "host"; "" for anything else (only https is asked for).
+std::string hostOf(const std::string& url) {
+    if (url.compare(0, 8, "https://") != 0) return std::string();
+    const size_t end = url.find_first_of("/?#:", 8);
+    return url.substr(8, end == std::string::npos ? std::string::npos : end - 8);
+}
+} // namespace
+
+// OpenTMF: http_request_sync on this worker thread. The host checks https and the hosts of plugin.json (also after
+// redirects) and keeps the per-host budget; the gaps of this class stay on top of it.
+NetResponse Net::fetch(const std::string& url, size_t maxBytes, bool follow, Lane lane) {
+    if (fetcher_) return fetcher_(url, maxBytes, follow);
+    NetResponse out;
+    if (!allowedHost(hostOf(url))) {
+        out.status = -3;
+        return out;
+    }
+    const OtmfHostApi* h = hzot::host();
+    if (!h || !h->http_request_sync || !h->http_free_response) return out;
+    OtmfHttpHeader accept = {"Accept", lane == Lane::Image ? "image/*" : "application/json, */*"};
+    OtmfHttpRequest req = {};
+    req.size = sizeof(req);
+    req.method = "GET";
+    req.url = url.c_str();
+    req.headers = &accept;
+    req.header_count = 1;
+    req.flags = (follow ? OTMF_HTTP_FOLLOW_REDIRECTS : 0u) | (lane == Lane::Image ? OTMF_HTTP_LANE_MEDIA : 0u);
+    req.timeout_ms = 30000;
+    req.max_body = static_cast<uint32_t>(std::min<size_t>(maxBytes, 64u << 20));
+    OtmfHttpResponse* r = nullptr;
+    if (h->http_request_sync(hzot::plugin(), &req, &r) != OTMF_OK || !r) return out;
+    if (r->status >= 0) out.status = r->status;
+    else out.status = r->status == OTMF_HTTP_ERR_TIMEOUT ? -2 : (r->status == OTMF_HTTP_ERR_TOO_LARGE || r->status == OTMF_HTTP_ERR_NOT_ALLOWED) ? -3 : 0;
+    for (uint32_t i = 0; i < r->header_count && r->headers; i++) {
+        const std::string name = r->headers[i].name ? r->headers[i].name : "";
+        const std::string value = r->headers[i].value ? r->headers[i].value : "";
+        if (name == "content-type") out.type = value.substr(0, value.find(';'));
+        else if (name == "location") out.location = value;
+    }
+    if (out.status == 200 && r->body && r->body_len) {
+        if (r->body_len > maxBytes) out.status = -3;
+        else out.body.assign(static_cast<const char*>(r->body), r->body_len);
+    }
+    h->http_free_response(hzot::plugin(), r);
+    return out;
+}
+
+bool Net::sendLink(const std::string& link, void*) {
+    if (linkSender_) return linkSender_(link);
+    return false; // no tmtp links on OpenTMF: maps are downloaded and started with play_map_file
+}
+
+void* gameWindow(void*) { return nullptr; }
+#else
+NetResponse Net::fetch(const std::string& url, size_t maxBytes, bool follow, Lane) {
     if (fetcher_) return fetcher_(url, maxBytes, follow);
     NetResponse out;
     const std::wstring wurl = widen(url);
@@ -360,7 +483,9 @@ void* gameWindow(void* d3dDevice) {
     EnumWindows(&enumWin, reinterpret_cast<LPARAM>(&f));
     return f.best;
 }
+#endif
 
+#ifdef _WIN32
 void pruneCache(const std::string& folder, size_t keep) {
     struct F {
         std::wstring name;
@@ -379,5 +504,27 @@ void pruneCache(const std::string& folder, size_t keep) {
     std::sort(files.begin(), files.end(), [](const F& a, const F& b) { return CompareFileTime(&a.t, &b.t) < 0; });
     for (size_t i = 0; i + keep < files.size(); i++) DeleteFileW((dir + files[i].name).c_str());
 }
+#else
+void pruneCache(const std::string& folder, size_t keep) {
+    struct F {
+        std::string name;
+        time_t t;
+    };
+    std::vector<F> files;
+    const std::string dir = osPath(folder);
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+        const std::string n = e->d_name;
+        if (n.size() < 4 || n.compare(n.size() - 4, 4, ".img") != 0) continue;
+        struct stat st;
+        if (stat((dir + n).c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) files.push_back(F{n, st.st_mtime});
+    }
+    closedir(d);
+    if (files.size() <= keep) return;
+    std::sort(files.begin(), files.end(), [](const F& a, const F& b) { return a.t < b.t; });
+    for (size_t i = 0; i + keep < files.size(); i++) unlink((dir + files[i].name).c_str());
+}
+#endif
 
 } // namespace tmx

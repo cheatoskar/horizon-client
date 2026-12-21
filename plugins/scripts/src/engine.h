@@ -16,6 +16,7 @@
 #include "gate.h"
 #include "horizon_plugin.h"
 #include "manifest.h"
+#include "race.h"
 #include "settings_meta.h"
 
 class asIScriptEngine;
@@ -154,6 +155,10 @@ public:
     int64_t raceStartMs = -1;            // Horizon clock at the last RACE_START, -1 outside a race
     int gameState = 0;                   // last HorizonGameState from events / polling
     bool online = false;
+    uint64_t frameSerial = 0;            // counts tick() calls (one per frame)
+    RaceData race;                       // Game::CurrentRace(), read at most once per frame (api_game.cpp)
+    uint64_t raceReadAt = 0;
+    bool raceRead = false;
 
     // API helpers (api_*.cpp)
     void addMessage(Script& s, Message::Kind k, const std::string& where, const std::string& text);

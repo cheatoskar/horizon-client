@@ -1,0 +1,22 @@
+{
+  "id": "scripts",
+  "name": "Horizon Scripts",
+  "version": "0.2.2",
+  "kind": "native",
+  "abi": 1,
+  "min_host": "0.4.0",
+  "games": ["opentmf"],
+  "binaries": {
+    "windows-x64": "scripts.dll",
+    "linux-x64": "libscripts.so",
+    "android-arm64": "libscripts.so"
+  },
+  "online": "online-ok",
+  "description": "Runs scripts from the scripts folder.",
+  "author": "cheatoskar",
+  "license": "MIT",
+  "icon": "icon.png",
+  "enabled_by_default": false,
+  "ui": { "min_w": 420, "min_h": 300, "pref_w": 760, "pref_h": 560 },
+  "permissions": ["ui", "settings", "read-game", "game-control"]
+}

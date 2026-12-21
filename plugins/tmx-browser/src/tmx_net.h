@@ -1,4 +1,5 @@
-// TMX Browser: the plugin's own HTTP client for the TMX exchanges (WinHTTP, worker threads).
+// TMX Browser: the plugin's own HTTP client for the TMX exchanges (WinHTTP, worker threads; on OpenTMF the host's
+// http_request_sync on the same worker threads).
 //
 // Two lanes. "api" (search, random, map files, Forever play links): one worker, requests at least 1 s apart,
 // like TM Horizon does. "image" (thumbnails): three workers, starts at least 250 ms apart, with a disk cache
@@ -73,7 +74,7 @@ public:
 private:
     void worker(Lane lane);
     NetResult run(const NetJob& job);
-    NetResponse fetch(const std::string& url, size_t maxBytes, bool follow);
+    NetResponse fetch(const std::string& url, size_t maxBytes, bool follow, Lane lane);
     bool sendLink(const std::string& link, void* window);
 
     std::string ua_ = "TM-Horizon";
