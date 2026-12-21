@@ -53,6 +53,7 @@ The library draws; the host owns the window, the renderer backend, the settings 
 | `ui::setProductName(name)` | the name in the menu's logo slab, title line and section label; capitals as shown, nullptr/"" = `HORIZON` | not called (default) |
 | `ui::setProductLabel(label)` | the host's name in the footer ("<label> <version>") and the first row of About; as it should read ("OpenTMF"); nullptr/"" = `Horizon Client`. The version is `Model::hostVersion` | not called (default) |
 | `ui::setPanelHost(PanelHost)` | panel owners (opaque `PanelOwner*`), settings get/set, log, game state, layout mode, host flags, the guarded call into a plugin's draw function | `src/host/panels_glue.cpp` (SEH + ImGui stack repair) |
+| `ui::panelsSetHudRects(rects, count)` | the areas the game's own display uses, in window pixels (`HudRect` = `OtmfHudRect`): widgets at their default place move beside them, moved ones stay | not called: every widget as before |
 | `ui::Model`, `ui::Actions` | what the menu shows and what its buttons do, every frame | `src/host/overlay.cpp` |
 | `Model::blurTex` | the blurred game behind the menu (optional) | `src/host/ui/ui_blur.cpp`, Direct3D 9 |
 

@@ -34,6 +34,7 @@ void check(bool ok, const char* what) {
         std::printf("FAIL %s\n", what);
     }
 }
+void check(bool ok, const std::string& what) { check(ok, what.c_str()); }
 bool near(float a, float b) { return std::fabs(a - b) < 0.0015f; }
 
 using namespace horizon::ui;
@@ -238,6 +239,217 @@ void testFontsAndFrame() {
     ImGui::DestroyContext();
 }
 
+// ---- widgets beside the game's own display (panelsSetHudRects, hud_place.h)
+
+void testPlaceOffHud() {
+    float x = -1, y = -1;
+    // the race time at the bottom centre: straight above it, 8 px away
+    check(placeOffHud({860, 944, 200, 120}, 1920, 1080, 16, 8, {}, {{760, 980, 400, 100}}, x, y) && x == 860 && y == 852, "above the race time");
+    // a widget above it already: beside or above that one, not over it
+    const HudRect other{860, 852, 200, 120};
+    check(placeOffHud({860, 944, 200, 120}, 1920, 1080, 16, 8, {other}, {{760, 980, 400, 100}}, x, y) &&
+              !hudOverlap({x, y, 200, 120}, other, 0) && !hudOverlap({x, y, 200, 120}, {760, 980, 400, 100}, 0),
+          "off the other widget too");
+    // room for the widget but not for the gap
+    check(placeOffHud({0, 0, 300, 120}, 400, 300, 10, 8, {}, {{0, 0, 400, 176}}, x, y) && y == 176, "tight room is used");
+    x = y = -1;
+    check(!placeOffHud({10, 10, 300, 120}, 400, 300, 10, 8, {}, {{0, 0, 400, 300}}, x, y) && x == -1 && y == -1, "no room: false");
+    check(!placeOffHud({0, 0, 500, 120}, 400, 300, 10, 8, {}, {{0, 0, 40, 30}}, x, y), "larger than the screen: false");
+}
+
+float g_boxW = 200, g_boxH = 60;
+void drawBox(void*) { ImGui::Dummy(ImVec2(g_boxW, g_boxH)); }
+
+struct Seen {
+    float x, y, w, h, keptX, keptY;
+    bool operator==(const Seen& o) const { return x == o.x && y == o.y; }
+};
+Seen seen(const char* key) {
+    float r[6] = {};
+    panelTestInfo("wr-hunter", key, r);
+    return Seen{r[0], r[1], r[2], r[3], r[4], r[5]};
+}
+std::string at(const Seen& s) { return " (" + std::to_string(static_cast<int>(s.x)) + "," + std::to_string(static_cast<int>(s.y)) + ")"; }
+bool clear(const Seen& s, const HudRect& r) { return !hudOverlap({s.x, s.y, s.w, s.h}, r, 0); }
+
+// n frames of 1/60 s without the menu's own window; the mouse at (mx, my)
+void frames(int n, bool menu = false, float mx = -1, float my = -1, bool down = false, bool layout = false) {
+    ImGuiIO& io = ImGui::GetIO();
+    for (int i = 0; i < n; i++) {
+        io.DisplaySize = ImVec2(1920, 1080);
+        io.DeltaTime = 1.0f / 60.0f;
+        if (mx >= 0) {
+            io.AddMousePosEvent(mx, my);
+            io.AddMouseButtonEvent(0, down);
+        }
+        ImGui::NewFrame();
+        panelsBeginFrame();
+        PanelsFrame f;
+        f.menuOpen = menu;
+        f.layout = layout;
+        panelsDrawWindows(f);
+        if (layout) panelsDrawLayout();
+        ImGui::Render();
+    }
+}
+void addBox(const char* key, float x, float y) {
+    HorizonPanelDef def = {};
+    def.size = sizeof(def);
+    def.key = key;
+    def.title = key;
+    def.flags = HORIZON_PANEL_HUD;
+    def.draw = &drawBox;
+    def.default_x = x;
+    def.default_y = y;
+    panelRegister(owner(), &def);
+}
+
+void testHudRects() {
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    unsigned char* px = nullptr;
+    int tw = 0, th = 0;
+    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&px, &tw, &th);
+    g_settings.clear();
+    g_style.scale = 1.0f; // margin 16, gap 8
+
+    // never called: top right, the second one below the first; nothing new in the settings
+    addBox("one", 0.70f, 0.22f);
+    addBox("two", 0.70f, 0.10f);
+    frames(90);
+    const Seen one0 = seen("one"), two0 = seen("two");
+    check(one0.x == 1920 - 16 - one0.w && one0.y == 16 && two0.x == one0.x && two0.y == 16 + one0.h + 8, "without areas: the slots" + at(one0) + at(two0));
+    check(g_settings.count("panel.wr-hunter.one") == 1 && g_settings.count("panel.wr-hunter.one.auto") == 0, "without areas: no new setting");
+
+    // placed by a host that reports areas (none yet): the same places
+    panelsRemoveOwner(owner());
+    g_settings.clear();
+    panelsSetHudRects(nullptr, 0);
+    addBox("one", 0.70f, 0.22f);
+    addBox("two", 0.70f, 0.10f);
+    frames(90);
+    check(seen("one") == one0 && seen("two") == two0, "an empty list: the same places");
+    const std::string saved = g_settings["panel.wr-hunter.one"];
+
+    // the player list appears top right: both move off it and off each other, the saved places stay
+    HudRect list{1700, 10, 210, 300};
+    panelsSetHudRects(&list, 1);
+    frames(2);
+    const Seen one1 = seen("one"), two1 = seen("two");
+    check(clear(one1, list) && clear(two1, list), "beside the area" + at(one1) + at(two1));
+    check(clear(one1, HudRect{two1.x, two1.y, two1.w, two1.h}), "and not over each other");
+    check(one1.keptX == one0.x && one1.keptY == one0.y && g_settings["panel.wr-hunter.one"] == saved, "the saved place is the default place");
+
+    // the area changes a little every frame: nothing moves
+    bool still = true;
+    for (int i = 0; i < 300; i++) {
+        HudRect r = list;
+        r.x += static_cast<float>(i % 7) - 3.0f;
+        r.w += static_cast<float>(i % 5) - 2.0f;
+        r.h += static_cast<float>(i % 3) * 3.0f - 3.0f;
+        panelsSetHudRects(&r, 1);
+        frames(1);
+        still &= seen("one") == one1 && seen("two") == two1;
+    }
+    check(still, "an area that changes a little: no movement in 300 frames");
+    // it is gone and back within a second, and no areas at all (a menu): nothing moves
+    const HudRect away{0, 900, 50, 50};
+    panelsSetHudRects(&away, 1);
+    frames(40);
+    panelsSetHudRects(&list, 1);
+    frames(5);
+    still = seen("one") == one1;
+    panelsSetHudRects(nullptr, 0);
+    frames(120);
+    check(still && seen("one") == one1 && seen("two") == two1, "gone for a moment, or no areas for 2 s: no movement");
+    frames(300);
+    check(seen("one") == one0 && seen("two") == two0, "no areas for 7 s: back" + at(seen("one")) + at(seen("two")));
+    panelsSetHudRects(&list, 1);
+    frames(30);
+    check(clear(seen("one"), list) && clear(seen("two"), list), "and beside the area again");
+    // gone for good: back to the default places
+    panelsSetHudRects(&away, 1);
+    frames(150);
+    check(seen("one") == one0 && seen("two") == two0, "the area is gone: back" + at(seen("one")) + at(seen("two")));
+    // something passes for a few frames: no movement
+    panelsSetHudRects(&list, 1);
+    frames(8);
+    still = seen("one") == one0;
+    panelsSetHudRects(&away, 1);
+    frames(30);
+    check(still && seen("one") == one0, "an area for 8 frames: no movement");
+    // no room anywhere: stays
+    const HudRect all{0, 0, 1920, 1080};
+    panelsSetHudRects(&all, 1);
+    frames(60);
+    check(seen("one") == one0 && seen("two") == two0, "no room: where it was");
+
+    // the next start: still known as not moved, aside at once
+    panelsSaveAll();
+    panelsRemoveOwner(owner());
+    addBox("one", 0.70f, 0.22f);
+    panelsSetHudRects(&list, 1);
+    frames(8);
+    check(clear(seen("one"), list), "after a restart: beside the area" + at(seen("one")));
+    // grows while aside: still off the area and on the screen
+    g_boxW = 420;
+    frames(60);
+    const Seen big = seen("one");
+    check(clear(big, list) && big.x >= 0 && big.x + big.w <= 1920 && big.w > 400, "grows while aside" + at(big));
+    g_boxW = 200;
+    frames(60);
+
+    // the player drags it onto the area: it stays there, now and after a restart
+    const Seen from = seen("one");
+    frames(2, true, from.x + 30, from.y + 30, false);
+    frames(2, true, from.x + 30, from.y + 30, true);
+    for (int i = 1; i <= 10; i++) {
+        const float t = static_cast<float>(i) / 10.0f;
+        frames(1, true, from.x + 30 + (1690 - from.x) * t, from.y + 30 + (150 - from.y) * t, true);
+    }
+    frames(3, true, 1720, 180, false);
+    frames(120, false);
+    const Seen put = seen("one");
+    check(std::fabs(put.x - 1690) < 40 && std::fabs(put.y - 150) < 40 && !clear(put, list), "moved by the player: stays there" + at(put));
+    check(put.keptX == put.x && put.keptY == put.y, "and that is its saved place");
+    panelsRemoveOwner(owner());
+    addBox("one", 0.70f, 0.22f);
+    frames(120);
+    const Seen again = seen("one");
+    check(std::fabs(again.x - put.x) < 1 && std::fabs(again.y - put.y) < 1, "after a restart too" + at(again));
+
+    // an entry without the mark (saved before) counts as moved
+    panelsRemoveOwner(owner());
+    g_settings.clear();
+    g_settings["panel.wr-hunter.one"] = "1,1,0,0,1,100,1700,20,0,0,0,1.00";
+    addBox("one", 0.70f, 0.22f);
+    frames(60);
+    check(seen("one").x == 1700 && seen("one").y == 20, "an older entry: stays" + at(seen("one")));
+
+    // Reset layout: default place, aside again
+    panelsResetLayout();
+    frames(60);
+    check(clear(seen("one"), list), "Reset: beside the area again" + at(seen("one")));
+
+    // layout mode: seen where it is; a click leaves it there and not moved, a drag moves it for good
+    const Seen lay = seen("one");
+    frames(3, false, lay.x + 20, lay.y + 20, false, true);
+    frames(2, false, lay.x + 20, lay.y + 20, true, true);
+    frames(2, false, lay.x + 20, lay.y + 20, false, true);
+    check(seen("one") == lay && g_settings["panel.wr-hunter.one.auto"] == "1", "layout mode: a click moves nothing" + at(seen("one")));
+    frames(2, false, lay.x + 20, lay.y + 20, true, true);
+    frames(3, false, 900, 500, true, true);
+    frames(3, false, 900, 500, false, true);
+    frames(60);
+    const Seen dragged = seen("one");
+    check(std::fabs(dragged.x - 880) < 40 && std::fabs(dragged.y - 480) < 40 && g_settings["panel.wr-hunter.one.auto"] == "0",
+          "layout mode: dragged, stays there" + at(dragged));
+
+    panelsSetHudRects(nullptr, 0);
+    panelsRemoveOwner(owner());
+    ImGui::DestroyContext();
+}
+
 void testProductName() {
     check(std::string(horizon::ui::productName()) == "HORIZON", "product name: default");
     horizon::ui::setProductName("OPENTMF");
@@ -354,6 +566,8 @@ int main() {
     testToastQueue();
     testStripCodes();
     testFontsAndFrame();
+    testPlaceOffHud();
+    testHudRects();
     testAtlasSizes();
     testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
