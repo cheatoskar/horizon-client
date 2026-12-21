@@ -3,8 +3,8 @@
 // tmx_net.cpp: WinHTTP on worker threads, rate limited, user agent TM-Horizon/<version>); TM Horizon is not
 // needed. The pure logic (URLs, parsing, map check, favourites, file names) is in tmx_logic.cpp / tmx_api.cpp.
 //
-// Play: ESWC, Sunrise and Original download the map into the game's Tracks\Challenges\Downloaded\_Horizon\
-// folder and start it with the host's play_map_file (main menu only, never online). TMNF/TMUF stay read-only:
+// Play: ESWC, Sunrise and Original download the map into the folder _Horizon under the game's
+// Tracks\Challenges\Downloaded and start it with the host's play_map_file (main menu only, never online). TMNF/TMUF stay read-only:
 // the plugin asks TMX for the map's play link (https://<exchange>/trackplay/<id> answers with a one-time
 // tmtp:///:tmx:download:... link) and hands it to the game the way Windows does for a clicked tmtp link (the
 // game's own single-instance message), so the game downloads and opens the map itself.

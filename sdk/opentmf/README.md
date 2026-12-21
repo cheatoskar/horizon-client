@@ -89,6 +89,14 @@ The tests (`otmf_<id>_test`) link each plugin's sources with the fake host (`tes
 data (a car, checkpoint times, two ghosts), canned TMX answers (`plugins/tmx-browser/tests/fake_tmx.h` for the
 browser), frames drawn with all panels, and checks of what each plugin read, asked and drew.
 
+Linux x64 (gcc 13, Ubuntu 24.04 WSL2): `cmake -S sdk/opentmf/plugins -B b -G Ninja -DCMAKE_BUILD_TYPE=Release`,
+`cmake --build b`, `ctest --test-dir b`: all four libraries build with `-Wall -Wextra -Werror` and the four fake-host
+tests pass. One change for it: `plugins/tmx-browser/src/tmx_browser.cpp:6-7`, a comment line ended in a backslash
+(`-Werror=comment` under gcc), reworded. `plugins/CMakeLists.txt` passes `otmf_exports.map` as linker version script on
+ELF, so only `otmf_plugin_info` and `otmf_plugin_init` are exported (before, std::thread typeinfo of the worker threads
+leaked out of `libtmx-browser.so` and `libwr-hunter.so`). The plugins' HTTP goes through the host (`http_request_sync`
+in `tmx_net.cpp:328-340`, `http_request` in `tmx_direct.cpp:200`); WinHTTP is only in the Horizon path.
+
 ## Test
 
 `tests/` builds the adapter against copies of OpenTMF's headers (`tests/opentmf/`, source commit in `SOURCE.txt`)
@@ -119,8 +127,8 @@ Both are now in `third_party/angelscript/source/`, unchanged from the official S
 `plugins/scripts/CMakeLists.txt` builds the library and `as_native_calls` (ints, int64, float/double mixed, a string
 by value, a method on an object, called from a script). Checked: runs on Windows x64 (MSVC, the MASM file is
 assembled and linked); builds and links for Android arm64 (`CallARM64*` from the `.S` file in the binary) and x86_64
-with NDK 28 clang. Not checked: a real Linux build with gcc and glibc (no Linux machine or WSL here) and a run on an
-arm64 device.
+with NDK 28 clang. A real Linux build with gcc 13 / glibc (Ubuntu 24.04 in WSL2, 2026-12-21, only `plugins/` below, not
+this AngelScript test) is checked; not checked: a run on an arm64 device.
 
 AngelScript 2.38.0 itself does not build for Android as shipped: in `add_on/scriptstdstring/scriptstdstring.cpp`
 (`parseFloat`) an `#endif` stands one line too early, so with `ANDROID` defined `uselocale(orig_locale)` names an
@@ -145,7 +153,7 @@ What the plugin itself still needs before it builds outside Windows x86 (none of
 - The plugin build itself: a CMake target for the plugin sources plus `horizon_on_opentmf.h`.
 
 OpenTMF's open point 26 (their PLUGIN-API.md, 15) is ours: our Linux installers in the TM Horizon launcher restore
-Unix file modes only in `hosting/deps.rs:70-72`. Checked on tm-hub-mono `origin/main` (077543c, launcher 0.5.8): the
+Unix file modes only in `hosting/deps.rs:70-72` (2026-12-21: also the TMLoader product install, PR #22). Checked on tm-hub-mono `origin/main` (077543c, launcher 0.5.8): the
 other extractors (`horizonhost.rs:577` and `:862`, `addons.rs:181`, `catalogmods.rs:219`, `eswcmods.rs:258`) write
 files without their mode. It matters for OpenTMF's executables in the Linux zip (`tmf-client`, `opentmf`,
 `render-bench`), not for `.so` plugins (`dlopen` needs no execute bit). Still open; the fix belongs in tm-hub-mono, and
