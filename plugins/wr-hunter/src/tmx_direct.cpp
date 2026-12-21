@@ -111,6 +111,7 @@ namespace {
 enum Kind { kRecord, kTrackOfRecords, kRecords, kReplay };
 
 struct Call {
+    uint64_t key = 0; // what OpenTMF gets as the user pointer: an answer of a call that is gone finds nothing
     Kind kind;
     HorizonBridgeCallback cb;
     void* user;
@@ -118,10 +119,10 @@ struct Call {
     int count = 5;
     long long trackId = 0;
     uint64_t id = 0;
-    bool dead = false;
     bool waiting = false; // a records call waiting for the record call of the same map (its TrackId)
 };
 std::vector<Call*> g_calls;
+uint64_t g_nextKey = 1;
 
 // TrackId per site and map UID, from the record question: the top list (/v1/tmx/records) then skips its own
 // tracks?uid request (one API second per site saved; the host spaces TMX requests 1 s apart).
@@ -154,7 +155,7 @@ bool validUid(const std::string& uid) {
 }
 
 void answer(Call* c, int32_t status, const std::string& body, const char* type) {
-    if (!c->dead && c->cb) c->cb(c->user, status, type, body.empty() ? nullptr : body.data(), static_cast<uint32_t>(body.size()));
+    if (c->cb) c->cb(c->user, status, type, body.empty() ? nullptr : body.data(), static_cast<uint32_t>(body.size()));
 }
 
 void finish(Call* c) {
@@ -172,10 +173,6 @@ void wakeWaiting(const std::string& host, const std::string& uid) {
     for (Call* w : calls) {
         if (!w->waiting || w->host != host || w->uid != uid) continue;
         w->waiting = false;
-        if (w->dead) {
-            finish(w);
-            continue;
-        }
         bool sent;
         if (known != g_trackIds.end()) {
             w->trackId = known->second;
@@ -192,11 +189,10 @@ void wakeWaiting(const std::string& host, const std::string& uid) {
 }
 
 void onHttp(void* user, const OtmfHttpResponse* r) {
-    Call* c = static_cast<Call*>(user);
-    if (c->dead) {
-        finish(c);
-        return;
-    }
+    Call* c = nullptr;
+    for (Call* o : g_calls)
+        if (o->key == static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user))) c = o;
+    if (!c) return; // cancelled in the meantime
     const int32_t st = r ? r->status : OTMF_HTTP_ERR_NETWORK;
     const std::string body = r && r->body && r->body_len ? std::string(static_cast<const char*>(r->body), r->body_len) : std::string();
     switch (c->kind) {
@@ -253,7 +249,7 @@ bool send(Call* c, const std::string& url, uint32_t maxBody) {
     req.header_count = 1;
     req.flags = OTMF_HTTP_FOLLOW_REDIRECTS;
     req.max_body = maxBody;
-    return h->http_request(hzot::plugin(), &req, &onHttp, c, &c->id) == OTMF_OK;
+    return h->http_request(hzot::plugin(), &req, &onHttp, reinterpret_cast<void*>(static_cast<uintptr_t>(c->key)), &c->id) == OTMF_OK;
 }
 
 } // namespace
@@ -299,10 +295,11 @@ HorizonResult tmxDirectRequest(const char* method, const char* path, HorizonBrid
             url = replaysUrl(c.get());
         } else {
             for (const Call* o : g_calls)
-                if (o->kind == kRecord && !o->dead && o->host == c->host && o->uid == c->uid) c->waiting = true;
+                if (o->kind == kRecord && o->host == c->host && o->uid == c->uid) c->waiting = true;
         }
     }
     Call* raw = c.release();
+    raw->key = g_nextKey++;
     g_calls.push_back(raw);
     if (raw->waiting) return HORIZON_OK; // sent when the record call of this map is answered (wakeWaiting)
     if (!send(raw, url, maxBody)) {
@@ -312,14 +309,27 @@ HorizonResult tmxDirectRequest(const char* method, const char* path, HorizonBrid
     return HORIZON_OK;
 }
 
-void tmxDirectCancel() {
+// Takes every call off the list and cancels its request.
+static std::vector<Call*> takeAll() {
+    std::vector<Call*> calls;
+    calls.swap(g_calls);
     const OtmfHostApi* h = hzot::host();
-    const std::vector<Call*> calls = g_calls;
+    for (Call* c : calls)
+        if (!c->waiting && h && h->http_cancel) h->http_cancel(hzot::plugin(), c->id);
+    return calls;
+}
+
+void tmxDirectCancel() {
+    for (Call* c : takeAll()) delete c;
+}
+
+int tmxDirectPause() {
+    const std::vector<Call*> calls = takeAll();
     for (Call* c : calls) {
-        c->dead = true;
-        if (c->waiting) finish(c); // never sent: no callback will free it
-        else if (h && h->http_cancel) h->http_cancel(hzot::plugin(), c->id); // its callback still comes once and frees it
+        answer(c, HORIZON_BRIDGE_ERR_CANCELLED, std::string(), "");
+        delete c;
     }
+    return static_cast<int>(calls.size());
 }
 
 } // namespace wrh

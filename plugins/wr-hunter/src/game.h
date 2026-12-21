@@ -38,6 +38,11 @@ public:
     virtual void replayGone() = 0;
     // The host table WR Hunter uses: Horizon's own; on OpenTMF a copy whose bridge_request asks TMX directly.
     virtual const HorizonHostApi* host() = 0;
+    // The plugin was switched off (HorizonPlugin_SetEnabled(0)): ends the open TMX requests where the host does not.
+    // Returns how many there were (they are asked again when it is on).
+    virtual int pause() { return 0; }
+    // A second folder with replays of the player (with its trailing separator), "" none.
+    virtual std::wstring ownReplays() const { return std::wstring(); }
     // "CP list" / "CP counter" / "Host events" (the menu's "This map" row).
     virtual const char* splitSource() const = 0;
 };

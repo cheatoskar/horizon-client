@@ -16,6 +16,9 @@ namespace wrh {
 HorizonResult tmxDirectRequest(const char* method, const char* path, HorizonBridgeCallback cb, void* user);
 // Every request still running is cancelled; their callbacks are not called any more.
 void tmxDirectCancel();
+// The plugin is switched off: OpenTMF cancels its requests and never calls their callbacks. So every open request ends
+// here with HORIZON_BRIDGE_ERR_CANCELLED, as the bridge does it on Horizon. Returns how many there were.
+int tmxDirectPause();
 
 // The pure parts (unit tested in the fake host): exchange host of a site code ("" unknown), the answers' JSON.
 std::string tmxHost(const std::string& code);
