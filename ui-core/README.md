@@ -11,7 +11,7 @@ and x64, Linux and Android arm64 (CMake). MIT licence (`LICENSE`); the fonts kee
 ## Where it lives and why
 
 I keep it as the folder `ui-core/` of the horizon-client repo, released with tags `ui-core-vX.Y.Z`
-(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; `1.0.3` a smaller atlas at high scale; `1.0.4` the "fancy" letters of nicknames; see `CHANGELOG.md`), and not as a repo of its own:
+(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; `1.0.3` a smaller atlas at high scale; `1.0.4` the "fancy" letters of nicknames; `1.0.5` the same letters in headings; see `CHANGELOG.md`), and not as a repo of its own:
 
 - Horizon Client is the only place it is developed and tested today: the previews (`tests\ui_preview_standalone.cmd`,
   `tests\plugin_preview.cmd`), the host test with real screenshots and the plugin previews all run against it. A second

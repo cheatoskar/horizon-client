@@ -957,9 +957,7 @@ void drawDetail(const ck::Palette& pal, View& v) {
         return;
     }
     ImGui::SameLine();
-    ImGui::PushFont(ck::font(g_host, 1));
-    ImGui::TextUnformatted(t.name.c_str());
-    ImGui::PopFont();
+    ck::titleItem(L, t.name.c_str());
     ImGui::Dummy(ImVec2(0, 2.0f * s));
 
     const float avail = ImGui::GetContentRegionAvail().x;

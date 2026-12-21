@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -219,6 +220,101 @@ inline void text(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 col, con
     dl->AddText(f, size, p, col, t.c_str());
 }
 inline ImVec2 textSize(ImFont* f, float size, const std::string& t) { return f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str()); }
+
+// Names in a font without the fallback glyphs (title, label, display: with them the atlas would grow by megabytes per
+// font). The characters the font lacks come from the bold font, which has them (1.0.4), with capitals as high as f's
+// (mixedSize) and on the same baseline. A text the font has completely is one plain AddText / CalcTextSizeA, exactly as before 1.0.5.
+struct MixedRun {
+    ImFont* font;
+    const char* begin;
+    const char* end;
+};
+// The next run of t..end in one font. A character neither font has stays with f (its "?").
+inline MixedRun mixedRun(ImFont* f, ImFont* fallback, const char* t, const char* end) {
+    MixedRun r{f, t, t};
+    while (r.end < end) {
+        unsigned int cp = 0;
+        const int n = ImTextCharFromUtf8(&cp, r.end, end);
+        const bool other = fallback && fallback != f && cp >= 0x20 && cp <= IM_UNICODE_CODEPOINT_MAX && !f->FindGlyphNoFallback(static_cast<ImWchar>(cp)) &&
+                           fallback->FindGlyphNoFallback(static_cast<ImWchar>(cp));
+        ImFont* use = other ? fallback : f;
+        if (r.end == r.begin) r.font = use;
+        else if (use != r.font) break;
+        r.end += n > 0 ? n : 1;
+    }
+    if (r.end > end) r.end = end;
+    return r;
+}
+// The bold font's size next to f at size: the fallback glyphs are small for their font size (Noto's line height leaves room
+// for Thai and Devanagari), so its Zhe is made as high as f's H.
+inline float mixedSize(ImFont* f, ImFont* fallback, float size) {
+    const ImFontGlyph* h = f->FindGlyphNoFallback('H');
+    const ImFontGlyph* zh = fallback->FindGlyphNoFallback(static_cast<ImWchar>(0x0416));
+    if (!h || !zh || zh->Y1 <= zh->Y0) return size;
+    const float k = ((h->Y1 - h->Y0) / f->FontSize) / ((zh->Y1 - zh->Y0) / fallback->FontSize);
+    return size * std::min(std::max(k, 1.0f), 1.7f);
+}
+// True when f draws all of t by itself (or nobody can draw the rest).
+inline bool mixedPlain(const Look& L, ImFont* f, const char* t) {
+    const char* end = t + std::strlen(t);
+    const MixedRun r = mixedRun(f, font(L, kFontBold), t, end);
+    return r.end == end && r.font == f;
+}
+inline float mixedWidth(const Look& L, ImFont* f, float size, const char* t) {
+    if (mixedPlain(L, f, t)) return f->CalcTextSizeA(size, 1e9f, 0.0f, t).x;
+    float w = 0.0f;
+    for (const char *c = t, *end = t + std::strlen(t); c < end;) {
+        const MixedRun r = mixedRun(f, font(L, kFontBold), c, end);
+        w += r.font->CalcTextSizeA(r.font == f ? size : mixedSize(f, r.font, size), 1e9f, 0.0f, r.begin, r.end).x;
+        c = r.end;
+    }
+    return w;
+}
+// shear, bold: for the characters of the bold font only, so they suit an italic, heavier title font: x shift per px above
+// the baseline, and the offset of a second copy (0: none).
+inline void mixedText(const Look& L, ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, const char* t, float shear = 0.0f, float bold = 0.0f) {
+    if (mixedPlain(L, f, t)) {
+        dl->AddText(f, size, p, c, t);
+        return;
+    }
+    const float baseline = f->Ascent * size / f->FontSize;
+    float x = p.x;
+    for (const char *s = t, *end = t + std::strlen(t); s < end;) {
+        const MixedRun r = mixedRun(f, font(L, kFontBold), s, end);
+        const float rs = r.font == f ? size : mixedSize(f, r.font, size);
+        if (r.font == f) {
+            dl->AddText(f, size, ImVec2(x, p.y), c, r.begin, r.end);
+        } else {
+            const int v0 = dl->VtxBuffer.Size;
+            const ImVec2 at(x, p.y + baseline - r.font->Ascent * rs / r.font->FontSize);
+            dl->AddText(r.font, rs, at, c, r.begin, r.end);
+            if (bold > 0.0f) dl->AddText(r.font, rs, ImVec2(at.x + bold, at.y), c, r.begin, r.end);
+            if (shear != 0.0f)
+                for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x += (p.y + baseline - dl->VtxBuffer[i].pos.y) * shear;
+        }
+        x += r.font->CalcTextSizeA(rs, 1e9f, 0.0f, r.begin, r.end).x;
+        s = r.end;
+    }
+}
+// How the bold font's characters are drawn next to Stadium's title font (Barlow Condensed ExtraBold Italic).
+inline float titleShear(const Look& L) { return L.legacy || L.skew <= 0.0f ? 0.0f : 0.2f; }
+inline float titleBold(const Look& L) { return L.legacy || L.skew <= 0.0f ? 0.0f : 0.6f * L.scale; }
+// A name as an ImGui item in the title font (a page heading).
+inline void titleItem(const Look& L, const char* t) {
+    ImFont* f = font(L, kFontTitle);
+    ImGui::PushFont(f);
+    if (mixedPlain(L, f, t)) {
+        ImGui::TextUnformatted(t);
+    } else {
+        const float size = ImGui::GetFontSize();
+        const ImGuiWindow* w = ImGui::GetCurrentWindow();
+        const ImVec2 at(w->DC.CursorPos.x, w->DC.CursorPos.y + w->DC.CurrLineTextBaseOffset); // where TextUnformatted draws
+        const ImVec2 sz(std::floor(mixedWidth(L, f, size, t) + 0.99999f), size);
+        ImGui::ItemSize(sz, 0.0f);
+        if (ImGui::ItemAdd(ImRect(at, ImVec2(at.x + sz.x, at.y + sz.y)), 0)) mixedText(L, ImGui::GetWindowDrawList(), f, size, at, ImGui::GetColorU32(ImGuiCol_Text), t, titleShear(L), titleBold(L));
+    }
+    ImGui::PopFont();
+}
 // A muted one-line hint.
 inline void hint(const Palette& p, const char* s) {
     ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
@@ -793,7 +889,7 @@ inline float drawWidgetTitle(const Look& L, ImDrawList* dl, ImVec2 p, float w, c
         return th + 3.0f * L.scale + t + 3.0f * L.scale;
     }
     ImFont* f = font(L, kFontTitle);
-    dl->AddText(f, stadiumSize, p, textCol, up.c_str());
+    mixedText(L, dl, f, stadiumSize, p, textCol, up.c_str(), titleShear(L), titleBold(L));
     return std::ceil(stadiumSize * 1.15f);
 }
 #endif

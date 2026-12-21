@@ -242,7 +242,8 @@ void mergeFallbackExtra() {
 // One font slot: the first source that exists. Every slot adds exactly one font (the last resort is ImGui's own), so
 // both themes have the same number of fonts in the same order and reloadFonts keeps the ImFont objects.
 // names: the slot shows player names (body, bodyBold, small), so the fallback glyphs go in too. Not the titles, labels and
-// display: they are fixed texts, and every font with the fallback adds about 2 MB to the atlas.
+// display: every font with the fallback adds about 2 MB to the atlas; a map name there borrows its missing characters from
+// bodyBold when it is drawn (ck::mixedText).
 ImFont* addFirst(std::initializer_list<ImFont* (*)(float)> tries, float px, bool names = false) {
     for (auto t : tries)
         if (ImFont* f = t(px)) {

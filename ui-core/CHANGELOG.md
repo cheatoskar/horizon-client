@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.5
+
+- Map names in headings: the title font (Barlow Condensed) has no fallback glyphs, so stars, Greek, Cyrillic, kana or
+  "fancy" letters of a map name drew as `?`. New in `ckui.h`: `ck::mixedText`, `ck::mixedWidth` and `ck::titleItem` take
+  the characters the font lacks from the bold font, with capitals of the same height and on the same baseline, slanted
+  and a little bolder next to the italic title font. `ck::drawWidgetTitle` uses it; so do WR Hunter's map headings and
+  the map page of TMX Browser.
+- The atlas is the one of 1.0.4 (same fonts, same ranges, same size at every scale): the title font with the fallback
+  would need about 3000 glyphs at 30 px more. A name the title font has completely is drawn with the same call as
+  before, so the desktop previews without such letters are the same pixels.
+- Tests: the 34 name glyphs in a title, vertices of a plain name unchanged, run widths, baseline.
+- `fonts/SHA256SUMS`: the checksum of `OFL-Noto.txt` was the one of a CRLF checkout; now of the file in git (LF).
+  `fonts/.gitattributes` keeps the licences and the list at LF, in a vendored copy too: `sha256sum -c SHA256SUMS` passes.
+
 ## 1.0.4
 
 - Player names with "fancy" letters: `fonts/NotoFallback-Subset.ttf` now also has Hebrew, Thai, Devanagari, IPA,
