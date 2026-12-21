@@ -148,6 +148,28 @@ void testFontsAndFrame() {
     const bool barlow = *HORIZON_UI_FONT_DIR && f.body && f.body != f.mono && f.body->FindGlyphNoFallback(0x2014) != nullptr;
     check(!*HORIZON_UI_FONT_DIR || barlow, "Barlow from the font folder");
     check(!*HORIZON_UI_FONT_DIR || (f.body && f.body->FindGlyphNoFallback(static_cast<ImWchar>(HZ_ICON_LAYOUT_GRID)) != nullptr), "icons merged");
+    if (*HORIZON_UI_FONT_DIR) {
+        // player names: Latin Extended (Barlow), Greek and Cyrillic, symbols, kana (the fallback font)
+        const struct {
+            ImWchar cp;
+            const char* what;
+        } kNames[] = {{0x0142, "l with stroke"}, {0x0110, "D with stroke"}, {0x1EA1, "a with dot below"}, {0x0416, "Zhe"},
+                      {0x0436, "zhe"},           {0x03A9, "Omega"},         {0x03B1, "alpha"},          {0x2605, "black star"},
+                      {0x2660, "spade"},         {0x2192, "arrow right"},   {0x2713, "check mark"},     {0x30C4, "katakana tu"},
+                      {0x3042, "hiragana a"},    {0xFF21, "fullwidth A"},   {0x266A, "eighth note"}};
+        for (ImFont* slot : {f.body, f.bodyBold, f.small})
+            for (const auto& g : kNames) {
+                char what[96];
+                std::snprintf(what, sizeof(what), "name glyph %s (U+%04X)", g.what, static_cast<unsigned>(g.cp));
+                check(slot->FindGlyphNoFallback(g.cp) != nullptr, what);
+            }
+        std::printf("atlas %d x %d, %d glyphs in body\n", tw, th, f.body->Glyphs.Size);
+    }
+    check(std::string(productLabel()) == "Horizon Client", "default product label");
+    setProductLabel("OpenTMF");
+    check(std::string(productLabel()) == "OpenTMF", "product label set");
+    setProductLabel("");
+    check(std::string(productLabel()) == "Horizon Client", "product label reset");
     fillHorizonStyle(g_style);
     check(g_style.size >= sizeof(HorizonStyle) - 64 && near(g_style.scale, s), "HorizonStyle filled");
 

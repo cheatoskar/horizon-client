@@ -66,8 +66,22 @@ std::string g_fontFolder; // the previews: ui-core\fonts\ (no host.dll resources
 std::map<std::string, std::string> g_fontBytes; // owns bundled font files read from g_fontFolder
 BundledFontReader g_bundledReader = nullptr;   // the platform layer's bundled fonts (Horizon: host.dll resources)
 
-// Latin text plus the general punctuation block (dashes, quotes, ellipsis).
-const ImWchar kRanges[] = {0x0020, 0x00FF, 0x2013, 0x203A, 0};
+// What Barlow has (ImGui skips codepoints a font lacks, so a range may be wider than the font): Latin up to Latin
+// Extended-B, spacing modifiers, Vietnamese, general punctuation, super/subscripts, currency, a few letterlike signs,
+// fractions and the maths signs. Greek and Cyrillic are not here on purpose: Barlow has four Greek letters, and mixing
+// them with the fallback's looks worse than the fallback's whole alphabet.
+const ImWchar kBundledRanges[] = {0x0020, 0x024F, 0x02C6, 0x02DD, 0x1E80, 0x1EFF, 0x2010, 0x2044, 0x2070, 0x209F,
+                                  0x20A0, 0x20CF, 0x2113, 0x2113, 0x2122, 0x2122, 0x2126, 0x2126, 0x212E, 0x212E,
+                                  0x215B, 0x215E, 0x2202, 0x2265, 0};
+// The same for a system font (Segoe UI and others have Greek and Cyrillic).
+const ImWchar kSystemRanges[] = {0x0020, 0x024F, 0x02C6, 0x02DD, 0x0370, 0x052F, 0x1E00, 0x1EFF, 0x2010, 0x2044,
+                                 0x2070, 0x209F, 0x20A0, 0x20CF, 0x2122, 0x2122, 0x2190, 0x2193, 0};
+// NotoFallback-Subset.ttf (tools/make_fallback_font.py, same list): player names with Greek, Cyrillic, Latin
+// additional, symbols (stars, suits, arrows, dingbats), kana and fullwidth Latin. Codepoints the first font has win.
+const ImWchar kFallbackRanges[] = {0x0370, 0x052F, 0x1E00, 0x1EFF, 0x2000, 0x206F, 0x20A0, 0x20CF, 0x2100, 0x214F,
+                                   0x2190, 0x21FF, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0x3000, 0x30FF,
+                                   0x31F0, 0x31FF, 0xFF01, 0xFF5E, 0};
+const char* const kFallbackFile = "NotoFallback-Subset.ttf";
 
 #ifdef _WIN32
 bool fileExists(const std::string& path) {
@@ -119,6 +133,7 @@ bool bundledData(const char* file, const void** data, int* size) {
 }
 
 void mergeIcons(float px);
+void mergeFallback(float px);
 
 ImFontConfig textConfig() {
     ImFontConfig cfg;
@@ -132,7 +147,7 @@ ImFont* addSystem(const char* file, float px) {
     const std::string path = g_systemResolver ? g_systemResolver(file) : std::string();
     if (path.empty()) return nullptr;
     ImFontConfig cfg = textConfig();
-    ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kRanges);
+    ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kSystemRanges);
     if (f) mergeIcons(px);
     return f;
 }
@@ -144,7 +159,7 @@ ImFont* addBundled(const char* file, float px) {
     if (!bundledData(file, &data, &size)) return nullptr;
     ImFontConfig cfg = textConfig();
     cfg.FontDataOwnedByAtlas = false; // the resource (or g_fontBytes) outlives the atlas
-    ImFont* f = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kRanges);
+    ImFont* f = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kBundledRanges);
     if (f) mergeIcons(px);
     return f;
 }
@@ -176,15 +191,35 @@ void mergeIcons(float px) {
                                                reinterpret_cast<const ImWchar*>(kIconRanges));
 }
 
+// Merges the fallback font (glyphs for player names) into the font added last; no-op when the host does not have it.
+// One sample per pixel: these glyphs are rare, and 2x2 would make the atlas four times larger for them.
+void mergeFallback(float px) {
+    const void* data = nullptr;
+    int size = 0;
+    if (!bundledData(kFallbackFile, &data, &size)) return;
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    cfg.FontDataOwnedByAtlas = false;
+    cfg.OversampleH = 1;
+    cfg.OversampleV = 1;
+    ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kFallbackRanges);
+}
+
 // One font slot: the first source that exists. Every slot adds exactly one font (the last resort is ImGui's own), so
 // both themes have the same number of fonts in the same order and reloadFonts keeps the ImFont objects.
-ImFont* addFirst(std::initializer_list<ImFont* (*)(float)> tries, float px) {
+// names: the slot shows player names (body, bodyBold, small), so the fallback glyphs go in too. Not the titles, labels and
+// display: they are fixed texts, and every font with the fallback adds about 2 MB to the atlas.
+ImFont* addFirst(std::initializer_list<ImFont* (*)(float)> tries, float px, bool names = false) {
     for (auto t : tries)
-        if (ImFont* f = t(px)) return f;
+        if (ImFont* f = t(px)) {
+            if (names) mergeFallback(px);
+            return f;
+        }
     ImFontConfig cfg;
     cfg.SizePixels = px;
     ImFont* f = ImGui::GetIO().Fonts->AddFontDefault(&cfg);
     mergeIcons(px);
+    if (names) mergeFallback(px);
     return f;
 }
 
@@ -253,6 +288,13 @@ std::string g_productName = "HORIZON";
 void setProductName(const char* name) { g_productName = (name && *name) ? name : "HORIZON"; }
 const char* productName() { return g_productName.c_str(); }
 
+namespace {
+std::string g_productLabel = "Horizon Client";
+} // namespace
+
+void setProductLabel(const char* label) { g_productLabel = (label && *label) ? label : "Horizon Client"; }
+const char* productLabel() { return g_productLabel.c_str(); }
+
 void setFontFolder(const std::string& path) {
     g_fontFolder = path;
     if (!g_fontFolder.empty() && g_fontFolder.back() != '\\' && g_fontFolder.back() != '/') g_fontFolder += '\\';
@@ -266,23 +308,23 @@ void addFonts(float scale) {
     // the slots, always in this order: body, bodyBold, title, small, mono, label, display
     if (g_theme == kThemeClassic) {
         // the fonts of 0.3: Segoe UI, the titles in Bahnschrift (the closest Windows font to Barlow Condensed)
-        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s);
+        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s, true);
         g_fonts.bodyBold = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
-                                    16.0f * s);
+                                    16.0f * s, true);
         g_fonts.title = addFirst({[](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                  28.0f * s);
-        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s);
+        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s, true);
         g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
         g_fonts.label = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s); // buttons and tabs: the body font
         g_fonts.display = addFirst({[](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                    30.0f * s);
     } else if (g_theme == kThemeExchange) {
-        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s);
+        g_fonts.body = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 16.0f * s, true);
         g_fonts.bodyBold = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
-                                    16.0f * s);
+                                    16.0f * s, true);
         g_fonts.title = addFirst({[](float px) { return addSystem("segoeuib.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                  26.0f * s);
-        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s);
+        g_fonts.small = addFirst({[](float px) { return addSystem("segoeui.ttf", px); }}, 13.0f * s, true);
         g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
         g_fonts.label = addFirst({[](float px) { return addSystem("seguisb.ttf", px); }, [](float px) { return addSystem("segoeui.ttf", px); }},
                                  15.0f * s);
@@ -291,16 +333,16 @@ void addFonts(float scale) {
     } else {
         g_fonts.body = addFirst({[](float px) { return addBundled("Barlow-Regular.ttf", px); },
                                  [](float px) { return addSystem("segoeui.ttf", px); }},
-                                16.0f * s);
+                                16.0f * s, true);
         g_fonts.bodyBold = addFirst({[](float px) { return addBundled("Barlow-SemiBold.ttf", px); },
                                      [](float px) { return addSystem("seguisb.ttf", px); }},
-                                    16.0f * s);
+                                    16.0f * s, true);
         g_fonts.title = addFirst({[](float px) { return addBundled("BarlowCondensed-ExtraBoldItalic.ttf", px); },
                                   [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                  30.0f * s);
         g_fonts.small = addFirst({[](float px) { return addBundled("Barlow-Medium.ttf", px); },
                                   [](float px) { return addSystem("segoeui.ttf", px); }},
-                                 13.5f * s);
+                                 13.5f * s, true);
         g_fonts.mono = addFirst({[](float px) { return addSystem("consola.ttf", px); }}, 14.0f * s);
         g_fonts.label = addFirst({[](float px) { return addBundled("BarlowCondensed-Bold.ttf", px); },
                                   [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},

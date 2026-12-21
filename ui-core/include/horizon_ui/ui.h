@@ -63,6 +63,11 @@ void setFontFolder(const std::string& path);
 // brings back the default "HORIZON". The pointer is copied. Call before the first frame.
 void setProductName(const char* name);
 const char* productName();
+// The product as the host's own name in running text: the footer "<label> <version>" and the first row of About. Written
+// as it should read ("Horizon Client", "OpenTMF"); nullptr or "" brings back "Horizon Client". The version comes from
+// Model::hostVersion. Call before the first frame.
+void setProductLabel(const char* label);
+const char* productLabel();
 const Fonts& fonts();
 float scale();
 // Colours, rounding, spacing of the current context's ImGuiStyle from tokens(), scaled.
