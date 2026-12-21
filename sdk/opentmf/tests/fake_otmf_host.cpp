@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #ifdef HZOT_FAKE_OUT
 #include <filesystem>
@@ -367,8 +368,32 @@ OtmfResult playMap(OtmfPluginHandle, const char* path, uint32_t flags) {
     return g_state == OTMF_STATE_MAIN_MENU ? OTMF_OK : OTMF_ERR_WRONG_STATE;
 }
 OtmfResult returnToMenu(OtmfPluginHandle) { return OTMF_OK; }
-OtmfResult saveReplay(OtmfPluginHandle, const char*) { return OTMF_ERR_WRONG_STATE; }
-void runOnGameThread(OtmfPluginHandle, OtmfCallback cb, void* user) { cb(user); }
+int g_saveCalls = 0;
+OtmfResult saveReplay(OtmfPluginHandle, const char*) {
+    g_saveCalls++;
+    return OTMF_ERR_WRONG_STATE;
+}
+// Queued like the host does (6.3: the call returns at once, the callback runs on the main thread later): a plugin that
+// calls it with its own lock held (tmx-upload's pairing) must not be called back inside it. Run by flushGameThread() at the
+// end of every frame, hook call and event.
+std::deque<std::pair<OtmfCallback, void*>> g_gameQueue;
+std::mutex g_gameQueueLock;
+void runOnGameThread(OtmfPluginHandle, OtmfCallback cb, void* user) {
+    std::lock_guard<std::mutex> lock(g_gameQueueLock);
+    g_gameQueue.emplace_back(cb, user);
+}
+void flushGameThread() {
+    for (;;) {
+        std::pair<OtmfCallback, void*> c;
+        {
+            std::lock_guard<std::mutex> lock(g_gameQueueLock);
+            if (g_gameQueue.empty()) return;
+            c = g_gameQueue.front();
+            g_gameQueue.pop_front();
+        }
+        c.first(c.second);
+    }
+}
 int32_t registerHotkey(OtmfPluginHandle p, const char*, const char*, const char*, OtmfCallback cb, void* user) {
     h(p);
     g_hotkeyCb = cb;
@@ -485,8 +510,10 @@ void beginFrame() {
 }
 
 std::string hook(const char* cmd) {
+    flushGameThread();
     char out[1024] = {};
     const int32_t n = hzot_test_hook(cmd, out, sizeof(out));
+    flushGameThread();
     return n < 0 ? std::string("-1:") + out : std::string(out);
 }
 std::string field(const std::string& text, const std::string& key) { // "key=value" in a hook answer
@@ -514,6 +541,7 @@ void drawFrame(const OtmfPluginCallbacks& cb) {
     }
     ImGui::Render();
     deliverHttp();
+    flushGameThread();
 }
 
 #ifdef HZOT_FAKE_OUT
@@ -936,6 +964,110 @@ int main() {
 #else
         check(false, "tmx-browser: built without HZOT_FAKE_TMX");
 #endif
+    } else if (id == "tmx-upload") {
+#ifdef HZOT_FAKE_OUT
+        // OpenTMF has no rule for a plugin that listens on 127.0.0.1 (PLUGIN-API 4.4: "nicht in v1"): the plugin starts no
+        // server and says so; the queue, the rules and the request handler (what a server would pass on) still run.
+        check((info->caps & (OTMF_CAP_MENU | OTMF_CAP_OVERLAY | OTMF_CAP_GAME_EVENTS | OTMF_CAP_GAME_CONTROL)) ==
+                      (OTMF_CAP_MENU | OTMF_CAP_OVERLAY | OTMF_CAP_GAME_EVENTS | OTMF_CAP_GAME_CONTROL) && !(info->caps & OTMF_CAP_NETWORK),
+              "tmx-upload: caps menu, overlay, events, game control (save_replay), no network");
+        check((g_subscribed & (1u << OTMF_EVENT_REPLAY_SAVED)) != 0 && (g_subscribed & (1u << OTMF_EVENT_FINISH)) != 0,
+              "tmx-upload: subscribed to FINISH and REPLAY_SAVED");
+        drawFrame(cb);
+        check(hook("op 2") == "noserver:0:0", "tmx-upload: no server started (mode noserver)");
+        check(hook("op 11") == "Uploader: not available in OpenTMF yet", "tmx-upload: the page's status line says there is no server");
+        check(has(g_log, "bridge: not started, OpenTMF has no local server for plugins"), "tmx-upload: logged");
+        check(g_httpUrls.empty() && g_playPaths.empty(), "tmx-upload: no HTTP request, no play_map_file");
+        check(hook("op 7 1").rfind("-1:", 0) == 0 && hook("op 10 1").rfind("-1:", 0) == 0, "tmx-upload: no socket or handover ops in this build");
+
+        // a replay the game wrote after the local finish (runRace ended with FINISH)
+        const fs::path replays = fs::u8path(g_user) / "Tracks" / "Replays";
+        const std::string full = slash(replays) + "A01-Race_me.Replay.Gbx";
+        const std::string tmxCopy = slash(replays) + "A01-Race_me TMX.Replay.Gbx";
+        const std::string watched = slash(replays) + "Watched.Replay.Gbx";
+        for (const std::string* f : {&full, &tmxCopy, &watched}) writeText(fs::u8path(*f), makeReplay("uid", 29500, {8800, 18900, 29500}, "me"));
+        OtmfEvent re = {};
+        re.size = sizeof(re);
+        re.type = OTMF_EVENT_REPLAY_SAVED;
+        re.map = &map;
+        re.is_local_player = 1;
+        re.game_state = OTMF_STATE_END_RACE;
+        re.play_mode = OTMF_MODE_REPLAY; // watching a replay: never queued
+        re.path = watched.c_str();
+        re.source = "opentmf";
+        cb.on_event(&re);
+        check(hook("op 4") == "idle:0:0:0", "tmx-upload: a replay saved while watching a replay is not queued");
+        re.play_mode = OTMF_MODE_SOLO;
+        re.path = full.c_str();
+        cb.on_event(&re);
+        drawFrame(cb);
+        check(hook("op 4") == "idle:0:0:1" && has(g_log, "queued A01-Race_me.Replay.Gbx (map uid confirmed)"),
+              "tmx-upload: the saved replay is queued, map UID found in its header");
+        re.path = tmxCopy.c_str();
+        cb.on_event(&re);
+        drawFrame(cb);
+        check(hook("op 4") == "idle:0:0:1" && has(g_log, "queued A01-Race_me TMX.Replay.Gbx"), "tmx-upload: the TMX copy of a finish replaces the full file");
+        re.path = "C:/nowhere/not-there.Replay.Gbx";
+        cb.on_event(&re);
+        const std::string wrongEnd = slash(replays) + "x.txt";
+        writeText(fs::u8path(wrongEnd), "x");
+        re.path = wrongEnd.c_str();
+        cb.on_event(&re);
+        check(hook("op 4") == "idle:0:0:1", "tmx-upload: a missing file or a wrong ending is not queued");
+
+        // the bridge's protocol through the handler
+        auto req = [&](const std::string& c) { return hook(("req " + c).c_str()); };
+        auto between = [](const std::string& text, const std::string& a, const std::string& b) {
+            const size_t i = text.find(a);
+            if (i == std::string::npos) return std::string();
+            const size_t j = text.find(b, i + a.size());
+            return text.substr(i + a.size(), j == std::string::npos ? std::string::npos : j - i - a.size());
+        };
+        std::string r = req("GET /v1/ping - -");
+        check(r.rfind("200 ", 0) == 0 && r.find("\"mod\":\"horizon-tmx-upload 0.1.3\"") != std::string::npos, "tmx-upload: /v1/ping");
+        check(req("GET /v1/next?wait=0 - -").rfind("401 ", 0) == 0, "tmx-upload: an unpaired app gets 401");
+        check(req("POST /v1/pair - -").find("\"status\":\"pending\"") != std::string::npos && hook("op 4").rfind("asked:", 0) == 0,
+              "tmx-upload: /v1/pair asks (pending)");
+        drawFrame(cb);
+        check(!has(g_log, "stopped:"), "tmx-upload: the page and the overlay draw the pairing question");
+        hook("op 1 1"); // Allow
+        r = req("POST /v1/pair - -");
+        const std::string key = between(r, "\"key\":\"", "\"");
+        check(r.rfind("200 ", 0) == 0 && key.size() == 32 && g_settings["Tokens"] == key, "tmx-upload: after Allow /v1/pair hands out a key, kept in the settings");
+        r = req("GET /v1/hello " + key + " -");
+        check(r.find("\"game\":\"tmuf\"") != std::string::npos && r.find("\"linked\":true") != std::string::npos, "tmx-upload: /v1/hello (United: site code tmuf)");
+        r = req("GET /v1/next?wait=0 " + key + " -");
+        const std::string id1 = between(r, "\"id\":\"", "\"");
+        check(!id1.empty() && r.find("\"fileName\":\"A01-Race_me TMX.Replay.Gbx\"") != std::string::npos && r.find("\"timeMs\":29500") != std::string::npos &&
+                  r.find("\"verified\":true") != std::string::npos && r.find("\"site\":\"tmuf\"") != std::string::npos,
+              "tmx-upload: /v1/next offers the TMX copy (time, verified, site)");
+        check(req("GET /v1/file?id=" + id1 + " " + key + " -").rfind("200 ", 0) == 0 && req("GET /v1/file?id=nope " + key + " -").rfind("404 ", 0) == 0,
+              "tmx-upload: /v1/file gives the file, 404 for an unknown id");
+        r = req("POST /v1/result " + key + " {\"id\":\"" + id1 + "\",\"ok\":true,\"detail\":\"Uploaded\",\"link\":\"https://tmuf.exchange/replayshow/1\"}");
+        check(r.rfind("200 ", 0) == 0 && hook("op 4") == "idle:1:1:0", "tmx-upload: /v1/result removes the job, one result");
+        check(req("POST /v1/result " + key + " {\"id\":\"" + id1 + "\",\"ok\":true}").rfind("404 ", 0) == 0, "tmx-upload: a second result for the same id is 404");
+        check(req("GET /v1/next?wait=0 " + key + " -").find("\"upload\":null") != std::string::npos, "tmx-upload: queue empty after the result");
+        drawFrame(cb);
+        check(!has(g_log, "stopped:"), "tmx-upload: the page draws the results");
+
+        // Upload last: the finish is in the queue already, so it is offered again under a new id
+        hook("op 6");
+        r = req("GET /v1/next?wait=0 " + key + " -");
+        check(hook("op 4") == "idle:1:1:1" && between(r, "\"id\":\"", "\"") != id1 && g_saveCalls == 0, "tmx-upload: Upload last offers the newest replay again (no save_replay needed)");
+        // a new finish with no file yet: it asks the host to save the replay; the host says WRONG_STATE, so the queued one is offered
+        OtmfEvent fin = re;
+        fin.type = OTMF_EVENT_FINISH;
+        fin.time_ms = 28000;
+        fin.play_mode = OTMF_MODE_SOLO;
+        fin.path = nullptr;
+        cb.on_event(&fin);
+        hook("op 6");
+        drawFrame(cb); // the plugin's log lines go out on the next frame
+        check(g_saveCalls == 1 && has(g_log, "save_replay returned"), "tmx-upload: Upload last after a finish without a file calls save_replay, falls back when the host refuses");
+        check(!has(g_log, "stopped:") && g_disableCalls == 0, "tmx-upload: no failure");
+#else
+        check(false, "tmx-upload: built without HZOT_FAKE_OUT");
+#endif
     } else if (id == "hzot-test") {
         check((info->caps & (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK)) ==
                   (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK),
@@ -981,6 +1113,7 @@ int main() {
         check(g_panelKeys.size() == 2 && g_panelKeys[0] == "events" && g_panelKeys[1] == "clock", "sample: its two panels");
         check(!has(g_log, "stopped:"), "sample: no failure");
     }
+    flushGameThread();
     if (cb.shutdown) cb.shutdown();
     ImGui::DestroyContext();
     std::printf("%s: %d passed, %d failed\n", id.c_str(), g_pass, g_fail);

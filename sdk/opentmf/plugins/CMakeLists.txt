@@ -118,3 +118,10 @@ otmf_plugin(tmx-browser tmx-browser
     LIBS tmxb_thumbs)
 target_include_directories(otmf_tmx-browser_test PRIVATE ${TB}/tests)
 target_compile_definitions(otmf_tmx-browser_test PRIVATE HZOT_FAKE_TMX)
+
+# ---------------------------------------------------------------- TMX Upload
+# No sockets on OpenTMF (HZ_OPENTMF in tmx_upload.cpp): queue, rules, page and the request handler only.
+set(TU ${REPO}/plugins/tmx-upload)
+otmf_plugin(tmx-upload tmx-upload
+    SOURCES ${TU}/tmx_upload.cpp ${TU}/opentmf_main.cpp
+    INCLUDES ${CK} ${REPO}/ui-core/include)

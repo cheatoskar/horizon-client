@@ -78,3 +78,7 @@ The server runs on its own thread (plus a short-lived thread per client). It sha
 - Sunrise: no finish events yet, same effect.
 - A replay saved by hand after a finish in the same map is queued too (it is a replay of this map by you).
 - Test hook `HorizonPlugin_TestHook` (used by `tests\fake_host.cpp`) answers the pairing prompt and reads the state; the game never calls it; ops 7-9 point it at a fake TM Horizon handover port and read the switch it saw, op 10 moves the bridge to other ports (the tests use 27411-27415, so a game running on the same PC does not stop them), ops 12-14 read and run the switch for TM Horizon.
+
+## On OpenTMF
+
+The same source builds as an OpenTMF plugin (`sdk/opentmf/README.md`, `plugins/tmx-upload/opentmf/`). OpenTMF has no rule that lets a plugin listen on 127.0.0.1 (its plugin API lists "Loopback-Server (TMX Upload)" as not in v1), so there the plugin starts no bridge, does not look at TM Horizon's port and sends no upload switch. The page says "Uploader: not available in OpenTMF yet". The queue, "Upload last" and the request handler are the same code and tested; what OpenTMF would have to provide is a local server permission (fixed ports on 127.0.0.1, nothing else) before an uploader can reach the replays. TMX has to agree before the plugin is offered for OpenTMF.

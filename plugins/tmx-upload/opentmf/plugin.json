@@ -1,0 +1,21 @@
+{
+  "id": "tmx-upload",
+  "name": "TMX Upload",
+  "version": "0.1.3",
+  "kind": "native",
+  "abi": 1,
+  "games": ["opentmf"],
+  "binaries": {
+    "windows-x64": "tmx-upload.dll",
+    "linux-x64": "libtmx-upload.so",
+    "android-arm64": "libtmx-upload.so"
+  },
+  "online": "online-ok",
+  "description": "Lets the TMX uploader pick up your new replays.",
+  "author": "The TM Horizon authors",
+  "license": "MIT",
+  "icon": "icon.png",
+  "enabled_by_default": false,
+  "ui": { "min_w": 360, "min_h": 260, "pref_w": 520, "pref_h": 420 },
+  "permissions": ["ui", "settings", "read-game", "game-control"]
+}
