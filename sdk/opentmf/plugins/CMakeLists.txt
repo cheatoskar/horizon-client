@@ -120,8 +120,13 @@ target_include_directories(otmf_tmx-browser_test PRIVATE ${TB}/tests)
 target_compile_definitions(otmf_tmx-browser_test PRIVATE HZOT_FAKE_TMX)
 
 # ---------------------------------------------------------------- TMX Upload
-# No sockets on OpenTMF (HZ_OPENTMF in tmx_upload.cpp): queue, rules, page and the request handler only.
-set(TU ${REPO}/plugins/tmx-upload)
-otmf_plugin(tmx-upload tmx-upload
-    SOURCES ${TU}/tmx_upload.cpp ${TU}/opentmf_main.cpp
-    INCLUDES ${CK} ${REPO}/ui-core/include)
+# Not shipped on OpenTMF at the start (no TMX upload there until TMX has said yes to OpenTMF replays), so it is not
+# built by default; -DHZOT_TMX_UPLOAD=ON builds it and its test. No sockets on OpenTMF (HZ_OPENTMF in tmx_upload.cpp):
+# queue, rules, page and the request handler only.
+option(HZOT_TMX_UPLOAD "Build TMX Upload for OpenTMF (not shipped)" OFF)
+if(HZOT_TMX_UPLOAD)
+    set(TU ${REPO}/plugins/tmx-upload)
+    otmf_plugin(tmx-upload tmx-upload
+        SOURCES ${TU}/tmx_upload.cpp ${TU}/opentmf_main.cpp
+        INCLUDES ${CK} ${REPO}/ui-core/include)
+endif()
