@@ -1,7 +1,7 @@
 # Horizon plugins on OpenTMF (`horizon_on_opentmf.h`)
 
-OpenTMF (the Rust TMNF/TMUF) loads native plugins through its own ABI, `opentmf_plugin.h` (DRAFT revision 2,
-OpenTMF commit 33c27b9). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
+OpenTMF (the Rust TMNF/TMUF) loads native plugins through its own ABI, `opentmf_plugin.h` (ABI 1.1, OpenTMF commit
+c230475; the adapter needs ABI 1.0). It is close to `horizon_plugin.h` on purpose. This header lets a plugin written for Horizon
 build as an OpenTMF plugin without changing its code: it builds a `HorizonHostApi` (ABI 1.13) on top of OpenTMF's
 table and exports `otmf_plugin_info` / `otmf_plugin_init`.
 
@@ -45,6 +45,19 @@ checkpoint times, HTTP, shader parameters, `subscribe_ex`, `current_view`).
 | `game_info` | `game_info` | `game` = 0x20 (`OTMF_GAME_OPENTMF`, override with `HZOT_GAME_ID`), `variant`, folders, language; `exe_*` empty or 0, `loader` 0 |
 | hotkeys, `subscribe`, `post_replay_saved`, `play_map_file`, `return_to_menu`, `save_replay`, `get_game_state`, `is_online`, `actions_allowed`, `run_on_game_thread`, `menu_open`, `request_restart_note`, textures, panels, `set_host_flag`, `host_flags`, `open_page`, `notify`, `suspend_widgets`, `select_panel` | same names | direct; callbacks (hotkeys, panel draws, queued calls) go through a guard |
 
+Switching a plugin off and on (`LIVE_TOGGLE`) is where the two hosts differ most. OpenTMF drops everything that falls due
+while a plugin is off: queued `run_on_game_thread` calls and the callbacks of `http_request` never run, and events are not
+repeated when it is on again. The adapter evens that out, so it always registers `set_enabled`:
+
+- queued calls wait in a list of the adapter's own: what is left runs right after `SetEnabled(0)`, what was queued while
+  the plugin was off runs before `SetEnabled(1)`, the rest before `Shutdown`;
+- after `SetEnabled(1)` the plugin gets the events it missed and subscribed to: GAME_STATE, and MAP_LOADED (another map
+  than the last one) or MENU_ENTERED. A Horizon host sends nothing here;
+- a plugin that calls `http_request` itself has to end its open requests in `SetEnabled(0)` (WR Hunter: `tmxDirectPause`).
+  Late workers: `http_cancel_all` only reaches requests that are in the host already (`Net::stop` in TMX Browser repeats it).
+
+`hzot::touch()` says whether the player uses fingers (`OtmfUiMetrics.touch`), for larger click areas.
+
 Guard: a C++ exception in any call into the plugin is caught, logged ("stopped: a panel failed (...)"), shown as
 an error toast, and the plugin gets no more calls until it is loaded again. The adapter also calls OpenTMF's
 `disable_self(plugin, reason)` (ABI v1, OpenTMF 33c27b9), so the host lists the plugin as failed and stops calling it
@@ -84,14 +97,18 @@ moved, unchanged) and an OpenTMF one. `build_opentmf.cmd` builds Windows x64 (MS
 Where the OpenTMF ABI does not allow the Horizon code word for word, the difference is listed here with the Horizon line:
 
 - `input-display`: Horizon declares only `HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY` (`plugins/input-display/input_display.cpp:473`) because it reads the game's memory. OpenTMF grants `read-game` only together with `OTMF_CAP_GAME_EVENTS` in the info caps, so `get_car_state` answers `OTMF_ERR_PERMISSION` without it: `plugins/input-display/opentmf_main.cpp` adds the bit with `HZOT_EXTRA_CAPS` (no `on_event` is needed). The fake host now answers `OTMF_ERR_PERMISSION` the same way, so a missing cap fails the test.
-- `wr-hunter`: Horizon counts every `RACE_START` as a run (`plugins/wr-hunter/wr_hunter.cpp:1910`, `startRun()` at 304) because its hosts send no run events for replays (`docs/plugin-abi.md`: "Replay and editor give no run events"). OpenTMF sends `RACE_START` when a replay starts, so every replay watched adds attempts to the map's statistics (about two per watch). Not changed here; it is an OpenTMF point (no `RACE_START` in replays), listed in `plugin-test-findings.md`.
+- `wr-hunter`, `scripts`: `OTMF_CAR_RUNNING` is set in the countdown too (race time 0). Both take that as "not started", as Horizon's `RaceState` 0; WR Hunter would otherwise miss resets before the first checkpoint.
+- `wr-hunter`, `tmx-browser`: `game_info()->user_folder` is empty on a phone without a copied `TrackMania` folder. Replays and maps are then started from the plugin's data folder (`play_map_file` allows it). Saved maps there do not show up in OpenTMF's own track list.
+- `wr-hunter`: "Replay file" also looks in OpenTMF's own replays, `<data>/replays/` (next to `game_info()->plugins_folder`; the folder is not part of the ABI, a missing one is skipped).
 - `tmx-upload`: **not shipped on OpenTMF at the start** (decision 21.12.2026: no TMX upload from OpenTMF until TMX has said yes to its replays). It is not built by default; `-DHZOT_TMX_UPLOAD=ON` builds it and its fake-host test. **No server on OpenTMF.** Horizon's plugin opens a listen socket on 127.0.0.1:27311-27315 (`plugins/tmx-upload/tmx_upload.cpp:633-785`, `bindFirst`/`serveLoop`/`supervisor`), probes the ports for another bridge, asks TM Horizon's handover port 27321-27325 as a client (`askHorizon`, `horizonLoop`) and sends an upload switch through `bridge_request` (`syncTick`, lines 794-1087). OpenTMF has no rule that lets a plugin listen on loopback: its PLUGIN-API says "Loopback-Server (TMX Upload): nicht in v1 (OFFEN-8)" (4.4) and "TMX Upload: nicht in v1 (OFFEN-22)" (4.5), `http_request` is https to the hosts in `plugin.json` only and refuses private and loopback addresses (6.9), and "Rechte sind eine Zusage, keine Sandbox" (6.7) for native plugins, so a plugin could call `socket()` itself; nothing allows it, nothing forbids it, and the `permissions` list has no entry for it. It is not done. All of this is behind `#ifndef HZ_OPENTMF` (`tmx_upload.cpp:633-785` and `794-1087`); `startBridge()` sets `Mode::NoServer` and logs "bridge: not started, OpenTMF has no local server for plugins" (lines 1087-1101). The status line (`tmx_upload.cpp:1294`) and its tooltip (`:1467`) say so. What stays: the queue and the rules (REPLAY_SAVED after a local FINISH, the TMX copy wins, last 20, `verified` from the map UID), "Upload last" (with `save_replay`; the fake host answers WRONG_STATE, the fallback offers the queued file), the pairing question and keys in the settings, and `handle()` (ping, pair, hello, next, file, result), so the day OpenTMF has a server only the socket layer is missing. The pairing prompt and the keys never come up without a server. `plugin.json` asks for `ui`, `settings`, `read-game`, `game-control` (`save_replay`), not `network`.
 - `tmx-upload`, other: `HZOT_EXTRA_CAPS OTMF_CAP_GAME_CONTROL` (`plugins/tmx-upload/opentmf_main.cpp`) because OpenTMF grants `save_replay` only with that cap and `game-control` (Horizon's caps are MENU, OVERLAY, GAME_EVENTS only, `tmx_upload.cpp:1325`); `GetTickCount`/`rand_s`/`_wfopen`/`localtime_s`/`_snprintf_s` replaced for the OpenTMF build (`tickMs()`, `std::random_device`, `std::filesystem`, `localtime`, `snprintf` shims, `tmx_upload.cpp:41-68,175-216,279-284,578-582,1508-1515`); a test-only export `HorizonPlugin_TestRequest` (`:1632-1655`) runs `handle()`. The Horizon build is the same code (checked: x86 `/W4 /WX`, `tests\build_fake_host.cmd` passes, including the three real-HTTP tmx-upload runs).
 - fake host (`tests/fake_otmf_host.cpp`): `run_on_game_thread` now queues the call and runs it at the end of a frame, a hook call or before shutdown instead of calling it at once, as OpenTMF's PLUGIN-API 6.3 describes it. The immediate call hid nothing so far, but tmx-upload calls it with its own lock held (pairing, `handle()`), which deadlocks when the callback runs inside the call.
 
 The tests (`otmf_<id>_test`) link each plugin's sources with the fake host (`tests/fake_otmf_host.cpp`): sample race
 data (a car, checkpoint times, two ghosts), canned TMX answers (`plugins/tmx-browser/tests/fake_tmx.h` for the
-browser), frames drawn with all panels, and checks of what each plugin read, asked and drew.
+browser), frames drawn with all panels, and checks of what each plugin read, asked and drew. The fake host also switches the plugin
+off and on the way OpenTMF does (callbacks and queued calls dropped, requests cancelled), can hold HTTP answers back, and
+refuses settings calls from other threads.
 
 Linux x64 (gcc 13, Ubuntu 24.04 WSL2): `cmake -S sdk/opentmf/plugins -B b -G Ninja -DCMAKE_BUILD_TYPE=Release`,
 `cmake --build b`, `ctest --test-dir b`: all five libraries build with `-Wall -Wextra -Werror` and the five fake-host
@@ -112,6 +129,9 @@ with a fake OpenTMF host:
 - `hzot_portable_test`: a portable plugin through every mapped part (events, panel, toast, hotkey, style, game info,
   settings, the guard after an exception). Runs on Windows x64; compiles and links for Android arm64 and x86_64
   (NDK clang).
+- `hudplace_test`: `plugins/client-common/hudplace.h`, the place of a widget the player has not moved when the game's own
+  display takes room. Pure and not connected: OpenTMF's call that reports those areas is not decided yet. Without areas it
+  gives ui-core's places (`panels.cpp`, `slotPlace`).
 - `hzot_sample_test`: `plugins/sample/sample.cpp` unchanged. MSVC x64 only (the sample uses `localtime_s`).
 
 ```

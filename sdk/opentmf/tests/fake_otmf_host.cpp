@@ -6,6 +6,7 @@
 // with their checkpoints, a map, canned HTTP answers for TMX (http_request / http_request_sync) and textures. With
 // HZOT_FAKE_OUT the data and scripts folders are real folders there; the plugin's test hook is hzot_test_hook (glue).
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,8 +80,17 @@ void hostLog(OtmfPluginHandle p, int32_t level, const char* text) {
     g_log.push_back(std::to_string(level) + " " + (text ? text : ""));
     std::printf("  log: %s\n", text ? text : "");
 }
+// Settings work on the main thread only (PLUGIN-API 6.4): from another one the host gives the fallback and stores nothing.
+const std::thread::id g_mainThread = std::this_thread::get_id();
+bool g_settingsOffMain = false;
+bool offMain() {
+    if (std::this_thread::get_id() == g_mainThread) return false;
+    g_settingsOffMain = true;
+    return true;
+}
 int32_t getString(OtmfPluginHandle p, const char* key, const char* fb, char* out, uint32_t size) {
     h(p);
+    offMain();
     auto it = g_settings.find(key);
     const std::string v = it == g_settings.end() ? (fb ? fb : "") : it->second;
     if (out && size) {
@@ -92,15 +102,18 @@ int32_t getString(OtmfPluginHandle p, const char* key, const char* fb, char* out
 }
 void setString(OtmfPluginHandle p, const char* k, const char* v) {
     h(p);
+    if (offMain()) return;
     g_settings[k] = v;
 }
 int32_t getInt(OtmfPluginHandle p, const char* k, int32_t fb) {
     h(p);
+    if (offMain()) return fb;
     auto it = g_settings.find(k);
     return it == g_settings.end() ? fb : std::atoi(it->second.c_str());
 }
 void setInt(OtmfPluginHandle p, const char* k, int32_t v) {
     h(p);
+    if (offMain()) return;
     g_settings[k] = std::to_string(v);
 }
 float getFloat(OtmfPluginHandle p, const char* k, float fb) {
@@ -226,9 +239,19 @@ struct Pending {
     uint32_t flags;
     OtmfHttpCallback cb;
     void* user;
+    bool cancelled = false;
 };
 std::mutex g_httpLock;
 std::deque<Pending> g_pending;
+// The plugin is switched off (LIVE_TOGGLE, toggle()): as in OpenTMF no event, no draw, no hotkey, and what falls due in
+// the meantime is dropped for good: queued run_on_game_thread calls and the callbacks of http_request.
+bool g_paused = false;
+bool g_holdHttp = false;    // no answers for now (a slow or missing network); cancelled requests still end
+bool g_lateSync = false;    // http_request_sync gets to the host only after the next http_cancel_all (a worker thread that
+                            // was between "take the job" and "ask" at that moment)
+uint32_t g_cancelAlls = 0;  // http_cancel_all calls
+std::condition_variable g_httpCv;
+int g_openSync = 0;
 uint64_t g_nextHttpId = 1;
 struct OwnedResponse {
     OtmfHttpResponse r;
@@ -305,7 +328,7 @@ OtmfResult httpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpC
     const uint64_t id = g_nextHttpId++;
     g_httpUrls.push_back(req->url);
     g_httpFlags.push_back(req->flags);
-    g_pending.push_back(Pending{id, req->url, req->flags, cb, user});
+    g_pending.push_back(Pending{id, req->url, req->flags, cb, user, false});
     if (outId) *outId = id;
     return OTMF_OK;
 }
@@ -319,7 +342,24 @@ OtmfResult httpRequestSync(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfH
         g_httpUrls.push_back(req->url);
         g_httpFlags.push_back(req->flags);
     }
+    bool cancelled = false;
+    {
+        std::unique_lock<std::mutex> lock(g_httpLock);
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(4); // the test goes on anyway
+        const uint32_t before = g_cancelAlls;
+        g_openSync++;
+        if (g_lateSync) g_httpCv.wait_until(lock, limit, [&] { return g_cancelAlls != before; });
+        const uint32_t from = g_cancelAlls;
+        g_httpCv.wait_until(lock, limit, [&] { return (!g_holdHttp && !g_lateSync) || g_cancelAlls != from; });
+        cancelled = g_cancelAlls != from;
+        g_openSync--;
+    }
     OwnedResponse* o = answer(id, req->url, req->flags);
+    if (cancelled) {
+        o->r.status = OTMF_HTTP_ERR_CANCELLED;
+        o->r.body = nullptr;
+        o->r.body_len = 0;
+    }
     std::lock_guard<std::mutex> lock(g_httpLock);
     g_owned[&o->r] = o;
     *out = &o->r;
@@ -332,20 +372,34 @@ void httpFree(OtmfPluginHandle, OtmfHttpResponse* r) {
     delete it->second;
     g_owned.erase(it);
 }
-void httpCancel(OtmfPluginHandle, uint64_t) {}
+// A cancelled request still ends with one callback (OTMF_HTTP_ERR_CANCELLED), unless the plugin is switched off by then.
+void httpCancel(OtmfPluginHandle, uint64_t id) {
+    std::lock_guard<std::mutex> lock(g_httpLock);
+    for (Pending& q : g_pending) q.cancelled |= q.id == id;
+}
 void httpCancelAll(OtmfPluginHandle) {
     std::lock_guard<std::mutex> lock(g_httpLock);
-    g_pending.clear();
+    for (Pending& q : g_pending) q.cancelled = true;
+    g_cancelAlls++;
+    g_httpCv.notify_all();
 }
 // End of a frame: answers to http_request.
 void deliverHttp() {
     std::deque<Pending> now;
     {
         std::lock_guard<std::mutex> lock(g_httpLock);
-        now.swap(g_pending);
+        std::deque<Pending> keep;
+        for (const Pending& q : g_pending) (g_holdHttp && !q.cancelled ? keep : now).push_back(q);
+        g_pending.swap(keep);
     }
     for (const Pending& q : now) {
+        if (g_paused) continue;
         OwnedResponse* o = answer(q.id, q.url, q.flags);
+        if (q.cancelled) {
+            o->r.status = OTMF_HTTP_ERR_CANCELLED;
+            o->r.body = nullptr;
+            o->r.body_len = 0;
+        }
         q.cb(q.user, &o->r);
         delete o;
     }
@@ -391,7 +445,7 @@ void flushGameThread() {
             c = g_gameQueue.front();
             g_gameQueue.pop_front();
         }
-        c.first(c.second);
+        if (!g_paused) c.first(c.second);
     }
 }
 int32_t registerHotkey(OtmfPluginHandle p, const char*, const char*, const char*, OtmfCallback cb, void* user) {
@@ -544,6 +598,24 @@ void drawFrame(const OtmfPluginCallbacks& cb) {
     flushGameThread();
 }
 
+// A frame while the plugin is switched off: nothing of it is called.
+void idleFrame() {
+    deliverHttp();
+    flushGameThread();
+}
+// The switch on the Plugins page, in OpenTMF's order: off = the callback while the
+// plugin still counts as running, then paused, then every request cancelled; on = running first, then the callback.
+void toggle(const OtmfPluginCallbacks& cb, bool on) {
+    if (on) {
+        g_paused = false;
+        if (cb.set_enabled) cb.set_enabled(1);
+        return;
+    }
+    if (cb.set_enabled) cb.set_enabled(0);
+    g_paused = true;
+    httpCancelAll(kHandle);
+}
+
 #ifdef HZOT_FAKE_OUT
 namespace fs = std::filesystem;
 std::string g_out, g_user;
@@ -682,7 +754,7 @@ void setupRace(const std::string& id) {
                   "name = \"OpenTMF check\"\ngames = [\"opentmf\"]\nonline = \"online-ok\"\npermissions = [\"ui\", \"read-game\"]\n");
         writeText(out / "scripts" / "otmf-check" / "main.as",
                   "string build = \"other\";\n#if OPENTMF\nstring openTmf() { return \"opentmf\"; }\n#endif\n"
-                  "bool said = false;\n"
+                  "bool said = false, saidCount = false;\n"
                   "void Main() {\n"
                   "#if OPENTMF\n    build = openTmf();\n#endif\n"
                   "    print(\"check name=\" + Game::Name() + \" otmf=\" + Game::IsOpenTMF() + \" forever=\" + Game::IsForever() + \" def=\" + build +\n"
@@ -690,6 +762,8 @@ void setupRace(const std::string& id) {
                   "}\n"
                   "void Render() {\n"
                   "    Game::Race@ r = Game::CurrentRace();\n"
+                  "    if (!saidCount && r !is null && r.valid && r.time == 0) {\n        saidCount = true;\n"
+                  "        print(\"countdown running=\" + r.running);\n    }\n"
                   "    if (said || r is null || !r.valid || r.checkpoints == 0) return;\n"
                   "    said = true;\n"
                   "    print(\"race time=\" + r.time + \" speed=\" + int(r.speed) + \" gear=\" + r.gear + \" steer=\" + r.steer + \" gas=\" + r.gas +\n"
@@ -715,9 +789,11 @@ void runRace(const OtmfPluginCallbacks& cb, OtmfMapInfo* map) {
     e.is_local_player = 1; // always 1 in ABI 1
     e.type = OTMF_EVENT_MAP_LOADED;
     if (cb.on_event) cb.on_event(&e);
-    e.type = OTMF_EVENT_RACE_START;
+    // the countdown: OTMF_CAR_RUNNING is set already, the race time stays 0; RACE_START comes when it ends
     g_car.race_time_ms = 0;
     g_cps.clear();
+    for (int f = 0; f < 3; f++) drawFrame(cb);
+    e.type = OTMF_EVENT_RACE_START;
     if (cb.on_event) cb.on_event(&e);
     for (int f = 0; f < 10; f++) {
         g_car.race_time_ms = 1000 + f * 900;
@@ -837,6 +913,7 @@ int main() {
         check(has(g_log, "race time=") && has(g_log, "speed=187 gear=4 steer=-0.4 gas=1") && has(g_log, "respawns=1 running=true"),
               "scripts: Game::CurrentRace from get_car_state");
         check(has(g_log, "cp0=8800"), "scripts: checkpoint times from get_checkpoint_times");
+        check(has(g_log, "countdown running=false"), "scripts: CurrentRace().running is false in the countdown, as on Horizon");
         check(g_carReads > 0, "scripts: car read through the ABI");
         check(g_panelKeys.size() >= 2 && g_panelKeys[0] == "scripts" && g_panelKeys[1] == "options", "scripts: its two menu panels");
         check(!has(g_log, "Other game"), "scripts: the examples run on OpenTMF");
@@ -917,6 +994,105 @@ int main() {
 #endif
         for (int f = 0; f < 3; f++) drawFrame(cb);
         check(!has(g_log, "stopped:"), "wr-hunter: no failure");
+
+        // a restart before the first checkpoint is a reset, although the race time is 0 again in the countdown
+        g_state = OTMF_STATE_SOLO_RACE;
+        e.map = &map;
+        e.type = OTMF_EVENT_RACE_START;
+        g_cps.clear();
+        g_car.flags = OTMF_CAR_VALID | OTMF_CAR_RUNNING;
+        g_car.race_time_ms = 0;
+        cb.on_event(&e);
+        const int resets0 = atoi(field(hook("state"), "resets").c_str());
+        for (int f = 0; f < 4; f++) {
+            g_car.race_time_ms = 1000 * (f + 1);
+            drawFrame(cb);
+        }
+        g_car.race_time_ms = 0;
+        for (int f = 0; f < 4; f++) drawFrame(cb);
+        cb.on_event(&e);
+        check(atoi(field(hook("state"), "resets").c_str()) == resets0 + 1, "wr-hunter: a restart before the first checkpoint counts as a reset");
+
+        // switched off while TMX is still being asked, on again: it asks again instead of waiting forever
+        check(cb.set_enabled != nullptr, "wr-hunter: set_enabled");
+        OtmfMapInfo map2 = map;
+        map2.uid = "uid2";
+        map2.name = "B01-Race";
+        g_canned.push_back(Canned{"tmuf.exchange/api/tracks?uid=uid2&fields=TrackId", 200,
+                                  "{\"More\":false,\"Results\":[{\"TrackId\":78,\"TrackName\":\"B01-Race\",\"WRReplay\":{\"ReplayId\":601,"
+                                  "\"ReplayTime\":31000,\"User\":{\"Name\":\"WRguy\"}}}]}",
+                                  "application/json", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/api/replays?trackId=78", 200,
+                                  "{\"More\":false,\"Results\":[{\"ReplayId\":601,\"ReplayTime\":31000,\"User\":{\"Name\":\"WRguy\",\"UserId\":1}},"
+                                  "{\"ReplayId\":602,\"ReplayTime\":31500,\"User\":{\"Name\":\"Second\",\"UserId\":2}}]}",
+                                  "application/json", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/recordgbx/601", 200, makeReplay("uid2", 31000, {15000, 31000}, "WRguy"), "application/octet-stream", ""});
+        g_canned.push_back(Canned{"tmuf.exchange/recordgbx/602", 200, makeReplay("uid2", 31500, {15500, 31500}, "Second"), "application/octet-stream", ""});
+        g_holdHttp = true;
+        g_curMap = &map2;
+        e.map = &map2;
+        e.type = OTMF_EVENT_MAP_LOADED;
+        cb.on_event(&e);
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        check(field(hook("top"), "state") == "1", "wr-hunter: the top list waits for TMX");
+        toggle(cb, false);
+        for (int f = 0; f < 3; f++) idleFrame();
+        toggle(cb, true);
+        g_holdHttp = false;
+        for (int f = 0; f < 6; f++) drawFrame(cb);
+        check(field(hook("top"), "state") == "2" && field(hook("top"), "n") == "2", "wr-hunter: off and on while TMX was asked: the top list comes (" + hook("top") + ")");
+        check(field(hook("state"), "target") == "31000", "wr-hunter: ... and the record is the split target");
+
+        // the same during the download of a replay from the top list
+        g_holdHttp = true;
+        g_playPaths.clear();
+        g_playFlags.clear();
+        hook("racetop 2");
+        check(field(hook("top"), "dl") == "1", "wr-hunter: a replay of the top list downloads");
+        toggle(cb, false);
+        idleFrame();
+        toggle(cb, true);
+        check(field(hook("top"), "dl") == "0", "wr-hunter: off and on during a download: the buttons work again");
+        g_holdHttp = false;
+        hook("racetop 2");
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        check(g_playPaths.size() == 1 && g_playFlags[0] == OTMF_PLAY_ADD_GHOST, "wr-hunter: ... and the ghost joins the race");
+
+        // another map while it is switched off: the stats and the target follow the map there is now
+        toggle(cb, false);
+        g_curMap = &map;
+        idleFrame();
+        toggle(cb, true);
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        check(field(hook("state"), "map") == "uid" && field(hook("state"), "target") == "28000", "wr-hunter: the map changed while it was off (" + field(hook("state"), "map") + ")");
+
+        // Replay file: my replays are in the user folder
+        const std::string rf = hook("replays");
+        std::string rfs = rf;
+        for (char& c : rfs)
+            if (c == '\\') c = '/';
+#ifdef HZOT_FAKE_OUT
+        check(rfs == g_user + "Tracks/Replays/", "wr-hunter: Replay file looks in the user folder (" + rf + ")");
+
+        // a phone without a copied TrackMania folder: user_folder is empty, the replay is raced from the data folder
+        g_state = OTMF_STATE_MAIN_MENU;
+        g_car.flags = 0;
+        g_game.user_folder = "";
+        g_playPaths.clear();
+        g_playFlags.clear();
+        drawFrame(cb);
+        hook("racetop 2");
+        for (int f = 0; f < 3; f++) drawFrame(cb);
+        std::string own = g_playPaths.empty() ? std::string() : g_playPaths[0];
+        for (char& c : own)
+            if (c == '\\') c = '/';
+        check(g_playPaths.size() == 1 && g_playFlags[0] == OTMF_PLAY_AGAINST && own.find(g_dataFolder) == 0, "wr-hunter: no user folder: raced from the data folder (" + own + ")");
+        g_playPaths.clear();
+        hook("race");
+        check(g_playPaths.size() == 1, "wr-hunter: no user folder: Race the record too");
+        g_game.user_folder = g_user.c_str();
+#endif
+        check(!has(g_log, "stopped:"), "wr-hunter: no failure after all that");
     } else if (id == "tmx-browser") {
 #ifdef HZOT_FAKE_TMX
         check((info->caps & OTMF_CAP_NETWORK) != 0, "tmx-browser: caps network");
@@ -965,6 +1141,50 @@ int main() {
         st = hook("state");
         check(field(st, "msg").find("Map started") != std::string::npos || has(g_log, "play_map_file -> 0"), "tmx-browser: started");
         check(!has(g_log, "stopped:"), "tmx-browser: no failure");
+
+        // a phone without a copied TrackMania folder: user_folder is empty, the map is kept in the data folder
+        g_game.user_folder = "";
+        g_playPaths.clear();
+        g_playFlags.clear();
+        hook("select 3");
+        hook("play");
+        st = waitFor("start without a user folder", [](const std::string& t) { return !g_playPaths.empty() || field(t, "busy") == "0"; });
+        for (int f = 0; f < 5; f++) drawFrame(cb);
+        std::string own = g_playPaths.empty() ? std::string() : g_playPaths[0];
+        for (char& c : own)
+            if (c == '\\') c = '/';
+        check(own.find(g_dataFolder) == 0 && fs::exists(fs::u8path(own)), "tmx-browser: no user folder: the map is kept in the data folder and started (" + own + ")");
+        g_game.user_folder = g_user.c_str();
+
+        // switched off during a search and on again: nothing hangs, the next search works
+        g_holdHttp = true;
+        hook("search");
+        toggle(cb, false);
+        for (int f = 0; f < 3; f++) idleFrame();
+        toggle(cb, true);
+        g_holdHttp = false;
+        check(field(hook("state"), "loading") == "0", "tmx-browser: off and on during a search: not loading any more");
+        hook("search");
+        st = waitFor("results after off and on", [](const std::string& t) { return field(t, "results") != "0" && field(t, "loading") == "0"; });
+        check(field(st, "results") == "12", "tmx-browser: ... and searching works again");
+
+        // the game quits while a worker thread is about to ask: its request reaches the host after http_cancel_all
+        g_lateSync = true;
+        hook("search");
+        for (int i = 0; i < 300; i++) {
+            {
+                std::lock_guard<std::mutex> lock(g_httpLock);
+                if (g_openSync > 0) break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(g_openSync > 0, "tmx-browser: a request on its way to the host");
+        const auto quit0 = std::chrono::steady_clock::now();
+        cb.shutdown();
+        cb.shutdown = nullptr;
+        const long long quitMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - quit0).count();
+        check(quitMs < 1000, "tmx-browser: shutdown does not wait for that request (" + std::to_string(quitMs) + " ms)");
+        g_lateSync = false;
 #else
         check(false, "tmx-browser: built without HZOT_FAKE_TMX");
 #endif
@@ -1076,7 +1296,7 @@ int main() {
         check((info->caps & (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK)) ==
                   (OTMF_CAP_MENU | OTMF_CAP_GAME_EVENTS | OTMF_CAP_OVERLAY | OTMF_CAP_NETWORK),
               "caps: menu, events, overlay (panels), extra network");
-        check(cb.draw_menu && cb.on_event && !cb.draw_overlay && !cb.set_enabled, "only the callbacks it has");
+        check(cb.draw_menu && cb.on_event && !cb.draw_overlay && cb.set_enabled, "the callbacks it has, and the adapter's own set_enabled");
         check(has(g_log, "init: imgui 1, minor 13"), "Horizon ABI 1.13 table, ImGui attached through the adapter");
 #ifdef _WIN32
         check(has(g_log, "folder C:\\OpenTMF\\data\\plugins\\data\\test\\"), "data folder with backslashes on Windows");
@@ -1095,6 +1315,32 @@ int main() {
         check(std::string(hzot_test_last()) == "finish 24567", "events converted (map name, time, no engine object)");
         if (g_hotkeyCb) g_hotkeyCb(g_hotkeyUser);
         check(std::string(hzot_test_last()) == "hotkey", "hotkey through the guard");
+        // switched off with a call still queued: Horizon runs it all the same, OpenTMF drops what it was handed
+        hzot_test_hook("queue", nullptr, 0);
+        toggle(cb, false);
+        idleFrame();
+        check(std::string(hzot_test_last()) == "queued", "a queued call is not lost when the plugin is switched off");
+        hzot_test_hook("clear", nullptr, 0);
+        hzot_test_hook("queue", nullptr, 0); // a worker thread's, while it is off
+        idleFrame();
+        toggle(cb, true);
+        check(std::string(hzot_test_last()) == "queued", "a call queued while it is off runs when it is on again");
+        // the map changed while it was off: MAP_LOADED comes after switching on; the same map: no event
+        hzot_test_hook("clear", nullptr, 0);
+        toggle(cb, false);
+        OtmfMapInfo other = map;
+        other.uid = "uid2";
+        other.name = "B01-Race";
+        g_curMap = &other;
+        toggle(cb, true);
+        check(std::string(hzot_test_last()) == "map B01-Race", "MAP_LOADED for a map loaded while it was off");
+        hzot_test_hook("clear", nullptr, 0);
+        toggle(cb, false);
+        toggle(cb, true);
+        check(std::string(hzot_test_last()) == "none", "no MAP_LOADED again for the same map");
+        g_curMap = &map;
+        // the checks below expect it
+        hzot_test_hook("hotkey", nullptr, 0);
         // a panel that throws: caught, logged, toast, no more calls
         g_settings["throw_in_panel"] = "1";
         beginFrame();
@@ -1117,6 +1363,7 @@ int main() {
         check(g_panelKeys.size() == 2 && g_panelKeys[0] == "events" && g_panelKeys[1] == "clock", "sample: its two panels");
         check(!has(g_log, "stopped:"), "sample: no failure");
     }
+    if (id != "hzot-test") check(!g_settingsOffMain, "settings only on the main thread");
     flushGameThread();
     if (cb.shutdown) cb.shutdown();
     ImGui::DestroyContext();
