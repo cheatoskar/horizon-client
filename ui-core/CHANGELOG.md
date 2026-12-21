@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.4
+
+- Player names with "fancy" letters: `fonts/NotoFallback-Subset.ttf` now also has Hebrew, Thai, Devanagari, IPA,
+  modifier letters, phonetic extensions (small capitals, modifier letters such as superscript a), all super- and
+  subscripts, Latin Extended-C/D, halfwidth katakana and the letters of Latin Extended-A/B that Barlow lacks (kra,
+  L with middle dot, G with stroke). Merged into the body, bold and small fonts of every theme. 1834 to 3171 codepoints,
+  265 KB to 379 KB. Sources: Noto Sans Hebrew, Thai and Devanagari added (SIL OFL 1.1, `fonts/OFL-Noto.txt`).
+  Chosen from a sample of 223 in-game nicknames of TMX replays (TMNF and TMUF): 147 have characters past ASCII; Cyrillic
+  96, Latin-1 80, Greek 52, Thai 38, Hebrew 36, Devanagari 28 names. With 1.0.4, 219 of the 223 draw without `?`; the
+  other four have kanji or Hangul (several MB of glyphs, left out).
+- Letters outside the Basic Multilingual Plane (mathematical bold, script, fraktur, double-struck A-Z and digits,
+  squared and negative circled letters, regional indicators) cannot be drawn with the 16-bit characters of this Dear
+  ImGui build (`IMGUI_USE_WCHAR32` would change the ImGui layout every plugin shares). `ck::stripCodes` now turns them
+  into their plain letter (new `ck::plainLetter`).
+- `ck::stripCodes` follows the game's rules: a colour is 1 to 3 hex digits (before: always 3 characters), `$l[link]`,
+  `$h[..]`, `$p[..]` drop the link target, and a code never cuts a UTF-8 character in half (before: `$` before a
+  multi-byte letter left broken bytes that drew as `?`).
+- The atlas keeps the 1.0.3 limits; the new glyphs are packed after all others, so the desktop draws the same pixels as
+  with 1.0.3 (all UI previews compared). Stadium without system fonts, Alpha8: scale 1.0 2048 x 2048, 1.25 1024 x 2048,
+  1.67 and 2.0 2048 x 2048, 2.5 2048 x 4096 (2823 of 4096 rows used).
+- Tests: 34 name glyphs (15 before) in body, bold and small; `ck::stripCodes` cases.
+
 ## 1.0.3
 
 - Smaller font atlas at high scale (phones): from scale 1.25 the fonts are rasterised with one sample per pixel

@@ -81,6 +81,14 @@ const ImWchar kSystemRanges[] = {0x0020, 0x024F, 0x02C6, 0x02DD, 0x0370, 0x052F,
 const ImWchar kFallbackRanges[] = {0x0370, 0x052F, 0x1E00, 0x1EFF, 0x2000, 0x206F, 0x20A0, 0x20CF, 0x2100, 0x214F,
                                    0x2190, 0x21FF, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0x3000, 0x30FF,
                                    0x31F0, 0x31FF, 0xFF01, 0xFF5E, 0};
+// 1.0.4, from the same file: the "fancy" letters of nicknames, after a sample of 223 in-game nicknames of TMX replays
+// (Hebrew, Thai and Devanagari are each in about one name of six) and the blocks such names are made of: Latin
+// Extended-A/B (only what Barlow lacks: the first font wins), IPA, modifier letters, phonetic extensions (small
+// capitals, modifier letters), super/subscripts, Latin Extended-C/D, halfwidth katakana. Not in it: kanji and Hangul
+// (several MB of glyphs; 4 of the 223 names). Merged after all fonts (mergeFallbackExtra), so the glyphs of 1.0.3 keep
+// their place in the atlas and the desktop draws the same pixels.
+const ImWchar kFallbackRangesExtra[] = {0x0100, 0x02FF, 0x0590, 0x05FF, 0x0900, 0x097F, 0x0E00, 0x0E7F, 0x1D00, 0x1DBF,
+                                        0x2070, 0x209F, 0x2C60, 0x2C7F, 0xA720, 0xA7FF, 0xFF61, 0xFF9F, 0};
 const char* const kFallbackFile = "NotoFallback-Subset.ttf";
 
 #ifdef _WIN32
@@ -211,6 +219,26 @@ void mergeFallback(float px) {
     ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg, kFallbackRanges);
 }
 
+// The slots that got the fallback, with their pixel size: mergeFallbackExtra adds the 1.0.4 ranges to them at the end.
+std::vector<std::pair<ImFont*, float>> g_nameSlots;
+
+// Merges kFallbackRangesExtra into the name slots, after every other font. ImGui packs the atlas in the order the fonts
+// were added, so everything before keeps its place (an atlas that moves draws slightly different pixels: other UVs).
+void mergeFallbackExtra() {
+    const void* data = nullptr;
+    int size = 0;
+    if (!bundledData(kFallbackFile, &data, &size)) return;
+    for (const auto& slot : g_nameSlots) {
+        ImFontConfig cfg;
+        cfg.MergeMode = true;
+        cfg.DstFont = slot.first; // not the font added last (ImFontConfig allows it; reloadFonts maps DstFont too)
+        cfg.FontDataOwnedByAtlas = false;
+        cfg.OversampleH = 1;
+        cfg.OversampleV = 1;
+        ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, slot.second, &cfg, kFallbackRangesExtra);
+    }
+}
+
 // One font slot: the first source that exists. Every slot adds exactly one font (the last resort is ImGui's own), so
 // both themes have the same number of fonts in the same order and reloadFonts keeps the ImFont objects.
 // names: the slot shows player names (body, bodyBold, small), so the fallback glyphs go in too. Not the titles, labels and
@@ -218,14 +246,20 @@ void mergeFallback(float px) {
 ImFont* addFirst(std::initializer_list<ImFont* (*)(float)> tries, float px, bool names = false) {
     for (auto t : tries)
         if (ImFont* f = t(px)) {
-            if (names) mergeFallback(px);
+            if (names) {
+                mergeFallback(px);
+                g_nameSlots.emplace_back(f, px);
+            }
             return f;
         }
     ImFontConfig cfg;
     cfg.SizePixels = px;
     ImFont* f = ImGui::GetIO().Fonts->AddFontDefault(&cfg);
     mergeIcons(px);
-    if (names) mergeFallback(px);
+    if (names) {
+        mergeFallback(px);
+        g_nameSlots.emplace_back(f, px);
+    }
     return f;
 }
 
@@ -312,6 +346,7 @@ void addFonts(float scale) {
     g_scale = scale < 0.5f ? 0.5f : scale;
     const float s = g_scale;
     g_oversample = s >= kOneSampleFromScale ? 1 : 2;
+    g_nameSlots.clear();
     // the slots, always in this order: body, bodyBold, title, small, mono, label, display
     if (g_theme == kThemeClassic) {
         // the fonts of 0.3: Segoe UI, the titles in Bahnschrift (the closest Windows font to Barlow Condensed)
@@ -358,6 +393,7 @@ void addFonts(float scale) {
                                     [](float px) { return addSystem("bahnschrift.ttf", px); }, [](float px) { return addSystem("seguisb.ttf", px); }},
                                    44.0f * s);
     }
+    mergeFallbackExtra();
     ImGui::GetIO().FontDefault = g_fonts.body;
 }
 

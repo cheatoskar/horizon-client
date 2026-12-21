@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "horizon_imgui.h" // HZ_ICON_* (after imgui.h)
 #include "horizon_ui/otmf_icons.h"
+#include "horizon_ui/ckui.h"
 
 #ifndef HORIZON_UI_FONT_DIR
 #define HORIZON_UI_FONT_DIR ""
@@ -128,6 +129,22 @@ void frame(float w, float h, bool menu) {
     ImGui::Render();
 }
 
+// Glyphs of player names: Latin Extended (Barlow), then the fallback font: Greek, Cyrillic, symbols, kana, and since
+// 1.0.4 the "fancy" letters of nicknames (IPA, modifier letters, small capitals, super/subscripts, Latin Extended-D,
+// Hebrew, Thai, Devanagari, halfwidth katakana).
+const struct {
+    ImWchar cp;
+    const char* what;
+} kNames[] = {{0x0142, "l with stroke"}, {0x0110, "D with stroke"}, {0x1EA1, "a with dot below"}, {0x0416, "Zhe"},
+              {0x0436, "zhe"},           {0x03A9, "Omega"},         {0x03B1, "alpha"},          {0x2605, "black star"},
+              {0x2660, "spade"},         {0x2192, "arrow right"},   {0x2713, "check mark"},     {0x30C4, "katakana tu"},
+              {0x3042, "hiragana a"},    {0xFF21, "fullwidth A"},   {0x266A, "eighth note"},    {0x0250, "turned a"},
+              {0x0281, "small capital inverted R"}, {0x02B7, "modifier w"}, {0x1D00, "small capital A"},
+              {0x1D2C, "modifier capital A"}, {0x1D43, "modifier a"}, {0x1D9C, "modifier c"}, {0x2093, "subscript x"},
+              {0x207F, "superscript n"}, {0xA730, "small capital F"}, {0xA731, "small capital S"}, {0x05D3, "dalet"},
+              {0x05E7, "qof"}, {0x0E23, "thai ro rua"}, {0x0E2A, "thai so suea"}, {0x093F, "devanagari i sign"},
+              {0x0968, "devanagari two"}, {0xFF6F, "halfwidth small tu"}, {0x2C71, "v with right hook"}};
+
 void testFontsAndFrame() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -150,14 +167,7 @@ void testFontsAndFrame() {
     check(!*HORIZON_UI_FONT_DIR || barlow, "Barlow from the font folder");
     check(!*HORIZON_UI_FONT_DIR || (f.body && f.body->FindGlyphNoFallback(static_cast<ImWchar>(HZ_ICON_LAYOUT_GRID)) != nullptr), "icons merged");
     if (*HORIZON_UI_FONT_DIR) {
-        // player names: Latin Extended (Barlow), Greek and Cyrillic, symbols, kana (the fallback font)
-        const struct {
-            ImWchar cp;
-            const char* what;
-        } kNames[] = {{0x0142, "l with stroke"}, {0x0110, "D with stroke"}, {0x1EA1, "a with dot below"}, {0x0416, "Zhe"},
-                      {0x0436, "zhe"},           {0x03A9, "Omega"},         {0x03B1, "alpha"},          {0x2605, "black star"},
-                      {0x2660, "spade"},         {0x2192, "arrow right"},   {0x2713, "check mark"},     {0x30C4, "katakana tu"},
-                      {0x3042, "hiragana a"},    {0xFF21, "fullwidth A"},   {0x266A, "eighth note"}};
+        // player names (kNames): every glyph in the three fonts that show names
         for (ImFont* slot : {f.body, f.bodyBold, f.small})
             for (const auto& g : kNames) {
                 char what[96];
@@ -254,11 +264,8 @@ struct AtlasInfo {
     int w = 0, h = 0, usedH = 0, glyphs = 0;
     unsigned long long hash = 0; // FNV-1a over the Alpha8 pixels: the same number = the same atlas
     double ms = 0.0;
-    bool names = true; // body, bodyBold and small have the name glyphs of kNameGlyphs
+    bool names = true; // body, bodyBold and small have the name glyphs of kNames
 };
-
-const ImWchar kNameGlyphs[] = {0x0142, 0x0110, 0x1EA1, 0x0416, 0x0436, 0x03A9, 0x03B1, 0x2605,
-                               0x2660, 0x2192, 0x2713, 0x30C4, 0x3042, 0xFF21, 0x266A};
 
 AtlasInfo atlasAt(float scale) {
     ImGuiContext* ctx = ImGui::CreateContext();
@@ -286,8 +293,8 @@ AtlasInfo atlasAt(float scale) {
     for (int i = 0; i < io.Fonts->Fonts.Size; ++i) a.glyphs += io.Fonts->Fonts[i]->Glyphs.Size;
     const Fonts& f = fonts();
     for (ImFont* slot : {f.body, f.bodyBold, f.small})
-        for (ImWchar cp : kNameGlyphs)
-            if (!slot || !slot->FindGlyphNoFallback(cp)) a.names = false;
+        for (const auto& g : kNames)
+            if (!slot || !slot->FindGlyphNoFallback(g.cp)) a.names = false;
     ImGui::DestroyContext(ctx);
     return a;
 }
@@ -310,6 +317,25 @@ void testAtlasSizes() {
     }
 }
 
+// ck::stripCodes: the game's rules for $ codes, UTF-8 kept whole, "fancy" letters outside the BMP turned into letters.
+void testStripCodes() {
+    check(ck::stripCodes("$f00Red$oBold $$5 $l[http://x.y]Link$l $123$h[abc]Help") == "RedBold $5 Link Help", "codes, links");
+    check(ck::stripCodes("$fffA$0g$$$") == "Ag$", "1-digit colour, $ at the end");
+    check(ck::stripCodes("$09BC") == "C", "at most 3 colour digits");
+    // "$f" + subscript x (E2 82 93): the colour stops at the non-hex byte, the x stays whole
+    check(ck::stripCodes("$f\xE2\x82\x93y") == "\xE2\x82\x93y", "colour before a multi-byte letter");
+    // "$" + Thai ro rua (E0 B8 A3): one code, the whole character (before: one byte, the rest drew as \"?\")
+    check(ck::stripCodes("a$\xE0\xB8\xA3" "b") == "ab", "code letter is a whole character");
+    // mathematical bold A (F0 9D 90 80), script small b (F0 9D 92 B7), bold digit 7 (F0 9D 9F 95), bold alpha (F0 9D 9B 82)
+    check(ck::stripCodes("\xF0\x9D\x90\x80\xF0\x9D\x92\xB7\xF0\x9D\x9F\x95") == "Ab7", "math letters and digits");
+    check(ck::stripCodes("\xF0\x9D\x9B\x82") == "\xCE\xB1", "math Greek alpha");
+    // squared A, negative circled B, regional indicators D E (F0 9F 84 B0, F0 9F 85 91, F0 9F 87 A9, F0 9F 87 AA)
+    check(ck::stripCodes("\xF0\x9F\x84\xB0\xF0\x9F\x85\x91\xF0\x9F\x87\xA9\xF0\x9F\x87\xAA") == "ABDE", "enclosed letters");
+    check(ck::stripCodes("\xF0\x9F\x98\x80x") == "\xF0\x9F\x98\x80x", "other characters outside the BMP stay");
+    check(ck::stripCodes("\xFF" "a\xC3") == "\xFF" "a\xC3", "bytes that are not UTF-8 stay");
+    check(ck::plainLetter(0x1D455) == 'h' && ck::plainLetter(0x1D7FF) == '9' && ck::plainLetter(0x1F600) == 0, "plainLetter");
+}
+
 // otmf_icons.h (OpenTMF names) has the same values as the HZ_ICON_* list; tools/gen_otmf_icons.py --check compares all.
 void testOtmfIcons() {
     check(OTMF_ICON_SETTINGS == HZ_ICON_SETTINGS && std::string(OTMF_ICON_SETTINGS_U8) == HZ_ICON_SETTINGS_U8, "otmf icon: settings");
@@ -326,6 +352,7 @@ int main() {
     testAnchor();
     testProductName();
     testToastQueue();
+    testStripCodes();
     testFontsAndFrame();
     testAtlasSizes();
     testOtmfIcons();

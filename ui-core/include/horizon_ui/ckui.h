@@ -1307,23 +1307,91 @@ inline std::string urlEscape(const std::string& s) {
     }
     return o;
 }
-// Nadeo formatting codes removed ("$o$fffName" -> "Name").
+// The plain letter (or digit) behind a "fancy" character outside the Basic Multilingual Plane, 0 for any other.
+// Dear ImGui here has 16-bit characters (no IMGUI_USE_WCHAR32: that would change the ImGui layout plugins share), so
+// it can only draw these as "?". Player names use them a lot: Mathematical Alphanumeric Symbols (bold, script, fraktur,
+// double-struck... A-Z, a-z, Greek, 0-9) and the parenthesized, squared and negative letters and regional indicators of
+// Enclosed Alphanumeric Supplement. The same as Unicode's compatibility mapping (NFKC) where it has one.
+inline unsigned plainLetter(unsigned cp) {
+    if (cp >= 0x1D400 && cp <= 0x1D6A3) {
+        const unsigned i = (cp - 0x1D400) % 52;
+        return i < 26 ? 'A' + i : 'a' + (i - 26);
+    }
+    if (cp == 0x1D6A4) return 0x0131; // dotless i
+    if (cp == 0x1D6A5) return 0x0237; // dotless j
+    if (cp >= 0x1D6A8 && cp <= 0x1D7C9) {
+        static const unsigned short kGreek[58] = {
+            0x0391, 0x0392, 0x0393, 0x0394, 0x0395, 0x0396, 0x0397, 0x0398, 0x0399, 0x039A, 0x039B, 0x039C, 0x039D, 0x039E, 0x039F,
+            0x03A0, 0x03A1, 0x0398, 0x03A3, 0x03A4, 0x03A5, 0x03A6, 0x03A7, 0x03A8, 0x03A9, 0x2207, 0x03B1, 0x03B2, 0x03B3, 0x03B4,
+            0x03B5, 0x03B6, 0x03B7, 0x03B8, 0x03B9, 0x03BA, 0x03BB, 0x03BC, 0x03BD, 0x03BE, 0x03BF, 0x03C0, 0x03C1, 0x03C2, 0x03C3,
+            0x03C4, 0x03C5, 0x03C6, 0x03C7, 0x03C8, 0x03C9, 0x2202, 0x03B5, 0x03B8, 0x03BA, 0x03C6, 0x03C1, 0x03C0};
+        return kGreek[(cp - 0x1D6A8) % 58];
+    }
+    if (cp >= 0x1D7CE && cp <= 0x1D7FF) return '0' + (cp - 0x1D7CE) % 10;
+    if (cp >= 0x1F100 && cp <= 0x1F10A) return cp == 0x1F100 ? '0' : '0' + (cp - 0x1F101); // 0. 0, 1, .. 9,
+    const unsigned letters[] = {0x1F110, 0x1F130, 0x1F150, 0x1F170, 0x1F1E6}; // (A) [A] negative circled / squared, regional
+    for (unsigned first : letters)
+        if (cp >= first && cp < first + 26) return 'A' + (cp - first);
+    return 0;
+}
+
+// Nadeo formatting codes removed ("$o$fffName" -> "Name"), the same rules as the game: $$ is a $, $ + 1..3 hex digits a
+// colour, $l / $h / $p with an optional [link] (the link is not shown), any other character after $ one code. Keeps the
+// UTF-8 whole (a code never cuts a character in half: that drew as "?"), and turns the characters plainLetter knows
+// into their letter. Bytes that are not UTF-8 stay as they are.
 inline std::string stripCodes(const std::string& in) {
+    auto hex = [](char h) { return (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'); };
+    // length of the UTF-8 sequence at i (1 for ASCII and for bytes that do not start a whole sequence)
+    auto seqLen = [&in](size_t i) -> size_t {
+        const unsigned char b = static_cast<unsigned char>(in[i]);
+        const size_t n = b >= 0xF0 && b <= 0xF4 ? 4 : b >= 0xE0 ? 3 : b >= 0xC2 && b < 0xE0 ? 2 : 1;
+        if (n == 1 || i + n > in.size()) return 1;
+        for (size_t k = 1; k < n; k++)
+            if ((static_cast<unsigned char>(in[i + k]) & 0xC0u) != 0x80u) return 1;
+        return n;
+    };
     std::string out;
-    for (size_t i = 0; i < in.size(); i++) {
+    out.reserve(in.size());
+    const size_t n = in.size();
+    for (size_t i = 0; i < n;) {
         if (in[i] != '$') {
-            out += in[i];
+            const size_t len = seqLen(i);
+            unsigned plain = 0;
+            if (len == 4) {
+                const unsigned cp = (static_cast<unsigned>(in[i] & 0x07) << 18) | (static_cast<unsigned>(in[i + 1] & 0x3F) << 12) |
+                                    (static_cast<unsigned>(in[i + 2] & 0x3F) << 6) | static_cast<unsigned>(in[i + 3] & 0x3F);
+                plain = plainLetter(cp);
+            }
+            if (plain < 0x80 && plain) {
+                out += static_cast<char>(plain);
+            } else if (plain) { // Greek, dotless i/j, nabla, partial differential: two or three bytes
+                if (plain < 0x800) {
+                    out += static_cast<char>(0xC0 | (plain >> 6));
+                } else {
+                    out += static_cast<char>(0xE0 | (plain >> 12));
+                    out += static_cast<char>(0x80 | ((plain >> 6) & 0x3F));
+                }
+                out += static_cast<char>(0x80 | (plain & 0x3F));
+            } else {
+                out.append(in, i, len);
+            }
+            i += len;
             continue;
         }
-        if (i + 1 >= in.size()) break;
-        const char c = in[i + 1];
-        if (c == '$') {
+        if (i + 1 >= n) break; // a $ at the very end
+        const char d = in[i + 1];
+        if (d == '$') {
             out += '$';
-            i++;
-        } else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-            i += 3 < in.size() - i ? 3 : in.size() - i - 1;
+            i += 2;
+        } else if (hex(d)) {
+            size_t k = 1;
+            while (k < 3 && i + 1 + k < n && hex(in[i + 1 + k])) k++;
+            i += 1 + k;
+        } else if ((d == 'l' || d == 'L' || d == 'h' || d == 'H' || d == 'p' || d == 'P') && i + 2 < n && in[i + 2] == '[') {
+            const size_t close = in.find(']', i + 3);
+            i = close == std::string::npos ? n : close + 1;
         } else {
-            i++;
+            i += 1 + seqLen(i + 1); // one code, a whole character
         }
     }
     return out;
