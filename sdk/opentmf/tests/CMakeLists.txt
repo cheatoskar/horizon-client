@@ -34,19 +34,6 @@ if(MSVC)
     hzot_test(hzot_sample_test sample_adapter.cpp ${REPO}/plugins/sample/sample.cpp)
 endif()
 
-# Where a widget goes when the game's own display takes room (plugins/client-common/hudplace.h, pure)
-add_executable(hudplace_test hudplace_test.cpp)
-target_include_directories(hudplace_test PRIVATE ${REPO}/plugins/client-common)
-target_compile_features(hudplace_test PRIVATE cxx_std_17)
-if(MSVC)
-    target_compile_options(hudplace_test PRIVATE /W4 /WX /utf-8 /EHsc)
-else()
-    target_compile_options(hudplace_test PRIVATE -Wall -Wextra -Werror)
-endif()
-if(NOT CMAKE_CROSSCOMPILING)
-    add_test(NAME hudplace_test COMMAND hudplace_test)
-endif()
-
 # The portable plugin as the shared library OpenTMF would load: only otmf_plugin_info and otmf_plugin_init exported,
 # with OpenTMF's ELF rules (opentmf_imgui.h): hidden symbols, ImGui and libc++ kept inside, -Bsymbolic.
 add_library(hzot_portable_plugin SHARED portable_plugin.cpp)

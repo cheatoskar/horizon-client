@@ -129,9 +129,6 @@ with a fake OpenTMF host:
 - `hzot_portable_test`: a portable plugin through every mapped part (events, panel, toast, hotkey, style, game info,
   settings, the guard after an exception). Runs on Windows x64; compiles and links for Android arm64 and x86_64
   (NDK clang).
-- `hudplace_test`: `plugins/client-common/hudplace.h`, the place of a widget the player has not moved when the game's own
-  display takes room. Pure and not connected: OpenTMF's call that reports those areas is not decided yet. Without areas it
-  gives ui-core's places (`panels.cpp`, `slotPlace`).
 - `hzot_sample_test`: `plugins/sample/sample.cpp` unchanged. MSVC x64 only (the sample uses `localtime_s`).
 
 ```
