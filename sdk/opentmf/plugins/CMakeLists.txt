@@ -65,7 +65,8 @@ function(otmf_plugin id dir)
                           LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/${id} RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/${id})
     if(NOT WIN32)
         set_target_properties(${lib} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-        target_link_options(${lib} PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic
+        # -s: no debug info or symbol table in the shipped .so (libscripts.so was 20 MB with it)
+        target_link_options(${lib} PRIVATE -s -Wl,--exclude-libs,ALL -Wl,-Bsymbolic
             -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/otmf_exports.map)
     endif()
     add_custom_command(TARGET ${lib} POST_BUILD
