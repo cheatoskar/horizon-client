@@ -11,7 +11,7 @@ and x64, Linux and Android arm64 (CMake). MIT licence (`LICENSE`); the fonts kee
 ## Where it lives and why
 
 I keep it as the folder `ui-core/` of the horizon-client repo, released with tags `ui-core-vX.Y.Z`
-(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; see `CHANGELOG.md`), and not as a repo of its own:
+(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; `1.0.3` a smaller atlas at high scale; see `CHANGELOG.md`), and not as a repo of its own:
 
 - Horizon Client is the only place it is developed and tested today: the previews (`tests\ui_preview_standalone.cmd`,
   `tests\plugin_preview.cmd`), the host test with real screenshots and the plugin previews all run against it. A second
@@ -95,6 +95,9 @@ copied between Horizon and OpenTMF looks the same: `ui.theme`, `ui.content_scale
   and labels: each font with the fallback adds about 2 MB to the atlas). No kanji (a full set is several MB); a name
   with kanji, Arabic, Hebrew, Thai or Korean still shows `?` for those characters. A host without the file loses only
   these glyphs.
+- Atlas size (Stadium, no system fonts, one byte per pixel): 2048 x 2048 at scale 1, 1024 x 2048 at 1.25, 2048 x 2048 at
+  1.67, 2048 x 4096 at 2.5. From scale 1.25 the glyphs have one sample per pixel instead of 2 x 2; `tests/ui_core_tests.cpp`
+  prints the sizes and fails above 2048 x 4096.
 - `lucide-subset.ttf`: a subset of Lucide 1.62.0 made by `tools/make_icon_font.py` (repo root), ISC
   (`LICENSE-Lucide.txt`). The codepoints are the `HZ_ICON_*` of `include/horizon_imgui.h`.
 

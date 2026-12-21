@@ -135,10 +135,16 @@ bool bundledData(const char* file, const void** data, int* size) {
 void mergeIcons(float px);
 void mergeFallback(float px);
 
+// Samples per pixel (each axis) for the text and icon glyphs. 2 below scale 1.25, 1 from there: at that size the extra
+// samples are not visible, and 2 x 2 makes the atlas four times larger (phones at scale 2.5: 4096 x 8192 instead of
+// 2048 x 4096). Below the threshold the atlas stays byte for byte as in 1.0.2 (desktop 1080p and 1440p).
+const float kOneSampleFromScale = 1.25f;
+int g_oversample = 2; // set by addFonts from the scale
+
 ImFontConfig textConfig() {
     ImFontConfig cfg;
-    cfg.OversampleH = 2;
-    cfg.OversampleV = 2;
+    cfg.OversampleH = g_oversample;
+    cfg.OversampleV = g_oversample;
     return cfg;
 }
 
@@ -185,8 +191,8 @@ void mergeIcons(float px) {
     cfg.PixelSnapH = true;
     cfg.GlyphMinAdvanceX = px;
     cfg.GlyphOffset.y = static_cast<float>(static_cast<int>(px * 0.28f + 0.5f)); // lowers the icons onto the text's centre line (tuned in the UI preview)
-    cfg.OversampleH = 2;
-    cfg.OversampleV = 2;
+    cfg.OversampleH = g_oversample;
+    cfg.OversampleV = g_oversample;
     ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<void*>(data), size, px, &cfg,
                                                reinterpret_cast<const ImWchar*>(kIconRanges));
 }
@@ -305,6 +311,7 @@ namespace {
 void addFonts(float scale) {
     g_scale = scale < 0.5f ? 0.5f : scale;
     const float s = g_scale;
+    g_oversample = s >= kOneSampleFromScale ? 1 : 2;
     // the slots, always in this order: body, bodyBold, title, small, mono, label, display
     if (g_theme == kThemeClassic) {
         // the fonts of 0.3: Segoe UI, the titles in Bahnschrift (the closest Windows font to Barlow Condensed)

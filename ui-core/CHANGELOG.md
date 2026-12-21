@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.3
+
+- Smaller font atlas at high scale (phones): from scale 1.25 the fonts are rasterised with one sample per pixel
+  (oversampling 1 x 1 instead of 2 x 2). At that size the extra samples are not visible, and they made the atlas four
+  times larger. Same glyphs as 1.0.2, player names included. Stadium theme without system fonts, Alpha8:
+
+  | Scale | 1.0.2 | 1.0.3 |
+  |---|---|---|
+  | 1.0 (desktop 1080p) | 2048 x 2048, 4 MB | unchanged, the same bytes |
+  | 1.2 (desktop 1440p) | 2048 x 4096, 8 MB | unchanged |
+  | 1.25 (phone, 1080p) | 2048 x 4096, 8 MB | 1024 x 2048, 2 MB |
+  | 1.67 (phone, 1440p) | 2048 x 4096, 8 MB | 2048 x 2048, 4 MB |
+  | 1.8 (desktop 2160p) | 4096 x 4096, 16 MB | 2048 x 2048, 4 MB |
+  | 2.5 (phone, 2160p) | 4096 x 8192, 32 MB | 2048 x 4096, 8 MB |
+
+  Below 1.25 nothing changes: the Horizon Client at 1080p and 1440p draws the same pixels as with 1.0.2.
+- `tests/ui_core_tests.cpp` builds the atlas at these scales, prints size, glyph count and a hash of the pixels, and
+  fails when an atlas is larger than 2048 x 2048 at scale 1 or 2048 x 4096 above, or a name glyph is missing.
+
 ## 1.0.2
 
 - Player names: the fonts now take Latin Extended-B, Vietnamese and the rest of what Barlow has (before: Latin-1 and

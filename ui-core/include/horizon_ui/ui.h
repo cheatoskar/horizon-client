@@ -38,7 +38,8 @@ struct Fonts {
     ImFont* display = nullptr;  // big titles: Barlow Condensed ExtraBold Italic ~44 px / Segoe UI Bold ~30 px
 };
 // Adds the theme's fonts to the current context's atlas (call once, before the backend builds the atlas).
-// scale: 1.0 at 1080p window height (host passes clamp(height/1080, 1, 2)).
+// scale: 1.0 at 1080p window height (host passes clamp(height/1080, 1, 2)). From scale 1.25 the glyphs get one sample
+// per pixel instead of 2 x 2 (atlas at 2.5: 2048 x 4096 instead of 4096 x 8192); below that the atlas is as in 1.0.2.
 void loadFonts(float scale);
 // Builds the fonts again (a new scale or theme) between two frames. The ImFont objects stay the same (plugins keep
 // the pointers from HorizonStyle); the caller drops the backend's font texture so it is made again.
