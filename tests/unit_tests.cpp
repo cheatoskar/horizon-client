@@ -2916,6 +2916,25 @@ static void testReaders() {
     f.put32(dmenu + 0xb0, 0);
     f.put32(main + 0x98, 1); // back to the track browser
     CHECK(readScreen(f, app, names.global, &sc) && sc.kind == Kind::Maps && sc.frameName == "FramePlayChallenge2");
+    // the loading screen: the menu and its frame stay, the list is not on screen
+    CHECK(!sc.loading && listShown(sc) == Kind::Maps); // no load progress object yet
+    const uintptr_t progress = f.alloc(0x50);
+    f.put32(app + 0x70, static_cast<uint32_t>(progress));
+    CHECK(readScreen(f, app, names.global, &sc) && !sc.loading && listShown(sc) == Kind::Maps);
+    f.put32(progress + 0x2c, 1); // a track started from the list
+    CHECK(readScreen(f, app, names.global, &sc) && sc.loading && sc.kind == Kind::Maps && listShown(sc) == Kind::None);
+    f.put32(progress + 0x2c, 2); // loaded, the screen still in front
+    CHECK(readScreen(f, app, names.global, &sc) && listShown(sc) == Kind::None);
+    f.put32(progress + 0x2c, 7); // not a value of the game: the list as before
+    CHECK(readScreen(f, app, names.global, &sc) && listShown(sc) == Kind::Maps);
+    f.put32(progress + 0x2c, 0); // back in the replay list, the last map still set
+    f.put32(app + 0x198, static_cast<uint32_t>(f.alloc(0x40)));
+    f.put32(main + 0x98, 2);
+    CHECK(readScreen(f, app, names.global, &sc) && listShown(sc) == Kind::Replays);
+    f.put32(progress + 0x2c, 1); // a replay or a video export started from there
+    CHECK(readScreen(f, app, names.global, &sc) && listShown(sc) == Kind::None);
+    f.put32(progress + 0x2c, 0);
+    f.put32(main + 0x98, 1);
     f.put32(app + 0xc8, 2); // a second menu on screen
     f.put32(shown + 4, static_cast<uint32_t>(dmenu));
     CHECK(readScreen(f, app, names.global, &sc) && sc.dialog);

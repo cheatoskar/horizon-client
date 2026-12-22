@@ -1077,7 +1077,7 @@ void browserSearchFrame() {
         HLOG("browser search: menu frame %s%s", sc.frameName.empty() ? "(no name)" : sc.frameName.c_str(),
              sc.kind == Kind::Maps ? " (track list)" : sc.kind == Kind::Replays ? " (replay list)" : "");
     }
-    const Kind shown = sc.mainShown && !sc.dialog ? sc.kind : Kind::None;
+    const Kind shown = listShown(sc);
     if (shown != Kind::None) logLayout(sc);
     if (shown == Kind::Replays) samplePicker();
     // the screen check above is the real one (the main menu shows the list, nothing in front); the game state only

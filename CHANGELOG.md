@@ -8,6 +8,7 @@
 - **First-start screen: Start is always inside the window (all games).** On a small window (1280x720 on a 1080p monitor, 1600x900 on a 1440p one) Start was below the edge, and the screen came back with every press of the menu key. The cards get smaller now, or scroll.
 - **Fullscreen menu: widgets no longer take its clicks (all games).** WR Hunter's splits lay over the close button and the mod list, so the switches there took no click. While the menu is open the widgets are behind it now; move them with **Layout** in the bar at the top. The menu as a window is as before.
 - **Tabs keep their names.** A page's tab no longer gets "(window)" added while its panel is a window, which cut the names off in WR Hunter.
+- **The search bar leaves with the list (TMNF, TMUF).** Starting a video export, a replay or a track from its list left the search bar on the loading screen until the game was through with it. It goes when the loading screen comes.
 - **Less memory at a large UI scale.** The font texture is a quarter to half the size from scale 1.25 on.
 - **Horizon Scripts 0.2.3:** scripts that pass a `bool` or a small number to the game's functions crashed in builds made with clang. The Horizon builds are made with MSVC and never had it. The empty Scripts page links to the guide on GitHub (it named a file that is not in the package), and the scripts folder is shown without a doubled separator at its end (OpenTMF: `/\`).
 - The menu's own code moved to `ui-core/`, so that OpenTMF can use the same menu. No change to look or settings.
