@@ -96,6 +96,7 @@ struct HostPanel {
     int slotFrames = 0;             // > 0: being put into its slot (the size is known after a frame or two)
     int anchorFrames = 0;           // > 0: placed from its anchor (again once its size is known)
     float placedW = 0, placedH = 0; // the size it was placed from its anchor with
+    bool overMenu = false;          // popped out while the menu is open: stays above it until the menu closes
     bool userDrag = false;          // the player holds the mouse on it (menu open): moves and sizes are saved
     float lastW = 0, lastH = 0;     // size drawn last frame
     bool shown = false, shownLast = false;
@@ -836,6 +837,8 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         if (offMap(q, menuOpen, f.layout, true)) continue; // a race widget outside a map
         if (q.keepOpen && q.minimized) continue; // drawn as an edge icon
         const bool widget = isWidget(q);
+        if (!menuOpen) q.overMenu = false;
+        else if (!widget) q.overMenu = true; // Keep open ticked on it: it does not vanish under the menu that moment
         const bool hud = widget && (q.flags & HORIZON_PANEL_HUD);
         // No title bar in either state: with one only while the menu is open, every widget grew by the bar's
         // height and its content jumped down when the menu opened. With the menu open it moves by dragging
@@ -957,6 +960,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         if (hud && bare(q)) ImGui::PopStyleVar(2);
         ImGui::PopStyleVar(square ? 2 : 1);
         if (themedBox) ImGui::PopStyleColor();
+        if (menuOpen && widget && !q.overMenu) ui::detail::widgetUnderMenu(ImGui::GetCurrentWindow());
         if (begun) {
             drawBody(q, autoSize);
             if (menuOpen && ImGui::BeginPopupContextWindow("##panel_options")) {

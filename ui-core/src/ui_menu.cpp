@@ -4,8 +4,10 @@
 #include "horizon_ui/ui_common.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // the windows' order (HUD under the fullscreen menu)
 #include "horizon_imgui.h" // HZ_ICON_*
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -76,6 +78,53 @@ bool startsWith(const std::string& s, const char* prefix) {
 bool pointerOverAnyWindow() {
     return ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByPopup |
                                   ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+}
+
+// The fullscreen menu covers the race's HUD: the host's widgets and the windows a plugin draws for the race itself (TMVS'
+// split times). At their default places they lay over the mod list and the close button and took the clicks there. They
+// are moved in layout mode. Order, back to front: HUD, glass, menu, then what is opened on purpose (popped-out panels,
+// free plugin windows). The menu as a window leaves the race visible beside it: there the HUD stays above, as before.
+struct MenuCover {
+    int frame = -10;             // the ImGui frame the fullscreen menu was drawn in
+    ImGuiWindow* glass = nullptr; // valid in that frame
+    std::vector<ImGuiID> lowered; // windows put under it, to come back above the window menu
+};
+MenuCover g_cover;
+
+void lower(ImGuiWindow* w) {
+    w = w->RootWindow;
+    if (std::find(g_cover.lowered.begin(), g_cover.lowered.end(), w->ID) == g_cover.lowered.end()) g_cover.lowered.push_back(w->ID);
+    if (ImGui::FindWindowDisplayIndex(w) > ImGui::FindWindowDisplayIndex(g_cover.glass)) ImGui::BringWindowToDisplayBehind(w, g_cover.glass);
+}
+
+// A window a plugin drew this frame, before the menu, that is there to be looked at: no title bar, and it never takes the
+// focus or the mouse. Horizon's own windows are not meant (the bar).
+bool pluginHud(const ImGuiWindow* w) {
+    return w->Active && w->LastFrameActive == ImGui::GetFrameCount() && w->RootWindow == w && (w->Flags & ImGuiWindowFlags_NoTitleBar) &&
+           (w->Flags & (ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoMouseInputs)) &&
+           !(w->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_Modal)) &&
+           std::strncmp(w->Name, "##horizon_", 10) != 0 && std::strncmp(w->Name, "##hz", 4) != 0;
+}
+
+// After the Begin of the fullscreen menu (or the first-start screen): the glass right under it, the HUD under the glass.
+void coverHud(ImGuiWindow* glass) {
+    ImGui::BringWindowToDisplayBehind(glass, ImGui::GetCurrentWindow());
+    g_cover.frame = ImGui::GetFrameCount();
+    g_cover.glass = glass;
+    std::vector<ImGuiWindow*> hud;
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+        if (pluginHud(w)) hud.push_back(w);
+    for (ImGuiWindow* w : hud) lower(w);
+}
+
+// After the Begin of the menu as a window: what the fullscreen menu covered is above it again.
+void uncoverHud() {
+    ImGuiWindow* menu = ImGui::GetCurrentWindow();
+    for (ImGuiID id : g_cover.lowered) {
+        ImGuiWindow* w = ImGui::FindWindowByID(id);
+        if (w && ImGui::FindWindowDisplayIndex(w) < ImGui::FindWindowDisplayIndex(menu)) ImGui::BringWindowToDisplayBehind(menu, w);
+    }
+    g_cover.lowered.clear();
 }
 
 // The theme's segmented control (ckui: slanted boxes in Stadium, a sunken strip in Exchange). Returns the (new) selection.
@@ -1640,9 +1689,9 @@ void drawPage(const Model& model, const Actions& actions, float height) {
 // Background (General). Fullscreen: over the whole screen. Window (ca..cb, corners cr): the game stays sharp around the
 // card under a light dim; Stadium's card is glass too (the blurred game inside it, the same tint), Exchange and Classic
 // draw their own card. Without the blur the tint is darker, so the menu stays readable.
-void drawGlass(const Model& model, float eased, bool full, ImVec2 ca, ImVec2 cb, float cr) {
+// Returns the glass' window when fullscreen: the HUD lies under it (coverHud), so it needs a place in the windows' order.
+ImGuiWindow* drawGlass(const Model& model, float eased, bool full, ImVec2 ca, ImVec2 cb, float cr) {
     const Tokens& t = tokens();
-    ImDrawList* bg = ImGui::GetBackgroundDrawList();
     const ImVec2 d = ImGui::GetIO().DisplaySize;
     const bool blur = model.blur && model.blurTex != 0;
     const float level = t.menuTint.a;
@@ -1650,15 +1699,29 @@ void drawGlass(const Model& model, float eased, bool full, ImVec2 ca, ImVec2 cb,
     auto tint = [&](float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(t.menuTint.r, t.menuTint.g, t.menuTint.b, std::min(0.97f, a) * eased)); };
     const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(255.0f * eased));
     if (full) {
-        if (blur) bg->AddImage(static_cast<ImTextureID>(model.blurTex), ImVec2(0.0f, 0.0f), d, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), white);
-        bg->AddRectFilled(ImVec2(0.0f, 0.0f), d, tint(glassA));
-        return;
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(d);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::Begin("##horizon_glass", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGui::PopStyleVar();
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        ImDrawList* dl = window->DrawList;
+        dl->PushClipRectFullScreen();
+        if (blur) dl->AddImage(static_cast<ImTextureID>(model.blurTex), ImVec2(0.0f, 0.0f), d, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), white);
+        dl->AddRectFilled(ImVec2(0.0f, 0.0f), d, tint(glassA));
+        dl->PopClipRect();
+        ImGui::End();
+        return window;
     }
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
     bg->AddRectFilled(ImVec2(0.0f, 0.0f), d, tint(level * 0.45f));
-    if (!stadium() || d.x <= 0.0f || d.y <= 0.0f) return;
+    if (!stadium() || d.x <= 0.0f || d.y <= 0.0f) return nullptr;
     if (blur)
         bg->AddImageRounded(static_cast<ImTextureID>(model.blurTex), ca, cb, ImVec2(ca.x / d.x, ca.y / d.y), ImVec2(cb.x / d.x, cb.y / d.y), white, cr);
     bg->AddRectFilled(ca, cb, tint(glassA), cr);
+    return nullptr;
 }
 
 // ---- Stadium: header with round tabs, lists, footer -------------------------------------------------
@@ -2066,7 +2129,7 @@ void setRect(float (&r)[4], float x, float y, float w, float h) {
 
 // The first-start screen: theme and menu as cards (both switch at once), then Start. Start stands at the bottom of the
 // window at every size; the cards above it get smaller on a small window and scroll when even that is not enough.
-void drawWelcome(const Model& model, const Actions& actions, bool* open, float eased) {
+void drawWelcome(const Model& model, const Actions& actions, bool* open, float eased, ImGuiWindow* glass) {
     (void)open;
     const float s = scale();
     const Fonts& f = fonts();
@@ -2081,6 +2144,7 @@ void drawWelcome(const Model& model, const Actions& actions, bool* open, float e
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (glass) coverHud(glass);
     const float padX = std::min(80.0f * s, d.x * 0.06f), padY = std::min(56.0f * s, d.y * 0.06f);
     const float shift = (1.0f - eased) * 12.0f * s;
     // Start's place first: the cards get the room above it
@@ -2171,6 +2235,12 @@ void drawWelcome(const Model& model, const Actions& actions, bool* open, float e
 
 } // namespace
 
+namespace detail {
+void widgetUnderMenu(ImGuiWindow* widget) {
+    if (widget && g_cover.frame == ImGui::GetFrameCount()) lower(widget);
+}
+} // namespace detail
+
 void showPluginPage(const std::string& id) {
     g.sel = "plugin:" + id;
     g.narrowPage = true;
@@ -2198,7 +2268,7 @@ void drawMenu(const Model& model, const Actions& actions, bool* open) {
     const Tokens& t = tokens();
     ImGuiIO& io = ImGui::GetIO();
     const int frame = ImGui::GetFrameCount();
-    if (frame > g.lastFrame + 1) { // just opened
+    if (frame > g.lastFrame + 1 || frame < g.lastFrame) { // just opened (a lower number: a new ImGui context)
         g.openedAt = ImGui::GetTime();
         g.captureHandle = 0;
     }
@@ -2213,8 +2283,8 @@ void drawMenu(const Model& model, const Actions& actions, bool* open) {
     const float eased = 1.0f - (1.0f - appear) * (1.0f - appear);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, eased);
 
-    // The glass: the blurred game and the tint, in the background draw list (under every window; a window for it ended
-    // up above the panel and darkened the menu itself). The style alpha does not reach a draw list: faded by hand.
+    // The glass: the blurred game and the tint. Window menu: in the background draw list, under every window. Fullscreen:
+    // a window right under the menu's (coverHud keeps the order). The style alpha does not reach a draw list: faded by hand.
     // A lower menu opacity (General) lightens the tint and the menu's own ground, else the game would stay hidden.
     const int menuOpacity = std::max(50, std::min(100, model.menuOpacity));
     g.menuAlpha = std::min(1.0f, static_cast<float>(menuOpacity) / 94.0f);
@@ -2230,11 +2300,11 @@ void drawMenu(const Model& model, const Actions& actions, bool* open) {
         ph = std::floor(disp.y * share);
         pos = ImVec2(std::floor((disp.x - pw) * 0.5f), std::floor((disp.y - ph) * 0.5f + yOffset));
     }
-    drawGlass(model, eased, full, pos, ImVec2(pos.x + pw, pos.y + ph), t.radiusLg * s);
+    ImGuiWindow* glass = drawGlass(model, eased, full, pos, ImVec2(pos.x + pw, pos.y + ph), t.radiusLg * s);
 
     ImVec2 wpos(0.0f, 0.0f), wsize(0.0f, 0.0f);
     if (model.welcome) {
-        drawWelcome(model, actions, open, eased);
+        drawWelcome(model, actions, open, eased, glass);
         wsize = disp;
     } else {
         g_metrics.menuW = pw;
@@ -2254,6 +2324,8 @@ void drawMenu(const Model& model, const Actions& actions, bool* open) {
                                             ImGuiWindowFlags_NoScrollWithMouse |
                                             ImGuiWindowFlags_NoBringToFrontOnFocus; // popped-out panel windows stay above it
         ImGui::Begin("##horizon_panel", nullptr, panelFlags);
+        if (glass) coverHud(glass);
+        else uncoverHud();
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
 

@@ -16,6 +16,9 @@ namespace horizon {
 namespace ui {
 namespace detail {
 
+// panels.cpp hands over each widget's window: while the fullscreen menu is open it lies under it (ui_menu.cpp).
+void widgetUnderMenu(ImGuiWindow* widget);
+
 // The theme as ckui's look (uiStyle(): the tokens, scaled, with the fonts).
 inline ck::Look look() { return ck::look(uiStyle()); }
 // Exchange and Classic: the menu is a card with the sidebar, rounded shapes (Stadium: round tabs, bars, square).
