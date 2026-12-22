@@ -13,7 +13,10 @@ The Horizon files are built on my PC, because that is the build I tested in the 
 4. TMLoader update server: `python tools/modloader_index.py --out modloader --changelog notes.txt`. It adds the version to
    `modloader/index.json` (older ones stay) and writes `modloader/files/<version>/`. Commit it on the release branch.
    `python -I tools/test_modloader_index.py --live` checks the format against TM Vibrant Shaders' published index.
-5. Pull request. The workflow "opentmf" has to be green. Merge. From then on TMLoader offers the version.
+5. If `ui-core/VERSION` is new: when everything of step 3 has passed, tag the commit it was tested on (`ui-core-vX.Y.Z`) and push the
+   tag before any pull request that names it runs. OpenTMF copies `ui-core/` from the tag, TM Vibrant Shaders' workflow checks out a tag
+   (`HORIZON_CLIENT_REF`). Merge the pull request here with a merge commit, not a squash, so the tagged commit stays in `main`.
+6. Pull request. The workflow "opentmf" has to be green. Merge. From then on TMLoader offers the version.
 
 ## The release
 

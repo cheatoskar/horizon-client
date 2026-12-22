@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.6
 
 - First-start screen: Start always stands at the bottom of the window. On a small window (1280x720 on a 1080p monitor,
   1600x900 on a 1440p one) the cards took two rows and pushed Start below the edge; Esc closed the screen, but it came

@@ -12,6 +12,8 @@ In-game menu and mod loader for TrackMania Nations ESWC, Sunrise and Original, a
 - **Plugins for OpenTMF.** Input Display, WR Hunter, TMX Browser and Horizon Scripts run in OpenTMF 0.4.0 on Windows, Linux and Android.
 - **Names with other letters.** Greek, Cyrillic, Hebrew, Thai, Japanese kana, symbols and "fancy" letters in player and map names. Chinese characters and Hangul are still missing.
 - **Fix: switching a plugin off and on again.** WR Hunter and Horizon Scripts stayed on the old map if you had changed it in between.
+- **Small windows:** the Start button of the first-start screen is always inside the window. Before, you could not get past that screen.
+- **Fullscreen menu:** widgets no longer lie over it and take its clicks. Move them with *Layout* in the bar at the top.
 - **Tabs keep their names** while their panel is open as a window.
 - **Less memory** at a large UI scale.
 
