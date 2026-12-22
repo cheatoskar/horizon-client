@@ -590,7 +590,7 @@ Scripts run on the game's main thread, inside the game's process, so everything 
 
 | Limit | Value |
 |---|---|
-| Time per callback | 25 ms by default. `Main()` and global initialisers get 4 times that. Set in the plugin's Options tab, "Time limit per call", 5 to 200 ms. |
+| Time per callback | 25 ms by default. `Main()` and global initialisers get 4 times that. Set in the plugin's Options tab, "Time limit per call", 5 to 200 ms. It is real time, not the script's own computing time: on a very busy PC a harmless script can be stopped (see the [roadmap](roadmap.md#phase-2-scripts-horizon-scripts-plugin)). |
 | Over the limit | The call is aborted and the script is "Suspended". |
 | Script exception | "Stopped". This includes a missing permission, a bad `UI::` use, a null handle, an array index out of range, and a crash inside a call. |
 | Restart | A Suspended or Stopped script stays loaded but is not called again until you save a file or press Reload. |
