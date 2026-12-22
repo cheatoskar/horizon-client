@@ -1,7 +1,7 @@
 {
   "id": "scripts",
   "name": "Horizon Scripts",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "dll": "scripts.dll",
   "games": [
     "eswc",

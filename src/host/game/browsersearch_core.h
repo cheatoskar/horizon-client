@@ -492,9 +492,26 @@ struct Screen {
     Kind kind = Kind::None;
     bool dialog = false;    // a dialog (or a second menu) is in front of the main menu
     bool mainShown = false; // the main menu is on screen
+    bool loading = false;   // the game's loading screen covers it (the menu and its frame stay as they were)
     uintptr_t menus = 0, dialogs = 0, frame = 0;
     std::string frameName; // the shown frame's name ("" when it has none)
 };
+
+// CGameLoadProgress (CGameApp.LoadProgress, app+0x70): +0x2c is 0 without a loading screen, 1 while it loads
+// (CGameCtnLoadProgress::Start: TMNF 0x72aab0, TMUF 0x72a970), 2 once it is done and still in front (0x6ef4f0, 0x6ef400);
+// Stop (0x72a5b0, 0x72a470) sets 0 again, and Start does nothing before that. The game state can't say it: it is
+// Loading too when a race was left for the list and its map is still set.
+constexpr uint32_t kAppLoadProgress = 0x70;
+constexpr uint32_t kLoadProgressState = 0x2c;
+
+inline bool loadingScreen(Mem& m, uintptr_t app) {
+    uint32_t progress = 0, state = 0;
+    return m.read32(app + kAppLoadProgress, &progress) && progress >= 0x10000 && m.read32(progress + kLoadProgressState, &state) &&
+           (state == 1 || state == 2);
+}
+
+// The list the search belongs to: on screen, with no dialog and no loading screen in front.
+inline Kind listShown(const Screen& sc) { return sc.mainShown && !sc.dialog && !sc.loading ? sc.kind : Kind::None; }
 
 // app: the CTrackMania object. The main menu (menus+0x788) has to be among the menus on screen (app+0xc8); its shown
 // frame is the last of its frame stack (+0x98). The track browser is the frame menus+0x124 (set by MenuChooseChallenge),
@@ -506,6 +523,7 @@ inline bool readScreen(Mem& m, uintptr_t app, uintptr_t nameTable, Screen* out) 
     m.read32(app + 0x110, &dialogs);
     out->menus = menus;
     out->dialogs = dialogs;
+    out->loading = loadingScreen(m, app);
     if (!m.read32(app + 0xc8, &shownCount) || !m.read32(app + 0xcc, &shownItems) || shownCount > 16) return false;
     for (uint32_t i = 0; i < shownCount; i++) {
         uint32_t menu = 0;

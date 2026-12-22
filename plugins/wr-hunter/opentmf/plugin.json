@@ -1,7 +1,7 @@
 {
   "id": "wr-hunter",
   "name": "WR Hunter",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "kind": "native",
   "abi": 1,
   "min_host": "0.4.0",

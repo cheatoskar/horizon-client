@@ -74,7 +74,7 @@ std::string hostPath(std::string p) {
     return p;
 }
 
-constexpr char kVersion[] = "0.3.0";
+constexpr char kVersion[] = "0.3.1";
 constexpr size_t kMaxTextures = 48;
 constexpr int kMaxThumbsInFlight = 6;
 constexpr size_t kThumbCacheFiles = 600;

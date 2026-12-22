@@ -1,0 +1,40 @@
+{
+  "repo": "cheatoskar/horizon-client",
+  "title": "Horizon Client {version}",
+  "version": { "file": "src/host/host.h", "pattern": "kHostVersion = \"([^\"]+)\"" },
+  "plugins": {
+    "scripts": {
+      "manifest": "plugins/scripts/opentmf/plugin.json",
+      "also": [
+        { "file": "plugins/scripts/plugin.json", "pattern": "\"version\": \"([^\"]+)\"" },
+        { "file": "plugins/scripts/plugin_main.cpp", "pattern": "\\n    \"(\\d+\\.\\d+\\.\\d+)\"," }
+      ]
+    },
+    "input-display": {
+      "manifest": "plugins/input-display/opentmf/plugin.json",
+      "also": [
+        { "file": "plugins/input-display/plugin.json", "pattern": "\"version\": \"([^\"]+)\"" },
+        { "file": "plugins/input-display/input_display.cpp", "pattern": "\\n +\"(\\d+\\.\\d+\\.\\d+)\"," }
+      ]
+    },
+    "wr-hunter": {
+      "manifest": "plugins/wr-hunter/opentmf/plugin.json",
+      "also": [
+        { "file": "plugins/wr-hunter/plugin.json", "pattern": "\"version\": \"([^\"]+)\"" },
+        { "file": "plugins/wr-hunter/wr_hunter.cpp", "pattern": "\\n +\"(\\d+\\.\\d+\\.\\d+)\"," }
+      ]
+    },
+    "tmx-browser": {
+      "manifest": "plugins/tmx-browser/opentmf/plugin.json",
+      "also": [
+        { "file": "plugins/tmx-browser/plugin.json", "pattern": "\"version\": \"([^\"]+)\"" },
+        { "file": "plugins/tmx-browser/src/tmx_browser.cpp", "pattern": "kVersion\\[\\] = \"([^\"]+)\"" }
+      ]
+    }
+  },
+  "texts": { "LICENSE.txt": "LICENSE", "THIRD-PARTY.txt": "packaging/opentmf/THIRD-PARTY.txt" },
+  "files": ["dist/release/Horizon-Client-{version}-*.zip", "dist/manifest.json"],
+  "sums": "dist/release/SHA256SUMS.txt",
+  "notes": "packaging/RELEASE-NOTES.md",
+  "names_version": ["CHANGELOG.md", "README.md", "modloader/index.json"]
+}

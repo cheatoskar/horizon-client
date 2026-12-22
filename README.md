@@ -4,7 +4,7 @@
 
 One menu for all modules, a slim bar at the top screen edge, widgets you can move, hotkeys with conflict display, one log per start, and a small C plugin ABI so mods stop fighting over Direct3D and game hooks. It is the in-game part of the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher, but it works on its own.
 
-Version 0.4.4. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
+Version 0.4.5. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
@@ -79,6 +79,7 @@ Then start the game and press **Insert**. A new install starts with Legacy Essen
 | `Horizon-Client-<version>-Sunrise.zip` | TrackMania Sunrise |
 | `Horizon-Client-<version>-Original.zip` | TrackMania Original |
 | `Horizon-Client-<version>-TMLoader.zip` | Nations/United Forever through TMLoader |
+| `<plugin>-<version>-<platform>.zip` | plugins for [OpenTMF](#opentmf), not for Horizon |
 | `manifest.json` | file list with SHA-256, read by TM Horizon |
 | `SHA256SUMS.txt` | checksums of the zips |
 
@@ -103,6 +104,12 @@ A module is a plugin DLL with its own page in the menu, its own switch and its k
 | **Input Display** | Steering, gas, brake, speed, gear and RPM on screen, in five styles: Bars, Arrows, Wheel, Minimal, Controller. [docs](docs/plugins/input-display.md) | all five | no |
 | **Horizon Performance** | Frame times (game, Present, limiter), Direct3D 9 call counts, benchmark (`Ctrl+Shift+B`), frame limiter, hang log. Presets Smooth, Low latency, Custom. [docs](docs/performance.md) | all five | no |
 | **Horizon Scripts** | Runs AngelScript scripts from `horizon\scripts` with a read-only API. Comes with two widgets, Clock and Map Info. [docs](docs/scripting.md) | all five | no |
+
+### OpenTMF
+
+Input Display, WR Hunter, TMX Browser and Horizon Scripts are also plugins for OpenTMF 0.4.0 and newer (Windows x64, Linux x64, Android arm64). Install them on OpenTMF's own plugin page; it also updates them. The files are the `<plugin>-<version>-<platform>.zip` in the release. How they are built and what differs there: [sdk/opentmf](sdk/opentmf/README.md).
+
+### Separate plugins
 
 The Legacy Randomizer ([cheatoskar/legacy-randomizer](https://github.com/cheatoskar/legacy-randomizer)) and the TM Vibrant Shaders modules ([docs](https://github.com/cheatoskar/TM-Vibrant-Shaders/blob/main/docs/horizon-modules.md)) are separate plugins with their own releases. They go into `horizon\plugins\` (TMLoader: `Horizon Host\<version>\plugins\`) and show up in the same menu. Node Explorer, a read-only browser for the game's classes and objects, is a developer tool and not in the release zips.
 
@@ -229,6 +236,7 @@ tests\run_perf_tests.cmd
 - [docs/performance.md](docs/performance.md): Horizon Performance and the benchmark
 - [docs/plugins/](docs/plugins/): one page per module
 - [docs/roadmap.md](docs/roadmap.md): what comes next
+- [docs/release.md](docs/release.md): how I make a release
 - [CHANGELOG.md](CHANGELOG.md), [TESTPLAN.md](TESTPLAN.md) (my test steps, German)
 - Game internals behind the modules: [trackmania-internals](https://github.com/cheatoskar/trackmania-internals)
 

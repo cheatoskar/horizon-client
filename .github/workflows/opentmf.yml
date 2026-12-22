@@ -1,0 +1,151 @@
+name: opentmf
+
+# Horizon Client's plugins for OpenTMF (Horizon Scripts, Input Display, WR Hunter, TMX Browser): built and tested on
+# every pull request and on main, for Windows x64, Linux x64 and Android arm64.
+#
+# Release: tools/opentmf_release.py draft makes the draft release with the Horizon files on my PC and starts this
+# workflow with "attach". The last job then puts the OpenTMF ZIPs and one SHA256SUMS.txt for everything into the draft.
+# The release goes out when I press "Publish release" there, or at once with "publish". See docs/release.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      attach:
+        description: Add the packages to the draft release of this version
+        type: boolean
+        default: false
+      publish:
+        description: Publish the release when everything is checked
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentmf-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NDK_VERSION: 28.2.13676358
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions agree
+        run: python3 -I tools/opentmf_release.py check
+      - name: Test the release script
+        run: python3 -I tools/test_opentmf_release.py
+
+  # Horizon Scripts' test has a time limit (25 ms for a frame), and the machines here are shared: only that one may try
+  # again. The limit itself stays.
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ninja
+        run: python -m pip install ninja
+      - name: Build and test
+        shell: cmd
+        run: |
+          pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
+          for /f "delims=" %%I in ('.\vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VS=%%I"
+          popd
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S sdk/opentmf/tests -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build/sdk || exit /b 1
+          ctest --test-dir build/sdk --output-on-failure --no-tests=error || exit /b 1
+          cmake -S sdk/opentmf/plugins -B build/otmf -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build/otmf || exit /b 1
+          ctest --test-dir build/otmf --output-on-failure --no-tests=error -E otmf_scripts_test || exit /b 1
+          ctest --test-dir build/otmf --output-on-failure --no-tests=error -R otmf_scripts_test --repeat until-pass:3 || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-windows-x64
+          path: build/otmf/out/
+          if-no-files-found: error
+
+  linux-x64:
+    # OpenTMF's own Linux build is made on Ubuntu 24.04 too (glibc 2.39)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build and test
+        run: |
+          cmake -S sdk/opentmf/tests -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sdk
+          ctest --test-dir build/sdk --output-on-failure --no-tests=error
+          cmake -S sdk/opentmf/plugins -B build/otmf -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/otmf
+          ctest --test-dir build/otmf --output-on-failure --no-tests=error -E otmf_scripts_test
+          ctest --test-dir build/otmf --output-on-failure --no-tests=error -R otmf_scripts_test --repeat until-pass:3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-linux-x64
+          path: build/otmf/out/
+          if-no-files-found: error
+
+  # Compiled and linked only: nothing here can run arm64 Android. The package check looks at the libraries.
+  android-arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ninja and the NDK
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+      - name: Build
+        run: |
+          cmake -S sdk/opentmf/plugins -B build/otmf -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static
+          cmake --build build/otmf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-android-arm64
+          path: build/otmf/out/
+          if-no-files-found: error
+
+  package:
+    needs: [check, windows-x64, linux-x64, android-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+      - name: Pack and check
+        run: >
+          python3 -I tools/opentmf_release.py pack --out packages
+          --from windows-x64=builds/build-windows-x64
+          --from linux-x64=builds/build-linux-x64
+          --from android-arm64=builds/build-android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opentmf-packages
+          path: packages/
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.attach && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the draft release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: opentmf-packages
+          path: packages
+      - name: Add the packages to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish && '--publish' || '' }}
+        run: python3 -I tools/opentmf_release.py attach --packages packages --commit "$GITHUB_SHA" $PUBLISH

@@ -1,7 +1,7 @@
 {
   "id": "tmx-browser",
   "name": "TMX Browser",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "kind": "native",
   "abi": 1,
   "min_host": "0.4.0",

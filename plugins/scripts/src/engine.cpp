@@ -230,10 +230,8 @@ bool settingFromText(int typeId, void* addr, const std::string& t, int stringTyp
 bool Manager::init(const HorizonHostApi* host, const std::wstring& scriptsDir, const std::wstring& dataDir, uint32_t gameBit) {
     host_ = host;
     game = gameBit;
-    scriptsDir_ = scriptsDir;
-    dataDir_ = dataDir;
-    if (!scriptsDir_.empty() && scriptsDir_.back() != L'\\') scriptsDir_ += L'\\';
-    if (!dataDir_.empty() && dataDir_.back() != L'\\') dataDir_ += L'\\';
+    scriptsDir_ = folderPath(scriptsDir); // OpenTMF's folders end with /
+    dataDir_ = folderPath(dataDir);
     gate_.game = gameBit;
     g_instance = this;
     startMs = nowMs = tickMs();

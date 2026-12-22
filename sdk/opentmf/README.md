@@ -52,7 +52,7 @@ repeated when it is on again. The adapter evens that out, so it always registers
 - queued calls wait in a list of the adapter's own: what is left runs right after `SetEnabled(0)`, what was queued while
   the plugin was off runs before `SetEnabled(1)`, the rest before `Shutdown`;
 - after `SetEnabled(1)` the plugin gets the events it missed and subscribed to: GAME_STATE, and MAP_LOADED (another map
-  than the last one) or MENU_ENTERED. A Horizon host sends nothing here;
+  than the last one) or MENU_ENTERED. A Horizon host does the same from 0.4.5 on (before, it sent nothing here);
 - a plugin that calls `http_request` itself has to end its open requests in `SetEnabled(0)` (WR Hunter: `tmxDirectPause`).
   Late workers: `http_cancel_all` only reaches requests that are in the host already (`Net::stop` in TMX Browser repeats it).
 

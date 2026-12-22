@@ -201,6 +201,11 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
     case HORIZON_EVENT_FINISH: addLine("finish %d ms%s", e->time_ms, e->is_pb ? " (best)" : ""); break;
     case HORIZON_EVENT_MAP_LOADED:
         addLine("map loaded: %s", (e->map && e->map->name) ? e->map->name : "?");
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "map loaded: %s", (e->map && e->map->name) ? e->map->name : "?");
+        break;
+    case HORIZON_EVENT_MENU_ENTERED:
+        addLine("menu entered");
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "menu entered");
         break;
     default: addLine("%s", eventName(e->type)); break;
     }
