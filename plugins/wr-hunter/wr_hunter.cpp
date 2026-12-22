@@ -587,8 +587,9 @@ void slantText(ImDrawList* dl, ImFont* f, float size, ImVec2 pos, ImU32 col, con
     const float shear = ck::exchange(L) || italicFont ? 0.0f : 0.22f;
     if (italicFont) bold = 0.0f; // Barlow Condensed ExtraBold Italic: bold and slanted by itself
     const int v0 = dl->VtxBuffer.Size;
-    dl->AddText(f, size, pos, col, t);
-    if (bold > 0.0f) dl->AddText(f, size, ImVec2(pos.x + bold, pos.y), col, t);
+    // characters the title font lacks (map names) come from the bold font, slanted here when the title font is italic
+    ck::mixedText(L, dl, f, size, pos, col, t, italicFont ? ck::titleShear(L) : 0.0f, italicFont ? ck::titleBold(L) : 0.0f);
+    if (bold > 0.0f) ck::mixedText(L, dl, f, size, ImVec2(pos.x + bold, pos.y), col, t);
     if (shear <= 0.0f) return;
     const float mid = pos.y + size * 0.5f;
     for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x += (mid - dl->VtxBuffer[i].pos.y) * shear;
@@ -656,11 +657,12 @@ void rowBand(ImDrawList* dl, ImVec2 at, float w, float h, float padX, ImU32 col)
 
 // text cut with "..." so that it fits maxW at the given font and size
 std::string cutToWidth(ImFont* f, float size, std::string t, float maxW) {
-    if (f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str()).x <= maxW) return t;
+    const ck::Look L = ck::look(g_host);
+    if (ck::mixedWidth(L, f, size, t.c_str()) <= maxW) return t;
     while (t.size() > 1) {
         t.pop_back();
         while (t.size() > 1 && (static_cast<unsigned char>(t.back()) & 0xC0u) == 0x80u) t.pop_back();
-        if (f->CalcTextSizeA(size, 1e9f, 0.0f, (t + "...").c_str()).x <= maxW) return t + "...";
+        if (ck::mixedWidth(L, f, size, (t + "...").c_str()) <= maxW) return t + "...";
     }
     return "...";
 }
@@ -688,7 +690,7 @@ float slantHeading(const std::string& text, float maxW, float scale = 0.72f, ImU
     const std::string shown = maxW > 60.0f * s ? cutToWidth(title, size, full, maxW) : full;
     slantText(dl, title, size, at, col ? col : ImGui::GetColorU32(ck::palette(g_host).text), shown.c_str(), std::fmax(0.5f, 0.6f * s));
     const float h = std::ceil(size * 1.15f);
-    ImGui::Dummy(ImVec2(std::fmax(maxW, title->CalcTextSizeA(size, 1e9f, 0.0f, shown.c_str()).x), h));
+    ImGui::Dummy(ImVec2(std::fmax(maxW, ck::mixedWidth(L, title, size, shown.c_str())), h));
     return h;
 }
 

@@ -14,3 +14,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/angelscript ${CMA
 
 add_executable(as_native_calls tests/as_native_calls.cpp)
 target_link_libraries(as_native_calls PRIVATE angelscript)
+if(NOT ANDROID)
+    enable_testing()
+    add_test(NAME as_native_calls COMMAND as_native_calls)
+endif()

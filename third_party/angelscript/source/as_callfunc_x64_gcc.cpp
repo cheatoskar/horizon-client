@@ -175,6 +175,21 @@ static inline bool IsVariableArgument( asCDataType type )
 	return ( type.GetTokenType() == ttQuestion ) ? true : false;
 }
 
+// Horizon change (not in the official 2.38.0, see third_party/README.md): a bool, int8/uint8 or int16/uint16 argument
+// extended to the 32 bits of its script stack slot. The script engine only defines the low bytes of such a slot (the
+// rest is whatever a native function left in RAX above AL, for example), and gcc's callees read only those. clang's
+// callees take the whole 32-bit register as already extended by the caller, which gcc and clang callers always do: with
+// a dirty slot "b ? 4 : 5" became a length of 2 GB and string + bool crashed.
+static inline asDWORD ExtendSmallArg(const asCDataType &type, asDWORD value)
+{
+	const int size = type.GetSizeInMemoryBytes();
+	if( type.IsReference() || !type.IsPrimitive() || (size != 1 && size != 2) )
+		return value;
+	if( type.IsIntegerType() )
+		return size == 1 ? (asDWORD)(int)(signed char)value : (asDWORD)(int)(short)value;
+	return size == 1 ? (value & 0xFF) : (value & 0xFFFF);
+}
+
 asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObject)
 {
 	asCScriptEngine            *engine             = context->m_engine;
@@ -337,7 +352,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 			argsType[argIndex] = x64INTARG;
 			if( parmType.GetSizeOnStackDWords() == 1 )
 			{
-				memcpy(paramBuffer + argIndex, stack_pointer, sizeof(asDWORD));
+				const asDWORD value = ExtendSmallArg(parmType, *stack_pointer); // Horizon change, see above
+				memcpy(paramBuffer + argIndex, &value, sizeof(asDWORD));
 				stack_pointer++;
 			}
 			else

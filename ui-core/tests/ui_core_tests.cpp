@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -146,6 +147,66 @@ const struct {
               {0x05E7, "qof"}, {0x0E23, "thai ro rua"}, {0x0E2A, "thai so suea"}, {0x093F, "devanagari i sign"},
               {0x0968, "devanagari two"}, {0xFF6F, "halfwidth small tu"}, {0x2C71, "v with right hook"}};
 
+// Names in the title font (ck::mixedText, 1.0.5): the title font has no fallback glyphs, the bold font lends them.
+void testMixedText() {
+    const ck::Look L = ck::look(&g_style);
+    ImFont* title = ck::font(L, ck::kFontTitle);
+    ImFont* bold = ck::font(L, ck::kFontBold);
+    const float size = title->FontSize * 0.72f;
+    ImDrawList a(ImGui::GetDrawListSharedData()), b(ImGui::GetDrawListSharedData());
+    for (ImDrawList* dl : {&a, &b}) {
+        dl->_ResetForNewFrame();
+        dl->PushTextureID(ImGui::GetIO().Fonts->TexID);
+        dl->PushClipRect(ImVec2(0, 0), ImVec2(1920, 1080));
+    }
+    // a name the title font has: the same vertices as one AddText
+    const char* plain = "A01-RACE \xC3\x9C\xC5\x81 $?";
+    check(ck::mixedPlain(L, title, plain), "mixed: Latin name is plain");
+    a.AddText(title, size, ImVec2(10.3f, 20.7f), IM_COL32_WHITE, plain);
+    ck::mixedText(L, &b, title, size, ImVec2(10.3f, 20.7f), IM_COL32_WHITE, plain, ck::titleShear(L), ck::titleBold(L));
+    check(a.VtxBuffer.Size > 0 && a.VtxBuffer.Size == b.VtxBuffer.Size &&
+              std::memcmp(a.VtxBuffer.Data, b.VtxBuffer.Data, static_cast<size_t>(a.VtxBuffer.size_in_bytes())) == 0,
+          "mixed: Latin name draws as before");
+    check(ck::mixedWidth(L, title, size, plain) == title->CalcTextSizeA(size, 1e9f, 0.0f, plain).x, "mixed: Latin width as before");
+    if (!*HORIZON_UI_FONT_DIR) return;
+    // every name glyph: from the title font itself or from the bold font, never the "?"
+    for (const auto& g : kNames) {
+        char u8[5] = {}, what[96];
+        ImTextCharToUtf8(u8, g.cp);
+        const ck::MixedRun r = ck::mixedRun(title, bold, u8, u8 + std::strlen(u8));
+        std::snprintf(what, sizeof(what), "mixed: %s (U+%04X) in a title", g.what, static_cast<unsigned>(g.cp));
+        check(r.end == u8 + std::strlen(u8) && r.font->FindGlyphNoFallback(g.cp) != nullptr, what);
+    }
+    // "A" star "B": three runs, the star's quad with the bold font's texture coordinates, on the title's baseline
+    const char* fancy = "A\xE2\x98\x85" "B";
+    check(!title->FindGlyphNoFallback(0x2605) && !ck::mixedPlain(L, title, fancy), "mixed: the star is not in the title font");
+    b.VtxBuffer.resize(0);
+    b._ResetForNewFrame();
+    b.PushTextureID(ImGui::GetIO().Fonts->TexID);
+    b.PushClipRect(ImVec2(0, 0), ImVec2(1920, 1080));
+    ck::mixedText(L, &b, title, size, ImVec2(10.0f, 20.0f), IM_COL32_WHITE, fancy);
+    const ImFontGlyph* star = bold->FindGlyphNoFallback(0x2605);
+    check(b.VtxBuffer.Size == 12, "mixed: three quads");
+    if (b.VtxBuffer.Size == 12 && star) {
+        check(b.VtxBuffer[4].uv.x == star->U0 && b.VtxBuffer[4].uv.y == star->V0, "mixed: the star is the bold font's");
+        check(b.VtxBuffer[4].pos.x >= b.VtxBuffer[0].pos.x && b.VtxBuffer[8].pos.x > b.VtxBuffer[4].pos.x, "mixed: left to right");
+        const float k = ck::mixedSize(title, bold, size) / bold->FontSize;
+        const float baseline = 20.0f + title->Ascent * size / title->FontSize;
+        const float want = baseline + (star->Y0 - bold->Ascent) * k;
+        check(std::fabs(b.VtxBuffer[4].pos.y - want) <= 1.0f, "mixed: on the title's baseline");
+    }
+    const float sum = title->CalcTextSizeA(size, 1e9f, 0.0f, "A").x + bold->CalcTextSizeA(ck::mixedSize(title, bold, size), 1e9f, 0.0f, "\xE2\x98\x85").x +
+                      title->CalcTextSizeA(size, 1e9f, 0.0f, "B").x;
+    check(near(ck::mixedWidth(L, title, size, fancy), sum), "mixed: width is the sum of the runs");
+    // a borrowed capital is as high as the title font's own (within a pixel or two of rounding)
+    const ImFontGlyph* capH = title->FindGlyphNoFallback('H');
+    const ImFontGlyph* zhe = bold->FindGlyphNoFallback(0x0416);
+    check(capH && zhe && std::fabs((zhe->Y1 - zhe->Y0) * ck::mixedSize(title, bold, size) / bold->FontSize - (capH->Y1 - capH->Y0) * size / title->FontSize) < 0.5f,
+          "mixed: capitals of one height");
+    // a character nobody has (kanji), broken UTF-8, the empty string: one run in the title font, no endless loop
+    check(ck::mixedPlain(L, title, "\xE6\xBC\xA2") && ck::mixedPlain(L, title, "a\xE2\x98") && ck::mixedPlain(L, title, ""), "mixed: unknown stays");
+}
+
 void testFontsAndFrame() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -184,6 +245,7 @@ void testFontsAndFrame() {
     check(std::string(productLabel()) == "Horizon Client", "product label reset");
     fillHorizonStyle(g_style);
     check(g_style.size >= sizeof(HorizonStyle) - 64 && near(g_style.scale, s), "HorizonStyle filled");
+    testMixedText();
 
     PanelHost h;
     h.ownerInfo = &info;
@@ -221,6 +283,21 @@ void testFontsAndFrame() {
     check(panelVisible(owner(), "run") == 1, "panel visible");
     for (int i = 0; i < 3; i++) frame(1920, 1080, true);
     check(true, "menu frame");
+
+    // a map name as an item in the title font: the same place and height as TextUnformatted, with every character drawn
+    ImGui::NewFrame();
+    ImGui::Begin("titles");
+    const ck::Look L = ck::look(&g_style);
+    const float y0 = ImGui::GetCursorPosY();
+    ck::titleItem(L, "A01");
+    const float step = ImGui::GetCursorPosY() - y0;
+    const int v0 = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+    ck::titleItem(L, "A\xE2\x98\x85" "B");
+    check(near(ImGui::GetCursorPosY() - y0, step * 2.0f), "title item: line height as plain text");
+    check(!ImGui::IsItemVisible() || ImGui::GetWindowDrawList()->VtxBuffer.Size - v0 >= 12, "title item: drawn");
+    check(ImGui::GetItemRectSize().x >= ck::mixedWidth(L, ck::font(L, ck::kFontTitle), ck::font(L, ck::kFontTitle)->FontSize, "A\xE2\x98\x85" "B"), "title item: width");
+    ImGui::End();
+    ImGui::Render();
 
     panelsSaveAll();
     const std::string entry = g_settings[std::string(keys::kPanelPrefix) + "wr-hunter.run"];
