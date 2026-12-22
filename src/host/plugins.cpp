@@ -772,6 +772,7 @@ void pluginSetEnabled(const std::string& id, bool on) {
             p->status = on ? ui::PluginStatus::On : ui::PluginStatus::Off;
             p->statusText = on ? "" : "switched off in the menu";
             if (p->setEnabled && !sehInt(p->setEnabled, on ? 1 : 0)) crashed(p, "SetEnabled");
+            p->catchUpQueued = on; // next frame, outside the ImGui frame
             logLine(HORIZON_LOG_INFO, p->id.c_str(), "switched %s in the menu", on ? "on" : "off");
         } else {
             p->status = on == p->enabled ? ui::PluginStatus::On : ui::PluginStatus::NeedsRestart;
@@ -819,8 +820,21 @@ bool pluginSwitchNeedsRestart(const Plugin* p) {
 }
 
 namespace {
-// The state a freshly loaded plugin would have seen from game start: the game state and the running map,
-// sent only to it and only if it subscribed.
+std::string mapKey(const HorizonMapInfo* m) {
+    if (!m) return std::string();
+    return std::string(m->uid ? m->uid : "") + "|" + (m->path ? m->path : "") + "|" + (m->name ? m->name : "");
+}
+
+// Every event a running, enabled, not gated plugin could get, subscribed or not.
+void noteSeen(Plugin* p, const HorizonEvent& e) {
+    if (e.type == HORIZON_EVENT_MAP_LOADED) p->seenMap = mapKey(e.map);
+    else if (e.type == HORIZON_EVENT_MENU_ENTERED) p->seenMap.clear();
+    else if (e.type == HORIZON_EVENT_GAME_STATE) p->seenState = static_cast<int>(e.game_state);
+}
+
+// What a plugin missed and would stay wrong until the next map, sent only to it and only if it subscribed: the game
+// state, the running map, or that the game is back in the menu. A freshly loaded plugin has seen nothing yet; one that
+// was switched off and on again gets only what changed meanwhile (no events reach it while it is off).
 void catchUp(Plugin* p) {
     if (!p->running || !p->enabled || !p->onEvent) return;
     HorizonEvent e = {};
@@ -829,13 +843,18 @@ void catchUp(Plugin* p) {
     e.map = currentMap();
     e.engine_race = game().engine(HORIZON_ENGINE_RACE);
     e.engine_challenge = game().engine(HORIZON_ENGINE_CHALLENGE);
-    const uint32_t types[2] = {HORIZON_EVENT_GAME_STATE, HORIZON_EVENT_MAP_LOADED};
+    if (e.map) e.play_mode = e.map->play_mode;
+    const int now = game().gameState();
+    const uint32_t types[3] = {HORIZON_EVENT_GAME_STATE, HORIZON_EVENT_MAP_LOADED, HORIZON_EVENT_MENU_ENTERED};
     for (uint32_t type : types) {
-        if (!(p->eventMask & HORIZON_EVENT_BIT(type))) continue;
-        if (type == HORIZON_EVENT_MAP_LOADED && !e.map) continue;
+        if (type == HORIZON_EVENT_GAME_STATE && now == p->seenState) continue;
+        if (type == HORIZON_EVENT_MAP_LOADED && (!e.map || mapKey(e.map) == p->seenMap)) continue;
+        if (type == HORIZON_EVENT_MENU_ENTERED && (e.map || p->seenMap.empty() || now != HORIZON_STATE_MAIN_MENU)) continue;
         if (pluginGated(p)) continue;
         e.type = type;
-        e.game_state = static_cast<uint32_t>(game().gameState());
+        e.game_state = static_cast<uint32_t>(now);
+        noteSeen(p, e);
+        if (!(p->eventMask & HORIZON_EVENT_BIT(type))) continue;
         if (!sehEvent(p->onEvent, &e)) {
             crashed(p, "OnEvent");
             return;
@@ -847,6 +866,10 @@ void catchUp(Plugin* p) {
 void pluginsLoadPending() {
     for (auto& up : g_plugins) {
         Plugin* p = up.get();
+        if (p->catchUpQueued) {
+            p->catchUpQueued = false;
+            catchUp(p);
+        }
         if (!p->loadQueued) continue;
         p->loadQueued = false;
         if (p->running || p->module) continue;
@@ -895,8 +918,9 @@ void pluginsDeliver(const HorizonEvent& e) {
     for (auto& up : g_plugins) {
         Plugin* p = up.get();
         if (!p->running || !p->enabled || !p->onEvent) continue;
-        if (!(p->eventMask & HORIZON_EVENT_BIT(e.type))) continue;
         if (e.type != HORIZON_EVENT_ONLINE_CHANGED && pluginGated(p)) continue;
+        noteSeen(p, e);
+        if (!(p->eventMask & HORIZON_EVENT_BIT(e.type))) continue;
         if (!sehEvent(p->onEvent, &e)) crashed(p, "OnEvent");
     }
 }

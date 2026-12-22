@@ -673,6 +673,43 @@ static int testHost(const std::wstring& dir, bool safe, int expectPlugin, bool e
             size_t inits = 0;
             for (size_t at = l.find("[sample] started"); at != std::string::npos; at = l.find("[sample] started", at + 1)) inits++;
             check(inits == 1, "runtime load: three off/on cycles, Init ran once");
+            // off and on again across a map change: the sample gets the map it missed, once, and nothing it knows already
+            using EventFn = int(__cdecl*)(int, const char*);
+            auto event = reinterpret_cast<EventFn>(GetProcAddress(host, "HorizonHost_TestEvent"));
+            check(event != nullptr, "test export HorizonHost_TestEvent");
+            if (event) {
+                auto count = [&](const char* text) { return countOf(hostLog(dir), text); };
+                event(HORIZON_EVENT_MAP_LOADED, "B01-Race");
+                frames(2);
+                check(count("[sample] map loaded: B01-Race") == 1, "off/on: the first map reaches the sample");
+                setEnabled("sample", 0);
+                frames(2);
+                setEnabled("sample", 1);
+                frames(3);
+                check(count("[sample] map loaded: B01-Race") == 1, "off/on: the same map is not sent again");
+                setEnabled("sample", 0);
+                frames(2);
+                event(HORIZON_EVENT_MAP_LOADED, "B02-Race");
+                frames(2);
+                check(count("[sample] map loaded: B02-Race") == 0, "off/on: no events while it is off");
+                setEnabled("sample", 1);
+                frames(3);
+                check(count("[sample] map loaded: B02-Race") == 1, "off/on: the map loaded meanwhile is sent when it is on again");
+                const size_t menus = count("[sample] menu entered");
+                setEnabled("sample", 0);
+                frames(2);
+                event(HORIZON_EVENT_MENU_ENTERED, nullptr);
+                frames(2);
+                setEnabled("sample", 1);
+                frames(3);
+                check(count("[sample] menu entered") == menus + 1, "off/on: back in the menu meanwhile is sent when it is on again");
+                setEnabled("sample", 0);
+                frames(2);
+                setEnabled("sample", 1);
+                frames(3);
+                check(count("[sample] menu entered") == menus + 1 && count("[sample] map loaded: B02-Race") == 1,
+                      "off/on: nothing missed, nothing sent");
+            }
             // a startup_only module (tests: abi12 with "startup_only": true) is not loaded, it asks for a restart
             setEnabled("abi12", 1);
             frames(2);

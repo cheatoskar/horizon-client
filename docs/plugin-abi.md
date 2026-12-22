@@ -439,7 +439,7 @@ A module that was off at game start is loaded the moment the player switches it 
 
 - `Init` can run in the middle of a game: the device exists, a map may be running. `set_device_callbacks` calls `device_created` at once with the existing device (`present_params` is NULL then); `before_reset` / `after_reset` follow as usual. `adjust_present_params` only takes effect at the next `Reset`.
 - Right after `Init` the host sends the plugin a `GAME_STATE` event with the current state and, if a map runs, a `MAP_LOADED` event (only to that plugin, only if it subscribed).
-- Switching off: a plugin with `HORIZON_FLAG_LIVE_TOGGLE` gets `SetEnabled(0)` as before. The DLL stays loaded until the game ends (threads and hooks of a plugin may still point into it); switching on again is `SetEnabled(1)`, no second `Init`. A running plugin without `LIVE_TOGGLE` still turns off only after a restart.
+- Switching off: a plugin with `HORIZON_FLAG_LIVE_TOGGLE` gets `SetEnabled(0)` as before. The DLL stays loaded until the game ends (threads and hooks of a plugin may still point into it); switching on again is `SetEnabled(1)`, no second `Init`. While it is off it gets no events; from host 0.4.5 on it is sent what changed meanwhile at the start of the next frame, if it subscribed: `GAME_STATE`, and `MAP_LOADED` (another map than the last one it saw) or `MENU_ENTERED`. Checkpoints, finishes and the like are not repeated. A running plugin without `LIVE_TOGGLE` still turns off only after a restart.
 - A module that cannot work this way sets `"startup_only": true` in its `plugin.json`; the switch's tooltip then says "Needs a restart: this module hooks the game at start".
 
 ### Opening the plugin's page: `open_page`

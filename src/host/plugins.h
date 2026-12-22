@@ -45,6 +45,10 @@ struct Plugin {
     uint32_t hostFlags = 0; // set_host_flag (ABI minor 2)
     bool loadQueued = false; // switched on while the game runs: loaded at the start of the next frame
     bool loadedLate = false; // Init ran while the game was already running
+    // what it knows of the game (pluginsDeliver), so switching it on again can send what it missed (catchUp)
+    bool catchUpQueued = false; // switched on in the menu: caught up at the start of the next frame
+    std::string seenMap;        // the map of the last MAP_LOADED, "" after MENU_ENTERED
+    int seenState = -1;         // the state of the last GAME_STATE
 };
 
 std::vector<std::unique_ptr<Plugin>>& plugins();
@@ -57,8 +61,8 @@ bool pluginSwitchPosition(const Plugin* p);
 // True when moving the switch now would only take effect after a restart (running without live toggle,
 // or not loaded and "startup_only" in plugin.json).
 bool pluginSwitchNeedsRestart(const Plugin* p);
-// Loads the plugins switched on since the last frame (LoadLibrary, Init, device handed over). Game thread,
-// outside the ImGui frame.
+// Loads the plugins switched on since the last frame (LoadLibrary, Init, device handed over) and sends the ones
+// switched on again the events they missed. Game thread, outside the ImGui frame.
 void pluginsLoadPending();
 void pluginDrawMenu(const std::string& id);
 void pluginCrashed(Plugin* p, const char* where); // stops calling it, shows "Failed"
