@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.5
+## 0.4.5 (2026-12-22)
 
 - **Plugins for OpenTMF.** Input Display 0.3.2, WR Hunter 0.2.4, TMX Browser 0.3.1 and Horizon Scripts 0.2.3 also run in OpenTMF 0.4.0 (Windows, Linux, Android), from the same source. Their packages, `<plugin>-<version>-<platform>.zip`, are on the same release page; OpenTMF installs and updates them itself. TMX Upload is not among them. What differs there: `sdk/opentmf/README.md`.
 - **Names with other letters (all games).** Player and map names with Greek, Cyrillic, Hebrew, Thai, Devanagari, kana, symbols or "fancy" letters drew as `?`. The menu's fonts have them now (a Noto Sans subset), also in headings such as the map name in WR Hunter and TMX Browser. Chinese characters and Hangul are still missing.

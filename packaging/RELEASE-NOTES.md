@@ -14,6 +14,7 @@ In-game menu and mod loader for TrackMania Nations ESWC, Sunrise and Original, a
 - **Fix: switching a plugin off and on again.** WR Hunter and Horizon Scripts stayed on the old map if you had changed it in between.
 - **Small windows:** the Start button of the first-start screen is always inside the window. Before, you could not get past that screen.
 - **Fullscreen menu:** widgets no longer lie over it and take its clicks. Move them with *Layout* in the bar at the top.
+- **Search bar** (TMNF, TMUF): it no longer stays on the loading screen when you start a map, a replay or a video export from its list.
 - **Tabs keep their names** while their panel is open as a window.
 - **Less memory** at a large UI scale.
 
