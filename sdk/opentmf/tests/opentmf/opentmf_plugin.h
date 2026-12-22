@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 The OpenTMF authors. The plugin SDK headers are MIT (docs/plugin-api/LICENSE); the rest of
+ * OpenTMF is GPLv3. */
 /*
  * opentmf_plugin.h - OpenTMF native plugin ABI, version 1.
  *
@@ -29,6 +32,7 @@
  *          the smaller of the two sizes.
  *   - OTMF_ABI changes only when something cannot stay compatible; the host refuses a plugin with another OTMF_ABI.
  *     OTMF_ABI_MINOR counts additive changes. A plugin built against a newer minor still loads in an older host.
+ *     History: 1.0 first release; 1.1 OtmfHostApi.shader_set_look, shader_get_look (OpenTMF 0.4.0).
  *   - No variadic functions (the host is Rust and cannot define C variadic functions).
  *   - No C++ exception and no Rust panic may cross this boundary: every plugin entry point catches everything
  *     (the adapter's OTMF_GUARD does it). On ELF with a static libc++ the host could not even see the exception.
@@ -49,7 +53,7 @@ extern "C" {
 #endif
 
 #define OTMF_ABI 1
-#define OTMF_ABI_MINOR 0
+#define OTMF_ABI_MINOR 1
 
 /* Dear ImGui of the host: exactly 1.91.5, default imconfig.h, the same as Horizon Host. See opentmf_imgui.h. */
 #define OTMF_IMGUI_VERSION_NUM 19150
@@ -251,6 +255,8 @@ typedef struct OtmfGameInfo {
     uint32_t safe_mode;
     const char* plugins_folder; /* <data>/plugins/ */
     const char* scripts_folder; /* <data>/scripts/ */
+    uint32_t environments;      /* playable environments of the install: bit 0 Stadium, 1 Island, 2 Bay, 3 Coast,
+                                   4 Desert (Speed), 5 Rally, 6 Snow (Alpine). TMNF-only install: Stadium only */
 } OtmfGameInfo;
 
 /* ------------------------------------------------------------------ UI ----------------------------- */
@@ -333,8 +339,12 @@ typedef struct OtmfStyle {
     void* font_small;
     uint32_t menu_flags;        /* OTMF_MENU_* */
     OtmfColor menu_tint;
-    uint64_t menu_blur;         /* ImTextureID (Horizon: void*; same size on 64-bit, the adapter converts) */
-    float menu_blur_w, menu_blur_h;
+    uint64_t menu_blur;         /* ImTextureID (Horizon: void*; same size on 64-bit, the adapter converts): this frame
+                                   blurred, with the game's menus and HUD, over the whole display (uv = position /
+                                   DisplaySize). Not only while the plugin menu is open: a window drawn in draw_overlay
+                                   may lie on it too, menu_tint over it. Computed only in frames that draw it; 0 while
+                                   the player has Blur off. Read it every frame. */
+    float menu_blur_w, menu_blur_h; /* its size in pixels (a quarter of the display) */
     void* font_display;
     float widget_alpha;
     OtmfColor card;
@@ -449,6 +459,31 @@ typedef struct OtmfFrameInfo {
     uint32_t width, height;
 } OtmfFrameInfo;
 
+/* ------------------------------------------------------------------ picture of the 3D view, GPU times (ABI 1.1) -- */
+#define OTMF_VIEW_IMAGE_MAX 2048u /* largest width and height of capture_view */
+
+typedef struct OtmfViewImage {  /* host owned; valid only during the callback */
+    uint32_t size;
+    OtmfResult result;          /* OTMF_OK; else rgba is NULL (WRONG_STATE: the 3D view went away, FAILED: GPU) */
+    uint32_t width, height;     /* as asked for */
+    uint32_t row_bytes;         /* bytes from one row to the next, at least 4 * width */
+    const void* rgba;           /* RGBA8, sRGB-encoded, alpha 255, rows top to bottom */
+} OtmfViewImage;
+
+typedef void (*OtmfViewImageCallback)(void* user, const OtmfViewImage* image);
+
+typedef struct OtmfGpuPassTime {
+    const char* name;           /* see gpu_times */
+    float ms;                   /* per frame, averaged over the last quarter second or so */
+} OtmfGpuPassTime;
+
+typedef struct OtmfGpuTimes {   /* passes and names: host owned, valid until the end of the current call */
+    uint32_t size;
+    uint32_t count;             /* 0: measuring has just begun, ask again in the next frames */
+    const OtmfGpuPassTime* passes;
+    float total_ms;             /* sum of passes */
+} OtmfGpuTimes;
+
 /* ------------------------------------------------------------------ host API ----------------------- */
 typedef struct OtmfPluginHandle_* OtmfPluginHandle;
 
@@ -460,6 +495,16 @@ typedef struct OtmfPluginHandle_* OtmfPluginHandle;
 /* One table per plugin, host owned, valid from init until shutdown returns (size rule 2: check OTMF_HAS before using
  * an entry added after 1.0). Pointers the host returns are valid until the end of the current call into the plugin
  * unless said otherwise; everything the plugin passes in is copied. */
+#define OTMF_HUD_REPLAY 1u /* the replay viewer's texts and buttons */
+#define OTMF_HUD_TOUCH  2u /* the phone's touch buttons */
+
+/* Array element of get_hud_rects: fixed, never grows. Pixels of the window like ImGui's, inside the window. */
+typedef struct OtmfHudRect {
+    float x, y, w, h;
+    uint32_t kind;     /* OTMF_HUD_*; treat unknown kinds as covered too */
+    uint32_t reserved; /* 0 */
+} OtmfHudRect;
+
 typedef struct OtmfHostApi {
     uint32_t size;
     uint32_t abi;
@@ -568,6 +613,56 @@ typedef struct OtmfHostApi {
      * still called once at exit), cancels its HTTP requests and lists it as failed with reason until the next start.
      * OTMF_GUARD calls it after catching an exception. */
     void (*disable_self)(OtmfPluginHandle plugin, const char* reason);
+
+    /* ---- ABI 1.1: only after OTMF_HAS(OtmfHostApi, host, shader_set_look) ---- */
+    /* Look and intensity level of the shader section (shader), for a settings page (docs/PLUGIN-API.md 8.4).
+     * shader_set_look: look_or_empty NULL or "" = auto (looks.per_mood for the map's mood, else looks.default), applied
+     * now; else a look name (looks/<name>.ini or <name>-<level>.ini, ".ini" optional). level_or_null NULL keeps the
+     * level, else one of looks.levels (case ignored). Applies at once and stores shader.look ("" for auto) and
+     * shader.level in the package's settings. INVALID_ARG for an unknown look or level: nothing changed.
+     * NOT_SUPPORTED without a (working) shader section. --shader-pack wins at the next load only.
+     * shader_get_look: the look in effect (in auto mode the one picked from the mood) and *auto_look = 1 in auto mode;
+     * level is "" when the pack has no levels. Every out pointer may be NULL. Strings as in get_string: at most
+     * size-1 bytes + NUL, cut when the buffer is too small; the result stays OK (strlen == size-1: maybe cut, ask
+     * again with a larger buffer). */
+    OtmfResult (*shader_set_look)(OtmfPluginHandle plugin, const char* look_or_empty, const char* level_or_null);
+    OtmfResult (*shader_get_look)(OtmfPluginHandle plugin, char* look, size_t look_size, char* level, size_t level_size,
+                                  int32_t* auto_look);
+    /* Keyboard for a plugin's own ImGui window (ui), docs/PLUGIN-API.md 5.2. While on: hotkeys come first (only F keys
+     * while a text field has the focus), then every key and character goes to ImGui; the game does not see a press while
+     * ImGui wants the keyboard (io.WantCaptureKeyboard), and never Esc. A release goes where its press went. The host
+     * shows ImGui's pointer, also in a race. Several plugins may hold it; each frees only its own. Freed by the host when
+     * the plugin is switched off, disabled or stopped after an error. Main thread; repeating a call is harmless.
+     * PERMISSION without "ui", NOT_SUPPORTED without an ImGui context. */
+    OtmfResult (*capture_keyboard)(OtmfPluginHandle plugin, int32_t on);
+    /* Picture of the 3D view without HUD, menus and plugin UI (ui), e.g. for a preset's thumbnail: the largest part in
+     * the middle of the view with the aspect ratio width:height, scaled to width x height (1..OTMF_VIEW_IMAGE_MAX
+     * each). Taken from the next frame; cb runs once on the main thread at the end of a later frame (usually 1 to 3),
+     * nothing waits for the GPU. One open request per plugin (BUSY). WRONG_STATE without a 3D view (menus, loading,
+     * editor). A plugin that was switched off meanwhile is not called. Main thread. */
+    OtmfResult (*capture_view)(OtmfPluginHandle plugin, uint32_t width, uint32_t height, OtmfViewImageCallback cb,
+                               void* user);
+    /* GPU time per pass (ui), for a performance page. Asking switches the measurement on; it goes off about a second
+     * after the last call, so call it every frame while the page is shown and not otherwise. NOT_SUPPORTED when the GPU
+     * has no timestamps. Only passes that ran are listed, in frame order within a group. Names:
+     *   scene/<opaque|dynamic|sky|transparent|resolve>  parts of the game's own scene pass (scene/all where the GPU
+     *                                                   cannot measure inside a pass), scene/post its post effects
+     *   tmvs/<pass>         TMVS effects by their TMVS pass name (tmvs/LinearDepth, tmvs/GI, tmvs/SkyClear ...)
+     *   pack/<id>/<pass>    passes of a shader package as named in its plugin.json
+     *   host/<step>         what the host draws or copies for shader packages
+     * pack/ and host/ are measured only while the TMVS effects run. Fill rule 2; out->size set by the plugin. Main
+     * thread. */
+    OtmfResult (*gpu_times)(OtmfPluginHandle plugin, OtmfGpuTimes* out);
+    /* The areas OpenTMF's own additions to the game's display cover now (ui), docs/PLUGIN-API.md 5.6: place new widgets
+     * beside them, leave widgets the player has moved. Returns how many there are; writes min(that, capacity). 0 while
+     * none is shown, without "ui" and off the main thread. May change every frame. The original's displays are not
+     * reported: ours sit where the game has them. */
+    int32_t (*get_hud_rects)(OtmfPluginHandle plugin, OtmfHudRect* out, int32_t capacity);
+    /* Replaces the comments of the map open in the track editor (game-control), docs/PLUGIN-API.md 6.12a. Queued, done at
+     * the end of the frame; current_map()->comments shows them from the next frame. Nothing is saved: the player saves
+     * the map. NULL or text that is not UTF-8: INVALID_ARG. WRONG_STATE unless the editor has a map open, BUSY while
+     * loading, PERMISSION, WRONG_THREAD. */
+    OtmfResult (*set_map_comments)(OtmfPluginHandle plugin, const char* comments);
 } OtmfHostApi;
 
 /* ------------------------------------------------------------------ plugin side -------------------- */

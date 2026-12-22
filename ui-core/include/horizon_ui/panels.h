@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "horizon_plugin.h"
+#include "horizon_ui/hud_place.h"
 #include "horizon_ui/ui.h"
 
 namespace horizon {
@@ -70,6 +71,13 @@ struct PanelsFrame {
     bool layout = false;         // layout mode: windows take no input, panelsDrawLayout draws the frames
     bool iconsClickable = false; // minimised widgets' edge icons take a click (menu, layout mode or not racing)
 };
+
+// The areas the game's own display uses now, in window pixels (copied; valid until the next call). Call it before
+// panelsDrawWindows, every frame or when they change; count 0 = none. HUD widgets that still are at their default place
+// move to the nearest free place, and back once that has been free for a second (5 s when the list is empty: a pause);
+// one without room stays. Widgets the player moved stay where they are. Small changes do not move anything, and nothing
+// moves while the menu or layout mode is open. Never called (Horizon Client): every widget as before.
+void panelsSetHudRects(const HudRect* rects, int count);
 
 void panelsBeginFrame();
 bool panelsWantFrame(bool menuOpen);           // a window or a minimised widget's icon has to be drawn

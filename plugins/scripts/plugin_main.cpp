@@ -134,6 +134,16 @@ void chip(const char* label, ImVec4 c) {
     ImGui::Dummy(size);
 }
 
+// Fingers instead of a mouse (OpenTMF on a phone).
+bool touchUi() {
+#ifdef HZ_OPENTMF
+    return hzot::touch();
+#else
+    return false;
+#endif
+}
+bool smallButton(const char* label) { return touchUi() ? ImGui::Button(label) : ImGui::SmallButton(label); }
+
 void dot(ImVec4 c) {
     const float s = uiScale();
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -255,7 +265,7 @@ void drawSettings(Script& s) {
         shown++;
     }
     ImGui::PopItemWidth();
-    if (shown && ImGui::SmallButton("Reset to defaults")) g_mgr.resetSettings(s);
+    if (shown && smallButton("Reset to defaults")) g_mgr.resetSettings(s);
 }
 
 // ---------------------------------------------------------------- scripts tab ---------------------
@@ -367,7 +377,7 @@ void drawDetails(Script& s) {
     snprintf(hdr, sizeof(hdr), "Problems (%d)###problems", s.errorCount + s.warningCount);
     ImGui::SeparatorText(hdr);
     drawMessages(s, true);
-    if (s.errorCount + s.warningCount && ImGui::SmallButton("Clear")) {
+    if (s.errorCount + s.warningCount && smallButton("Clear")) {
         s.messages.erase(std::remove_if(s.messages.begin(), s.messages.end(), [](const Message& m) { return m.kind == Message::Error || m.kind == Message::Warning; }),
                          s.messages.end());
         s.errorCount = s.warningCount = 0;
@@ -504,6 +514,8 @@ void drawGeneralSettings() {
         g_mgr.cfg.hideInCaptures = hide;
         g_host->set_int(g_host->plugin, "HideInCaptures", hide ? 1 : 0);
     }
+    // the Ctrl+F4 hotkey, for a phone without keys
+    if (touchUi() && ImGui::Button("Show widgets")) g_mgr.peek();
     ImGui::Spacing();
     mutedText("Scripts folder: " + narrow(g_mgr.scriptsDir()));
     char b[96];

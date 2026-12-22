@@ -99,10 +99,20 @@ struct HostPanel {
     bool userDrag = false;          // the player holds the mouse on it (menu open): moves and sizes are saved
     float lastW = 0, lastH = 0;     // size drawn last frame
     bool shown = false, shownLast = false;
+    // panelsSetHudRects: a widget at its default place moves off the game's own display. x/y and the anchor stay its
+    // default place (that is what is saved); asideX/asideY are where it is drawn meanwhile.
+    bool autoPlaced = false;        // put into its slot, not moved by the player since (saved as ".auto")
+    bool aside = false;
+    float asideX = 0, asideY = 0, asideW = 0, asideH = 0;
+    bool asideApply = false;        // give its window the changed place
+    bool asideFresh = true;         // just placed: moves aside at once, later only after a moment
+    float blockedFor = 0, freeFor = 0; // seconds
 };
 
 std::vector<std::unique_ptr<HostPanel>> g_panels;
 ImVec2 g_screen(0, 0);
+std::vector<HudRect> g_hudRects;
+bool g_hudRectsUsed = false; // the host reports them (panelsSetHudRects)
 
 // suspend_widgets (ABI minor 5): widgets another plugin hides for a while. Per start only, never saved.
 struct Suspension {
@@ -141,6 +151,7 @@ void save(HostPanel& q) {
         hostSetSettingInt(settingKey(q) + ".video", q.inVideo ? 1 : 0);
         hostSetSettingInt(settingKey(q) + ".photo", q.inPhoto ? 1 : 0);
     }
+    if (g_hudRectsUsed) hostSetSettingInt(settingKey(q) + ".auto", q.autoPlaced ? 1 : 0);
 }
 
 // HORIZON_PANEL_VIDEO: the player's choices, else the plugin's default (VIDEO_ON). A player who had switched "Hide in photos
@@ -208,6 +219,7 @@ bool load(HostPanel& q) {
     q.scale = sc < 0.5f ? 0.5f : sc > 2.5f ? 2.5f : sc;
     const int bg = hostSettingInt(settingKey(q) + ".bg", -2); // -2: never saved, the plugin's default
     q.bg = bg == -2 ? q.defaultBg : bg < 0 ? -1 : bg > 100 ? 100 : bg;
+    q.autoPlaced = hostSettingInt(settingKey(q) + ".auto", 0) == 1; // an entry without it counts as moved by the player
     return true;
 }
 
@@ -394,6 +406,11 @@ struct Rect {
     }
 };
 
+// Where a widget is drawn: its place, or beside the game's own display.
+ImVec2 placeNow(const HostPanel& q) { return q.aside ? ImVec2(q.asideX, q.asideY) : ImVec2(q.x, q.y); }
+// The player moved it: from now on it stays there.
+void movedByPlayer(HostPanel& q) { q.autoPlaced = q.aside = false; }
+
 // Widgets on screen now (placed, drawn last frame, not minimised), except self.
 std::vector<Rect> otherWidgets(const HostPanel* self) {
     std::vector<Rect> out;
@@ -401,7 +418,8 @@ std::vector<Rect> otherWidgets(const HostPanel* self) {
         const HostPanel& o = *up;
         if (&o == self || !isWidget(o) || o.minimized || !usable(o) || suspended(o) || o.x < 0.0f || !o.shownLast || o.lastW <= 0.0f) continue;
         if (o.slotFrames > 0) continue;
-        out.push_back(Rect{o.x, o.y, o.lastW, o.lastH});
+        const ImVec2 p = placeNow(o);
+        out.push_back(Rect{p.x, p.y, o.lastW, o.lastH});
     }
     return out;
 }
@@ -424,6 +442,51 @@ ImVec2 slotPlace(const HostPanel& q, float w, float h) {
     r.x = std::fmax(0.0f, std::fmin(r.x, W - w));
     r.y = std::fmax(0.0f, std::fmin(r.y, H - h));
     return ImVec2(r.x, r.y);
+}
+
+// Widgets at their default place that lie over the game's own display (g_hudRects): aside, and back again.
+void avoidHud(float dt) {
+    const float s = uiScale(), g = gap();
+    const float backAfter = g_hudRects.empty() ? 5.0f : 1.0f; // none at all: perhaps only a pause
+    for (auto& up : g_panels) {
+        HostPanel& q = *up;
+        if (!(q.flags & HORIZON_PANEL_HUD) || !q.autoPlaced || !isWidget(q) || q.minimized || !usable(q) || suspended(q)) continue;
+        if (q.placeNext || q.slotFrames > 0 || q.anchorFrames > 0 || q.userDrag || !q.shownLast || q.x < 0.0f || q.lastW <= 0.0f) continue;
+        std::vector<HudRect> others;
+        for (const Rect& o : otherWidgets(&q)) others.push_back(HudRect{o.x, o.y, o.w, o.h});
+        const HudRect home{q.x, q.y, q.lastW, q.lastH};
+        if (q.aside && (std::fabs(q.asideW - q.lastW) > 0.5f || std::fabs(q.asideH - q.lastH) > 0.5f)) {
+            // its content grew or shrank: the edge it is near stays
+            placeAt(anchorOf(q.asideX, q.asideY, q.asideW, q.asideH, g_screen.x, g_screen.y), q.lastW, q.lastH, g_screen.x, g_screen.y, q.asideX,
+                    q.asideY);
+            q.asideW = q.lastW;
+            q.asideH = q.lastH;
+            q.asideApply = true;
+        }
+        const ImVec2 p = placeNow(q);
+        // aside: more than 2 px of overlap for 0.3 s; home: only once it has the full gap for a second. An area that
+        // changes a little or flickers moves nothing.
+        const bool blocked = hudOverlapAny(HudRect{p.x, p.y, q.lastW, q.lastH}, g_hudRects, -2.0f * s);
+        q.blockedFor = blocked ? q.blockedFor + dt : 0.0f;
+        const bool homeFree = q.aside && !hudOverlapAny(home, g_hudRects, g - 0.5f) && !hudOverlapAny(home, others, 0.0f);
+        q.freeFor = homeFree ? q.freeFor + dt : 0.0f;
+        if (q.freeFor >= backAfter) {
+            q.aside = false;
+            q.asideApply = true;
+            q.blockedFor = q.freeFor = 0.0f;
+        } else if (blocked && (q.asideFresh || q.blockedFor >= 0.3f)) {
+            q.blockedFor = 0.0f;
+            float x = q.x, y = q.y;
+            const bool room = placeOffHud(home, g_screen.x, g_screen.y, margin(), g, others, g_hudRects, x, y);
+            if (room || q.aside) q.asideApply = true;
+            q.aside = room;
+            q.asideX = x;
+            q.asideY = y;
+            q.asideW = q.lastW;
+            q.asideH = q.lastH;
+        }
+        if (!g_hudRects.empty()) q.asideFresh = false;
+    }
 }
 
 // Snaps a window's top-left corner to the screen edges (at the slot margin), the centre lines and the edges
@@ -668,6 +731,13 @@ void panelSetWidgetShown(const std::string& pluginId, const std::string& key, bo
     logLine(HORIZON_LOG_INFO, pluginId.c_str(), "widget \"%s\" %s (page header)", key.c_str(), show ? "shown" : "hidden");
 }
 
+void panelsSetHudRects(const HudRect* rects, int count) {
+    g_hudRectsUsed = true;
+    g_hudRects.clear();
+    for (int i = 0; rects && i < count; i++)
+        if (rects[i].w > 0.0f && rects[i].h > 0.0f) g_hudRects.push_back(rects[i]);
+}
+
 void panelsBeginFrame() {
     for (auto& q : g_panels) {
         q->shownLast = q->shown;
@@ -756,6 +826,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
         for (auto& q : g_panels) q->placeNext = true;
     }
     const bool menuOpen = f.menuOpen;
+    if (g_hudRectsUsed && !menuOpen && !f.layout) avoidHud(ImGui::GetIO().DeltaTime);
     bool any = false;
     for (size_t i = 0; i < g_panels.size(); i++) {
         HostPanel& q = *g_panels[i];
@@ -803,6 +874,8 @@ bool panelsDrawWindows(const PanelsFrame& f) {
             q.anchorFrames = 1;
         if (q.placeNext) {
             q.placeNext = false;
+            q.aside = q.asideApply = false; // from its default place again (panelsSetHudRects)
+            q.asideFresh = true;
             if (popout) {
                 ImGui::SetNextWindowPos(ImVec2(fit.x, fit.y), ImGuiCond_Always);
                 ImGui::SetNextWindowSize(ImVec2(fit.w, fit.h), ImGuiCond_Always);
@@ -852,6 +925,8 @@ bool panelsDrawWindows(const PanelsFrame& f) {
             ImGui::SetNextWindowPos(ImVec2(q.x, q.y), ImGuiCond_Always);
             if (!autoSize && q.w > 0.0f) ImGui::SetNextWindowSize(ImVec2(q.w, q.h), ImGuiCond_Always);
         }
+        if (q.asideApply || (q.aside && (q.anchorFrames > 0 || f.layout))) ImGui::SetNextWindowPos(placeNow(q), ImGuiCond_Always);
+        q.asideApply = false;
         // widgets: the theme's widget box (Stadium rgba(6,10,12,.78), Exchange rgba(0,0,0,.66)) at the player's widget
         // background (General, the default 65 % gives the theme's alpha) times the panel's own opacity
         const HorizonStyle* hs = hostStyle();
@@ -909,6 +984,7 @@ bool panelsDrawWindows(const PanelsFrame& f) {
                 if (--q.slotFrames == 0) {
                     q.x = pos.x;
                     q.y = pos.y;
+                    q.autoPlaced = true;
                     reanchor(q);
                     save(q);
                     logLine(HORIZON_LOG_INFO, q.ownerId.c_str(), "widget \"%s\" placed in its slot at %.0f,%.0f", q.key.c_str(), pos.x, pos.y);
@@ -929,9 +1005,11 @@ bool panelsDrawWindows(const PanelsFrame& f) {
                 const bool grabbed = (g.MovingWindow && g.MovingWindow->RootWindow == self) ||
                                      (g.ActiveIdWindow && g.ActiveIdWindow->RootWindow == self);
                 if (menuOpen && !f.layout && ImGui::IsMouseDown(ImGuiMouseButton_Left) && grabbed) q.userDrag = true;
-                const bool moved = std::fabs(pos.x - q.x) > 0.5f || std::fabs(pos.y - q.y) > 0.5f;
+                const ImVec2 was = placeNow(q);
+                const bool moved = std::fabs(pos.x - was.x) > 0.5f || std::fabs(pos.y - was.y) > 0.5f;
                 const bool resized = !autoSize && (std::fabs(size.x - q.w) > 0.5f || std::fabs(size.y - q.h) > 0.5f);
                 if (q.userDrag && (moved || resized)) {
+                    movedByPlayer(q);
                     q.x = pos.x;
                     q.y = pos.y;
                     if (!autoSize) {
@@ -1060,7 +1138,7 @@ void panelsDrawLayout() {
         HostPanel& q = *up;
         if (!isWidget(q) || q.minimized || !usable(q) || suspended(q) || q.x < 0.0f || q.lastW <= 0.0f || q.slotFrames > 0) continue;
         ImGui::PushID(&q);
-        const ImVec2 a(q.x, q.y), b(q.x + q.lastW, q.y + q.lastH);
+        const ImVec2 a = placeNow(q), b(a.x + q.lastW, a.y + q.lastH);
         // move: the whole widget
         ImGui::SetCursorScreenPos(a);
         ImGui::SetNextItemAllowOverlap();
@@ -1088,8 +1166,11 @@ void panelsDrawLayout() {
         if (dragging && g_drag.what == 1) {
             const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
             const ImVec2 p = snap(&q, ImVec2(g_drag.startPos.x + d.x, g_drag.startPos.y + d.y), ImVec2(q.lastW, q.lastH));
-            q.x = p.x;
-            q.y = p.y;
+            if (d.x != 0.0f || d.y != 0.0f || !q.aside) { // a click on a widget that is aside does not move it
+                if (q.aside || p.x != a.x || p.y != a.y) movedByPlayer(q);
+                q.x = p.x;
+                q.y = p.y;
+            }
         } else if (dragging && g_drag.what == 2) {
             const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
             if (autoSized(q)) {
@@ -1098,8 +1179,8 @@ void panelsDrawLayout() {
                 const float f = std::fmax(fx, fy);
                 q.scale = std::fmax(0.5f, std::fmin(2.5f, std::round(g_drag.startScale * f * 20.0f) / 20.0f));
             } else {
-                q.w = std::fmax(120.0f * s, std::fmin(g_drag.startSize.x + d.x, screen.x - q.x));
-                q.h = std::fmax(80.0f * s, std::fmin(g_drag.startSize.y + d.y, screen.y - q.y));
+                q.w = std::fmax(120.0f * s, std::fmin(g_drag.startSize.x + d.x, screen.x - a.x));
+                q.h = std::fmax(80.0f * s, std::fmin(g_drag.startSize.y + d.y, screen.y - a.y));
             }
         }
         if (sizeHov || (dragging && g_drag.what == 2)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);

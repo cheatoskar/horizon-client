@@ -174,6 +174,9 @@ void Net::submit(const NetJob& job) {
             session_ = s;
         }
 #endif
+#ifdef HZ_OPENTMF
+        alive_ = 4;
+#endif
         threads_.emplace_back(&Net::worker, this, Lane::Api);
         for (int i = 0; i < 3; i++) threads_.emplace_back(&Net::worker, this, Lane::Image);
     }
@@ -224,9 +227,7 @@ void Net::stop() {
         gen_++;
         threads.swap(threads_);
         // closing the session makes the running requests fail at once
-#ifdef HZ_OPENTMF
-        if (!threads.empty() && hzot::host() && hzot::host()->http_cancel_all) hzot::host()->http_cancel_all(hzot::plugin());
-#else
+#ifndef HZ_OPENTMF
         if (session_) {
             WinHttpCloseHandle(static_cast<HINTERNET>(session_));
             session_ = nullptr;
@@ -234,6 +235,14 @@ void Net::stop() {
 #endif
     }
     cv_.notify_all();
+#ifdef HZ_OPENTMF
+    // again until every worker is back: one may be on its way into http_request_sync, after the cancel
+    while (!threads.empty() && hzot::host() && hzot::host()->http_cancel_all) {
+        hzot::host()->http_cancel_all(hzot::plugin());
+        std::unique_lock<std::mutex> lock(m_);
+        if (cv_.wait_for(lock, std::chrono::milliseconds(20), [this] { return alive_ == 0; })) break;
+    }
+#endif
     for (std::thread& t : threads)
         if (t.joinable()) t.join();
     std::lock_guard<std::mutex> lock(m_);
@@ -248,7 +257,13 @@ void Net::worker(Lane lane) {
         {
             std::unique_lock<std::mutex> lock(m_);
             for (;;) {
-                if (stopping_) return;
+                if (stopping_) {
+#ifdef HZ_OPENTMF
+                    alive_--;
+                    cv_.notify_all();
+#endif
+                    return;
+                }
                 if (!q_[li].empty()) {
                     const uint64_t now = nowMs();
                     if (now >= nextStart_[li]) break;

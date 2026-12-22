@@ -45,6 +45,9 @@
 #include "ckui.h"
 #include "tmx_logic.h"
 #include "tmx_net.h"
+#ifdef HZ_OPENTMF
+#include "horizon_on_opentmf.h" // hzot::touch()
+#endif
 
 using tmx::Track;
 
@@ -457,8 +460,13 @@ void cancelLater() {
     setMsg("", 0);
 }
 
+// OpenTMF without a TrackMania folder (a phone) or with one that cannot be written: my data folder, from which
+// play_map_file starts maps too.
+std::string ownMapPath(const std::string& name, int id) { return dataFile("maps\\") + tmx::mapFileName(name, id); }
+
 std::string mapPathFor(const std::string& name, int id) {
     const HorizonGameInfo* gi = g_host->game_info();
+    if (g_otmf && !(gi && gi->user_folder && *gi->user_folder)) return ownMapPath(name, id);
     const std::string dir = tmx::downloadFolder(g_forever || g_otmf, gi && gi->user_folder ? gi->user_folder : "", gi && gi->game_folder ? gi->game_folder : "");
     return dir + tmx::mapFileName(name, id);
 }
@@ -506,8 +514,13 @@ void handleMap(const Pending& p, const tmx::NetResult& res) {
         if (p.later) g_later = Later();
         return;
     }
-    const std::string path = mapPathFor(p.name, p.id);
-    if (!tmx::createDirs(path) || !tmx::writeFile(path, res.r.body.data(), res.r.body.size())) {
+    std::string path = mapPathFor(p.name, p.id);
+    bool saved = tmx::createDirs(path) && tmx::writeFile(path, res.r.body.data(), res.r.body.size());
+    if (!saved && g_otmf) {
+        path = ownMapPath(p.name, p.id);
+        saved = tmx::createDirs(path) && tmx::writeFile(path, res.r.body.data(), res.r.body.size());
+    }
+    if (!saved) {
         setMsg("Could not save the map", 2);
         logf(HORIZON_LOG_WARN, "could not write %s", path.c_str());
         if (p.later) g_later = Later();
@@ -522,7 +535,7 @@ void handleMap(const Pending& p, const tmx::NetResult& res) {
         return;
     }
     if (!p.play) {
-        setMsg("Saved", 1);
+        setMsg(g_otmf && path == ownMapPath(p.name, p.id) ? "Saved. Start it here with Play." : "Saved", 1);
         ck::toast(g_host, HORIZON_TOAST_OK, "Map saved", p.name.c_str());
         return;
     }
@@ -859,7 +872,11 @@ int drawCard(const ck::Palette& pal, const Track& t, float w, float h) {
     dl->PopClipRect();
 
     // favourite star on the thumbnail
+#ifdef HZ_OPENTMF
+    const float sb = (hzot::touch() ? 40.0f : 26.0f) * s;
+#else
     const float sb = 26.0f * s;
+#endif
     const ImVec2 sp(p.x + w - sb - 4.0f * s, p.y + 4.0f * s);
     ImGui::SetCursorScreenPos(sp);
     int result = open ? 1 : 0;
@@ -957,9 +974,7 @@ void drawDetail(const ck::Palette& pal, View& v) {
         return;
     }
     ImGui::SameLine();
-    ImGui::PushFont(ck::font(g_host, 1));
-    ImGui::TextUnformatted(t.name.c_str());
-    ImGui::PopFont();
+    ck::titleItem(L, t.name.c_str());
     ImGui::Dummy(ImVec2(0, 2.0f * s));
 
     const float avail = ImGui::GetContentRegionAvail().x;

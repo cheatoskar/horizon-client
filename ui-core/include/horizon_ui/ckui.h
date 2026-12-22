@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -219,6 +220,101 @@ inline void text(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 col, con
     dl->AddText(f, size, p, col, t.c_str());
 }
 inline ImVec2 textSize(ImFont* f, float size, const std::string& t) { return f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str()); }
+
+// Names in a font without the fallback glyphs (title, label, display: with them the atlas would grow by megabytes per
+// font). The characters the font lacks come from the bold font, which has them (1.0.4), with capitals as high as f's
+// (mixedSize) and on the same baseline. A text the font has completely is one plain AddText / CalcTextSizeA, exactly as before 1.0.5.
+struct MixedRun {
+    ImFont* font;
+    const char* begin;
+    const char* end;
+};
+// The next run of t..end in one font. A character neither font has stays with f (its "?").
+inline MixedRun mixedRun(ImFont* f, ImFont* fallback, const char* t, const char* end) {
+    MixedRun r{f, t, t};
+    while (r.end < end) {
+        unsigned int cp = 0;
+        const int n = ImTextCharFromUtf8(&cp, r.end, end);
+        const bool other = fallback && fallback != f && cp >= 0x20 && cp <= IM_UNICODE_CODEPOINT_MAX && !f->FindGlyphNoFallback(static_cast<ImWchar>(cp)) &&
+                           fallback->FindGlyphNoFallback(static_cast<ImWchar>(cp));
+        ImFont* use = other ? fallback : f;
+        if (r.end == r.begin) r.font = use;
+        else if (use != r.font) break;
+        r.end += n > 0 ? n : 1;
+    }
+    if (r.end > end) r.end = end;
+    return r;
+}
+// The bold font's size next to f at size: the fallback glyphs are small for their font size (Noto's line height leaves room
+// for Thai and Devanagari), so its Zhe is made as high as f's H.
+inline float mixedSize(ImFont* f, ImFont* fallback, float size) {
+    const ImFontGlyph* h = f->FindGlyphNoFallback('H');
+    const ImFontGlyph* zh = fallback->FindGlyphNoFallback(static_cast<ImWchar>(0x0416));
+    if (!h || !zh || zh->Y1 <= zh->Y0) return size;
+    const float k = ((h->Y1 - h->Y0) / f->FontSize) / ((zh->Y1 - zh->Y0) / fallback->FontSize);
+    return size * std::min(std::max(k, 1.0f), 1.7f);
+}
+// True when f draws all of t by itself (or nobody can draw the rest).
+inline bool mixedPlain(const Look& L, ImFont* f, const char* t) {
+    const char* end = t + std::strlen(t);
+    const MixedRun r = mixedRun(f, font(L, kFontBold), t, end);
+    return r.end == end && r.font == f;
+}
+inline float mixedWidth(const Look& L, ImFont* f, float size, const char* t) {
+    if (mixedPlain(L, f, t)) return f->CalcTextSizeA(size, 1e9f, 0.0f, t).x;
+    float w = 0.0f;
+    for (const char *c = t, *end = t + std::strlen(t); c < end;) {
+        const MixedRun r = mixedRun(f, font(L, kFontBold), c, end);
+        w += r.font->CalcTextSizeA(r.font == f ? size : mixedSize(f, r.font, size), 1e9f, 0.0f, r.begin, r.end).x;
+        c = r.end;
+    }
+    return w;
+}
+// shear, bold: for the characters of the bold font only, so they suit an italic, heavier title font: x shift per px above
+// the baseline, and the offset of a second copy (0: none).
+inline void mixedText(const Look& L, ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, const char* t, float shear = 0.0f, float bold = 0.0f) {
+    if (mixedPlain(L, f, t)) {
+        dl->AddText(f, size, p, c, t);
+        return;
+    }
+    const float baseline = f->Ascent * size / f->FontSize;
+    float x = p.x;
+    for (const char *s = t, *end = t + std::strlen(t); s < end;) {
+        const MixedRun r = mixedRun(f, font(L, kFontBold), s, end);
+        const float rs = r.font == f ? size : mixedSize(f, r.font, size);
+        if (r.font == f) {
+            dl->AddText(f, size, ImVec2(x, p.y), c, r.begin, r.end);
+        } else {
+            const int v0 = dl->VtxBuffer.Size;
+            const ImVec2 at(x, p.y + baseline - r.font->Ascent * rs / r.font->FontSize);
+            dl->AddText(r.font, rs, at, c, r.begin, r.end);
+            if (bold > 0.0f) dl->AddText(r.font, rs, ImVec2(at.x + bold, at.y), c, r.begin, r.end);
+            if (shear != 0.0f)
+                for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x += (p.y + baseline - dl->VtxBuffer[i].pos.y) * shear;
+        }
+        x += r.font->CalcTextSizeA(rs, 1e9f, 0.0f, r.begin, r.end).x;
+        s = r.end;
+    }
+}
+// How the bold font's characters are drawn next to Stadium's title font (Barlow Condensed ExtraBold Italic).
+inline float titleShear(const Look& L) { return L.legacy || L.skew <= 0.0f ? 0.0f : 0.2f; }
+inline float titleBold(const Look& L) { return L.legacy || L.skew <= 0.0f ? 0.0f : 0.6f * L.scale; }
+// A name as an ImGui item in the title font (a page heading).
+inline void titleItem(const Look& L, const char* t) {
+    ImFont* f = font(L, kFontTitle);
+    ImGui::PushFont(f);
+    if (mixedPlain(L, f, t)) {
+        ImGui::TextUnformatted(t);
+    } else {
+        const float size = ImGui::GetFontSize();
+        const ImGuiWindow* w = ImGui::GetCurrentWindow();
+        const ImVec2 at(w->DC.CursorPos.x, w->DC.CursorPos.y + w->DC.CurrLineTextBaseOffset); // where TextUnformatted draws
+        const ImVec2 sz(std::floor(mixedWidth(L, f, size, t) + 0.99999f), size);
+        ImGui::ItemSize(sz, 0.0f);
+        if (ImGui::ItemAdd(ImRect(at, ImVec2(at.x + sz.x, at.y + sz.y)), 0)) mixedText(L, ImGui::GetWindowDrawList(), f, size, at, ImGui::GetColorU32(ImGuiCol_Text), t, titleShear(L), titleBold(L));
+    }
+    ImGui::PopFont();
+}
 // A muted one-line hint.
 inline void hint(const Palette& p, const char* s) {
     ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
@@ -793,7 +889,7 @@ inline float drawWidgetTitle(const Look& L, ImDrawList* dl, ImVec2 p, float w, c
         return th + 3.0f * L.scale + t + 3.0f * L.scale;
     }
     ImFont* f = font(L, kFontTitle);
-    dl->AddText(f, stadiumSize, p, textCol, up.c_str());
+    mixedText(L, dl, f, stadiumSize, p, textCol, up.c_str(), titleShear(L), titleBold(L));
     return std::ceil(stadiumSize * 1.15f);
 }
 #endif
@@ -1307,23 +1403,91 @@ inline std::string urlEscape(const std::string& s) {
     }
     return o;
 }
-// Nadeo formatting codes removed ("$o$fffName" -> "Name").
+// The plain letter (or digit) behind a "fancy" character outside the Basic Multilingual Plane, 0 for any other.
+// Dear ImGui here has 16-bit characters (no IMGUI_USE_WCHAR32: that would change the ImGui layout plugins share), so
+// it can only draw these as "?". Player names use them a lot: Mathematical Alphanumeric Symbols (bold, script, fraktur,
+// double-struck... A-Z, a-z, Greek, 0-9) and the parenthesized, squared and negative letters and regional indicators of
+// Enclosed Alphanumeric Supplement. The same as Unicode's compatibility mapping (NFKC) where it has one.
+inline unsigned plainLetter(unsigned cp) {
+    if (cp >= 0x1D400 && cp <= 0x1D6A3) {
+        const unsigned i = (cp - 0x1D400) % 52;
+        return i < 26 ? 'A' + i : 'a' + (i - 26);
+    }
+    if (cp == 0x1D6A4) return 0x0131; // dotless i
+    if (cp == 0x1D6A5) return 0x0237; // dotless j
+    if (cp >= 0x1D6A8 && cp <= 0x1D7C9) {
+        static const unsigned short kGreek[58] = {
+            0x0391, 0x0392, 0x0393, 0x0394, 0x0395, 0x0396, 0x0397, 0x0398, 0x0399, 0x039A, 0x039B, 0x039C, 0x039D, 0x039E, 0x039F,
+            0x03A0, 0x03A1, 0x0398, 0x03A3, 0x03A4, 0x03A5, 0x03A6, 0x03A7, 0x03A8, 0x03A9, 0x2207, 0x03B1, 0x03B2, 0x03B3, 0x03B4,
+            0x03B5, 0x03B6, 0x03B7, 0x03B8, 0x03B9, 0x03BA, 0x03BB, 0x03BC, 0x03BD, 0x03BE, 0x03BF, 0x03C0, 0x03C1, 0x03C2, 0x03C3,
+            0x03C4, 0x03C5, 0x03C6, 0x03C7, 0x03C8, 0x03C9, 0x2202, 0x03B5, 0x03B8, 0x03BA, 0x03C6, 0x03C1, 0x03C0};
+        return kGreek[(cp - 0x1D6A8) % 58];
+    }
+    if (cp >= 0x1D7CE && cp <= 0x1D7FF) return '0' + (cp - 0x1D7CE) % 10;
+    if (cp >= 0x1F100 && cp <= 0x1F10A) return cp == 0x1F100 ? '0' : '0' + (cp - 0x1F101); // 0. 0, 1, .. 9,
+    const unsigned letters[] = {0x1F110, 0x1F130, 0x1F150, 0x1F170, 0x1F1E6}; // (A) [A] negative circled / squared, regional
+    for (unsigned first : letters)
+        if (cp >= first && cp < first + 26) return 'A' + (cp - first);
+    return 0;
+}
+
+// Nadeo formatting codes removed ("$o$fffName" -> "Name"), the same rules as the game: $$ is a $, $ + 1..3 hex digits a
+// colour, $l / $h / $p with an optional [link] (the link is not shown), any other character after $ one code. Keeps the
+// UTF-8 whole (a code never cuts a character in half: that drew as "?"), and turns the characters plainLetter knows
+// into their letter. Bytes that are not UTF-8 stay as they are.
 inline std::string stripCodes(const std::string& in) {
+    auto hex = [](char h) { return (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'); };
+    // length of the UTF-8 sequence at i (1 for ASCII and for bytes that do not start a whole sequence)
+    auto seqLen = [&in](size_t i) -> size_t {
+        const unsigned char b = static_cast<unsigned char>(in[i]);
+        const size_t n = b >= 0xF0 && b <= 0xF4 ? 4 : b >= 0xE0 ? 3 : b >= 0xC2 && b < 0xE0 ? 2 : 1;
+        if (n == 1 || i + n > in.size()) return 1;
+        for (size_t k = 1; k < n; k++)
+            if ((static_cast<unsigned char>(in[i + k]) & 0xC0u) != 0x80u) return 1;
+        return n;
+    };
     std::string out;
-    for (size_t i = 0; i < in.size(); i++) {
+    out.reserve(in.size());
+    const size_t n = in.size();
+    for (size_t i = 0; i < n;) {
         if (in[i] != '$') {
-            out += in[i];
+            const size_t len = seqLen(i);
+            unsigned plain = 0;
+            if (len == 4) {
+                const unsigned cp = (static_cast<unsigned>(in[i] & 0x07) << 18) | (static_cast<unsigned>(in[i + 1] & 0x3F) << 12) |
+                                    (static_cast<unsigned>(in[i + 2] & 0x3F) << 6) | static_cast<unsigned>(in[i + 3] & 0x3F);
+                plain = plainLetter(cp);
+            }
+            if (plain < 0x80 && plain) {
+                out += static_cast<char>(plain);
+            } else if (plain) { // Greek, dotless i/j, nabla, partial differential: two or three bytes
+                if (plain < 0x800) {
+                    out += static_cast<char>(0xC0 | (plain >> 6));
+                } else {
+                    out += static_cast<char>(0xE0 | (plain >> 12));
+                    out += static_cast<char>(0x80 | ((plain >> 6) & 0x3F));
+                }
+                out += static_cast<char>(0x80 | (plain & 0x3F));
+            } else {
+                out.append(in, i, len);
+            }
+            i += len;
             continue;
         }
-        if (i + 1 >= in.size()) break;
-        const char c = in[i + 1];
-        if (c == '$') {
+        if (i + 1 >= n) break; // a $ at the very end
+        const char d = in[i + 1];
+        if (d == '$') {
             out += '$';
-            i++;
-        } else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-            i += 3 < in.size() - i ? 3 : in.size() - i - 1;
+            i += 2;
+        } else if (hex(d)) {
+            size_t k = 1;
+            while (k < 3 && i + 1 + k < n && hex(in[i + 1 + k])) k++;
+            i += 1 + k;
+        } else if ((d == 'l' || d == 'L' || d == 'h' || d == 'H' || d == 'p' || d == 'P') && i + 2 < n && in[i + 2] == '[') {
+            const size_t close = in.find(']', i + 3);
+            i = close == std::string::npos ? n : close + 1;
         } else {
-            i++;
+            i += 1 + seqLen(i + 1); // one code, a whole character
         }
     }
     return out;

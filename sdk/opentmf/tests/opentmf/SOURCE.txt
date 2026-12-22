@@ -1,5 +1,6 @@
-opentmf_plugin.h and opentmf_imgui.h copied unchanged from the OpenTMF repo (TMNF-Rust), docs/plugin-api/,
-last changed in commit 33c27b9d76afbd455b246a401bdeac25513950ba (2026-12-20, "docs: plugin ABI v1 re-check fixes
-(scale via ui-core, cursor, TMX hosts, disable_self)"); repo HEAD at copy time 33c27b9d76afbd455b246a401bdeac25513950ba.
-DRAFT revision 2 (re-checked). New since 9b79419: OtmfHostApi::disable_self.
+opentmf_plugin.h, opentmf_imgui.h and LICENSE copied unchanged from the OpenTMF repo (TMNF-Rust), docs/plugin-api/,
+at commit ca9ba342f79bd9c27d386527df259e46c6f7e2e1 (2026-12-21). ABI 1.1: shader_set_look, shader_get_look,
+capture_keyboard, capture_view, gpu_times, get_hud_rects and set_map_comments at the end of OtmfHostApi,
+OtmfGameInfo::environments.
+The two headers are MIT (LICENSE in this folder); the rest of OpenTMF is GPLv3.
 Only for the adapter's compile test: do not edit, copy again when OpenTMF changes them.

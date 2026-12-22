@@ -91,6 +91,9 @@ private:
     bool stopping_ = false;
     unsigned gen_ = 1;
     void* session_ = nullptr;       // HINTERNET, shared by the workers
+#ifdef HZ_OPENTMF
+    int alive_ = 0;                 // workers that have not returned yet
+#endif
 };
 
 // Deletes the oldest cache files when there are more than keep (game start, worker thread).

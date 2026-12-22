@@ -9,6 +9,7 @@
 
 #include <climits>
 
+#include "common/util.h"
 #include "horizon_on_opentmf.h"
 #include "tmx_direct.h"
 
@@ -73,7 +74,8 @@ public:
         cs.size = sizeof(cs);
         if (h->get_car_state(hzot::plugin(), 0, &cs) != OTMF_OK || !(cs.flags & OTMF_CAR_VALID) || (cs.flags & OTMF_CAR_REPLAY)) return nullptr;
         run_.race = true;
-        run_.state = (cs.flags & OTMF_CAR_FINISHED) ? 2 : (cs.flags & OTMF_CAR_RUNNING) ? 1 : 0;
+        // OTMF_CAR_RUNNING is set in the countdown too (race time 0): that is still "before the start" on Horizon
+        run_.state = (cs.flags & OTMF_CAR_FINISHED) ? 2 : (cs.flags & OTMF_CAR_RUNNING) && cs.race_time_ms > 0 ? 1 : 0;
         run_.timeMs = cs.race_time_ms;
         run_.cpsFromList = true;
         readCps(0, cs, &run_.cps);
@@ -134,6 +136,21 @@ public:
     void replayGone() override {
         respawnAt_.clear();
         lastMs_ = -1;
+    }
+
+    int pause() override { return tmxDirectPause(); }
+
+    // OpenTMF saves the player's own replays next to the plugins: <data>/replays/.
+    std::wstring ownReplays() const override {
+        const OtmfHostApi* h = hzot::host();
+        const OtmfGameInfo* g = h && h->game_info ? h->game_info() : nullptr;
+        if (!OTMF_HAS(OtmfGameInfo, g, plugins_folder) || !g->plugins_folder) return std::wstring();
+        std::wstring p = horizon::wide(g->plugins_folder);
+        for (wchar_t& c : p)
+            if (c == L'/') c = L'\\';
+        while (!p.empty() && p.back() == L'\\') p.pop_back();
+        const size_t cut = p.find_last_of(L'\\');
+        return cut == std::wstring::npos ? std::wstring() : p.substr(0, cut + 1) + L"replays\\";
     }
 
     const HorizonHostApi* host() override { return &api_; }

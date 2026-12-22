@@ -11,7 +11,7 @@ and x64, Linux and Android arm64 (CMake). MIT licence (`LICENSE`); the fonts kee
 ## Where it lives and why
 
 I keep it as the folder `ui-core/` of the horizon-client repo, released with tags `ui-core-vX.Y.Z`
-(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; `1.0.3` a smaller atlas at high scale; see `CHANGELOG.md`), and not as a repo of its own:
+(first: `ui-core-v1.0.0`; `1.0.1` adds `setProductName`; `1.0.2` player-name glyphs and `setProductLabel`; `1.0.3` a smaller atlas at high scale; `1.0.4` the "fancy" letters of nicknames; `1.0.5` the same letters in headings; see `CHANGELOG.md`), and not as a repo of its own:
 
 - Horizon Client is the only place it is developed and tested today: the previews (`tests\ui_preview_standalone.cmd`,
   `tests\plugin_preview.cmd`), the host test with real screenshots and the plugin previews all run against it. A second
@@ -53,6 +53,7 @@ The library draws; the host owns the window, the renderer backend, the settings 
 | `ui::setProductName(name)` | the name in the menu's logo slab, title line and section label; capitals as shown, nullptr/"" = `HORIZON` | not called (default) |
 | `ui::setProductLabel(label)` | the host's name in the footer ("<label> <version>") and the first row of About; as it should read ("OpenTMF"); nullptr/"" = `Horizon Client`. The version is `Model::hostVersion` | not called (default) |
 | `ui::setPanelHost(PanelHost)` | panel owners (opaque `PanelOwner*`), settings get/set, log, game state, layout mode, host flags, the guarded call into a plugin's draw function | `src/host/panels_glue.cpp` (SEH + ImGui stack repair) |
+| `ui::panelsSetHudRects(rects, count)` | the areas the game's own display uses, in window pixels (`HudRect` = `OtmfHudRect`): widgets at their default place move beside them, moved ones stay | not called: every widget as before |
 | `ui::Model`, `ui::Actions` | what the menu shows and what its buttons do, every frame | `src/host/overlay.cpp` |
 | `Model::blurTex` | the blurred game behind the menu (optional) | `src/host/ui/ui_blur.cpp`, Direct3D 9 |
 
@@ -88,13 +89,18 @@ copied between Horizon and OpenTMF looks the same: `ui.theme`, `ui.content_scale
 
 - Barlow Regular, Medium, SemiBold and Barlow Condensed Bold, ExtraBold Italic: SIL OFL 1.1 (`OFL-Barlow.txt`),
   unchanged from google/fonts, hashes in `SHA256SUMS`.
-- `NotoFallback-Subset.ttf`: the glyphs of player names that Barlow lacks (Greek, Cyrillic, Latin additional, arrows,
-  geometric shapes, symbols such as stars and suits, dingbats, hiragana and katakana, fullwidth Latin), 1834 codepoints,
-  265 KB. A subset of Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2 and Noto Sans JP (SIL OFL 1.1, `OFL-Noto.txt`),
-  made by `tools/make_fallback_font.py` and merged behind the body, bold and small fonts of every theme (not the titles
-  and labels: each font with the fallback adds about 2 MB to the atlas). No kanji (a full set is several MB); a name
-  with kanji, Arabic, Hebrew, Thai or Korean still shows `?` for those characters. A host without the file loses only
-  these glyphs.
+- `NotoFallback-Subset.ttf`: the glyphs of player names that Barlow lacks (Greek, Cyrillic, Latin Extended-A/B/C/D and
+  additional, IPA, modifier letters, small capitals and phonetic letters, super/subscripts, Hebrew, Thai, Devanagari,
+  arrows, geometric shapes, symbols such as stars and suits, dingbats, hiragana and katakana, fullwidth and halfwidth
+  forms), 3171 codepoints, 379 KB. A subset of Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2, Noto Sans JP, Noto
+  Sans Hebrew, Noto Sans Thai and Noto Sans Devanagari (SIL OFL 1.1, `OFL-Noto.txt`), made by
+  `tools/make_fallback_font.py` and merged behind the body, bold and small fonts of every theme (not the titles and
+  labels). The blocks come from a sample of 223 in-game nicknames of TMX replays. No kanji, Hangul or Arabic (several MB);
+  those still show `?`. No shaping: Thai and Devanagari marks sit next to their letter, Hebrew runs left to right. A host
+  without the file loses only these glyphs.
+- Letters outside the Basic Multilingual Plane (mathematical bold/script/fraktur A-Z, squared and negative circled
+  letters, regional indicators) cannot be drawn: Dear ImGui here has 16-bit characters. `ck::stripCodes` (`ckui.h`), which
+  every name passes through, turns them into their plain letter (`ck::plainLetter`).
 - Atlas size (Stadium, no system fonts, one byte per pixel): 2048 x 2048 at scale 1, 1024 x 2048 at 1.25, 2048 x 2048 at
   1.67, 2048 x 4096 at 2.5. From scale 1.25 the glyphs have one sample per pixel instead of 2 x 2; `tests/ui_core_tests.cpp`
   prints the sizes and fails above 2048 x 4096.

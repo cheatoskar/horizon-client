@@ -42,6 +42,9 @@
 #include "src/game.h"
 #include "src/plat.h"
 #include "src/splits.h"
+#ifdef HZ_OPENTMF
+#include "horizon_on_opentmf.h" // hzot::touch()
+#endif
 
 namespace {
 
@@ -56,6 +59,16 @@ unsigned g_generation = 1; // bridge answers of an older generation (before a ma
 std::unique_ptr<wrh::Game> g_game; // what reads the game (src/game.h)
 bool g_forever = false;             // TMNF/TMUF and OpenTMF: splits polled, ghosts, Race the record
 bool g_otmf = false;                // OpenTMF (game id 0x20): play_map_file takes OTMF_PLAY_AGAINST
+bool g_askAgain = false;            // OpenTMF: TMX requests ended when I was switched off, asked again when on
+bool g_resumed = false;             // OpenTMF: switched on again: is it still the same run? (pollForever)
+// Fingers instead of a mouse (OpenTMF on a phone): larger click areas.
+bool touchUi() {
+#ifdef HZ_OPENTMF
+    return hzot::touch();
+#else
+    return false;
+#endif
+}
 // The exchanges a map's UID is looked up on, in order (United Forever: TMUF-X, then TMNF-X), and where the record
 // and the top list of the current map were found.
 std::vector<std::string> g_sites;
@@ -209,7 +222,7 @@ void askRecord() {
     const HorizonResult hr =
         g_host->bridge_request(g_host->plugin, "GET", path.c_str(), nullptr, 0, &onRecordInfo, reinterpret_cast<void*>(static_cast<uintptr_t>(g_generation)));
     g_tmxAsked = true;
-    g_targetStatus = hr == HORIZON_OK ? "Asking TMX..." : "Launcher connection off";
+    g_targetStatus = hr == HORIZON_OK ? "Asking TMX..." : g_otmf ? "TMX not available" : "Launcher connection off";
 }
 
 void refreshTarget() {
@@ -484,6 +497,9 @@ void loadMap(const HorizonEvent* e) {
     g_live.clear();
     g_runState = 0;
     g_nowMs = -1;
+    g_resumed = false;
+    if (g_askAgain) g_topUid.clear(); // refreshTarget below asks for the record, ensureTop for the list
+    g_askAgain = false;
     g_cpEvents.clear();
     g_lastFinish = wrh::FinishResult();
     g_raced = wrh::RaceGhost();
@@ -499,6 +515,17 @@ void pollForever() {
     if (!run) return;
     const ck::Run& r = *run;
     if (!r.race) return;
+    if (g_resumed) {
+        // switched on again: a run that was finished or restarted in the meantime is not the one I was following
+        g_resumed = false;
+        const bool same = r.state == 1 && r.timeMs >= g_nowMs && r.cps.size() >= g_live.size() && std::equal(g_live.begin(), g_live.end(), r.cps.begin());
+        if (g_runState == 1 && !same) {
+            g_live.clear();
+            g_respawnAt.clear();
+            g_runState = 0;
+            g_nowMs = -1;
+        }
+    }
     if (r.state == 1) g_nowMs = r.timeMs;
     if (g_runState != 1) return;
     // new splits (the finish comes with the FINISH event: the list's last entry once state is 2)
@@ -560,8 +587,9 @@ void slantText(ImDrawList* dl, ImFont* f, float size, ImVec2 pos, ImU32 col, con
     const float shear = ck::exchange(L) || italicFont ? 0.0f : 0.22f;
     if (italicFont) bold = 0.0f; // Barlow Condensed ExtraBold Italic: bold and slanted by itself
     const int v0 = dl->VtxBuffer.Size;
-    dl->AddText(f, size, pos, col, t);
-    if (bold > 0.0f) dl->AddText(f, size, ImVec2(pos.x + bold, pos.y), col, t);
+    // characters the title font lacks (map names) come from the bold font, slanted here when the title font is italic
+    ck::mixedText(L, dl, f, size, pos, col, t, italicFont ? ck::titleShear(L) : 0.0f, italicFont ? ck::titleBold(L) : 0.0f);
+    if (bold > 0.0f) ck::mixedText(L, dl, f, size, ImVec2(pos.x + bold, pos.y), col, t);
     if (shear <= 0.0f) return;
     const float mid = pos.y + size * 0.5f;
     for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x += (mid - dl->VtxBuffer[i].pos.y) * shear;
@@ -629,11 +657,12 @@ void rowBand(ImDrawList* dl, ImVec2 at, float w, float h, float padX, ImU32 col)
 
 // text cut with "..." so that it fits maxW at the given font and size
 std::string cutToWidth(ImFont* f, float size, std::string t, float maxW) {
-    if (f->CalcTextSizeA(size, 1e9f, 0.0f, t.c_str()).x <= maxW) return t;
+    const ck::Look L = ck::look(g_host);
+    if (ck::mixedWidth(L, f, size, t.c_str()) <= maxW) return t;
     while (t.size() > 1) {
         t.pop_back();
         while (t.size() > 1 && (static_cast<unsigned char>(t.back()) & 0xC0u) == 0x80u) t.pop_back();
-        if (f->CalcTextSizeA(size, 1e9f, 0.0f, (t + "...").c_str()).x <= maxW) return t + "...";
+        if (ck::mixedWidth(L, f, size, (t + "...").c_str()) <= maxW) return t + "...";
     }
     return "...";
 }
@@ -661,7 +690,7 @@ float slantHeading(const std::string& text, float maxW, float scale = 0.72f, ImU
     const std::string shown = maxW > 60.0f * s ? cutToWidth(title, size, full, maxW) : full;
     slantText(dl, title, size, at, col ? col : ImGui::GetColorU32(ck::palette(g_host).text), shown.c_str(), std::fmax(0.5f, 0.6f * s));
     const float h = std::ceil(size * 1.15f);
-    ImGui::Dummy(ImVec2(std::fmax(maxW, title->CalcTextSizeA(size, 1e9f, 0.0f, shown.c_str()).x), h));
+    ImGui::Dummy(ImVec2(std::fmax(maxW, ck::mixedWidth(L, title, size, shown.c_str())), h));
     return h;
 }
 
@@ -1267,7 +1296,7 @@ std::wstring recordCachePath() {
 bool canRaceRecord() {
     if (!g_forever || !g_host || !g_host->play_map_file || !g_host->return_to_menu || !g_host->get_game_state || !g_host->is_online) return false;
     const HorizonGameInfo* gi = g_host->game_info();
-    if (!gi || !gi->user_folder || !*gi->user_folder) return false;
+    if (!g_otmf && (!gi || !gi->user_folder || !*gi->user_folder)) return false;
     const std::wstring c = recordCachePath();
     return !c.empty() && horizon::fileExists(c);
 }
@@ -1314,6 +1343,10 @@ void handOverRecord() {
         g_raceStatus = g_forever ? "The game is not in the main menu." : "Go to the main menu first.";
     } else if (!g_forever) {
         savedOnly(); // an older host, an exe it does not know, or the game did not list the file: the file is in Downloaded
+    } else if (g_otmf && r == HORIZON_ERR_NOT_SUPPORTED) {
+        g_raceStatus = "This environment is not installed.";
+    } else if (g_otmf && r == HORIZON_ERR_BUSY) {
+        g_raceStatus = "Busy, try again.";
     } else {
         g_raceStatus = "The game did not take the replay (" + std::to_string(r) + ").";
     }
@@ -1339,15 +1372,19 @@ void startRaceFile(const std::wstring& cached, const std::string& mapName) {
     std::wstring dir;
     if (g_forever) {
         const HorizonGameInfo* gi = g_host->game_info();
-        dir = horizon::wide(gi->user_folder) + L"Tracks\\Replays\\Downloaded\\";
+        if (gi && gi->user_folder && *gi->user_folder) dir = horizon::wide(gi->user_folder) + L"Tracks\\Replays\\Downloaded\\";
     } else {
         const std::wstring folder = replaysFolder();
         if (!folder.empty()) dir = folder + L"Downloaded\\";
     }
-    const std::wstring dest = dir + horizon::wide(file);
-    if (dir.empty() || !horizon::ensureDir(dir) || !wrh::plat::copyFile(cached, dest)) {
-        g_raceStatus = g_forever ? "Could not copy the replay." : "Could not save the replay.";
-        return;
+    std::wstring dest = dir + horizon::wide(file);
+    const bool copied = !dir.empty() && horizon::ensureDir(dir) && wrh::plat::copyFile(cached, dest);
+    if (!copied) {
+        if (!g_otmf) {
+            g_raceStatus = g_forever ? "Could not copy the replay." : "Could not save the replay.";
+            return;
+        }
+        dest = cached; // a phone without a TrackMania folder: OpenTMF also starts replays from my data folder
     }
     if (!g_forever && !canHandOver()) {
         savedOnly();
@@ -1358,7 +1395,7 @@ void startRaceFile(const std::wstring& cached, const std::string& mapName) {
     const char* why = raceRecordBlocked();
     if (*why) {
         g_raceStatus = why;
-        ck::toast(g_host, HORIZON_TOAST_WARN, "Saved to Replays > Downloaded", why, HZ_ICON_FLAG);
+        ck::toast(g_host, HORIZON_TOAST_WARN, copied ? "Saved to Replays > Downloaded" : "Race not started", why, HZ_ICON_FLAG);
         return;
     }
     g_race.file = dest;
@@ -1408,7 +1445,8 @@ void addGhostFile(const std::wstring& file, const std::string& name, long long r
         g_raceStatus = r == HORIZON_ERR_WRONG_MAP        ? "Replay of another map."
                        : r == HORIZON_ERR_BLOCKED_ONLINE ? "Not while online or with Competition Patch."
                        : r == HORIZON_ERR_WRONG_STATE    ? "Only in a solo race (8 ghosts at most)."
-                       : r == HORIZON_ERR_NOT_SUPPORTED  ? "This game version cannot add ghosts."
+                       : r == HORIZON_ERR_NOT_SUPPORTED  ? (g_otmf ? "Not in this mode." : "This game version cannot add ghosts.")
+                       : g_otmf && r == HORIZON_ERR_FAILED ? "8 ghosts at most."
                                                          : "The game did not take the ghost (" + std::to_string(r) + ").";
     }
 }
@@ -1467,6 +1505,7 @@ void HORIZON_CALL onTopReplay(void* user, int32_t status, const char*, const voi
     if (!current) return;
     if (status != 200 || !body || !len) {
         g_raceStatus = wrh::replayFailText(status, status == HORIZON_BRIDGE_ERR_RATE_LIMIT, status == HORIZON_BRIDGE_ERR_NOT_CONNECTED);
+        if (g_otmf && status == HORIZON_BRIDGE_ERR_CANCELLED) g_raceStatus.clear(); // I was switched off
         return;
     }
     std::vector<unsigned char> bytes(static_cast<const unsigned char*>(body), static_cast<const unsigned char*>(body) + len);
@@ -1496,7 +1535,8 @@ bool topRaceReady(std::string* why) {
     }
     if (!g_forever) return true; // at least saves the file (and starts the race when the host can)
     const HorizonGameInfo* gi = g_host->game_info();
-    if (!g_host->play_map_file || !g_host->return_to_menu || !g_host->get_game_state || !g_host->is_online || !gi || !gi->user_folder || !*gi->user_folder) {
+    if (!g_host->play_map_file || !g_host->return_to_menu || !g_host->get_game_state || !g_host->is_online ||
+        (!g_otmf && (!gi || !gi->user_folder || !*gi->user_folder))) {
         *why = "Not available in this host.";
         return false;
     }
@@ -1525,7 +1565,7 @@ void raceTopRow(const wrh::TopEntry& e) {
     const std::string path = wrh::replayPath(g_topSite, g_top.site, e.replayId);
     const HorizonResult hr = g_host->bridge_request(g_host->plugin, "GET", path.c_str(), nullptr, 0, &onTopReplay, reinterpret_cast<void*>(static_cast<uintptr_t>(g_generation)));
     if (hr == HORIZON_OK) g_dl.busy = true;
-    else g_raceStatus = "Launcher connection off";
+    else g_raceStatus = g_otmf ? "TMX not available" : "Launcher connection off";
 }
 
 // Called every frame: gives up when the menu did not come in time.
@@ -1556,8 +1596,9 @@ void HORIZON_CALL drawTop(void*) {
     const float fs = ImGui::GetFontSize(); // body size
     const float wRank = 28.0f * s, wTime = 68.0f * s, wIcon = 22.0f * s, wName = 122.0f * s;
     const float lineW = wRank + wName + wTime + wIcon;
-    const float rowH = std::ceil(fs * 1.3f);
-    const float tabW = 16.0f * s;
+    const bool touch = touchUi();
+    const float rowH = std::ceil(fs * (touch ? 1.8f : 1.3f));
+    const float tabW = (touch ? 30.0f : 16.0f) * s;
     ensureTop();
     ImGui::PushID("wrh-top");
 
@@ -1575,7 +1616,7 @@ void HORIZON_CALL drawTop(void*) {
     {
         const ImVec2 tabAt(rightSide ? top0.x + (collapsed ? 0.0f : lineW - tabW) : top0.x, top0.y);
         ImGui::SetCursorScreenPos(tabAt);
-        const bool hit = ImGui::InvisibleButton("##tab", ImVec2(tabW, collapsed ? headH : headH));
+        const bool hit = ImGui::InvisibleButton("##tab", ImVec2(tabW, headH));
         const bool hov = ImGui::IsItemHovered();
         if (hit) setSetting("TopCollapsed", collapsed ? 0 : 1);
         if (hov) ImGui::SetTooltip("%s", collapsed ? "Show records" : "Hide records");
@@ -1613,7 +1654,7 @@ void HORIZON_CALL drawTop(void*) {
     const char* note = nullptr;
     if (g_haveMap && !g_uidKnown) note = "Map UID unknown";
     else if (g_topUid.empty()) note = "No map";
-    else if (g_topState == kTopOff) note = "Launcher off";
+    else if (g_topState == kTopOff) note = g_otmf ? "TMX not available" : "Launcher off";
     else if (g_topState == kTopLoading || g_topState == kTopIdle) note = "Loading...";
     else if (g_topState == kTopFailed) note = g_topMsg.empty() ? "No answer from TMX" : g_topMsg.c_str();
     else if (!g_top.found) note = "No TMX times";
@@ -1641,15 +1682,17 @@ void HORIZON_CALL drawTop(void*) {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const ImVec2 iconBox(at.x + lineW - wIcon, at.y);
         // the action: a click on the ghost icon adds that ghost (the lit one is in the race already)
-        ImGui::SetCursorScreenPos(iconBox);
+        // (touch: the whole row)
+        ImGui::SetCursorScreenPos(touch ? at : iconBox);
+        const float wHit = touch ? lineW : wIcon;
         bool hit = false, hov = false;
         if (raced) {
-            ImGui::InvisibleButton("##race", ImVec2(wIcon, rowH));
+            ImGui::InvisibleButton("##race", ImVec2(wHit, rowH));
             hov = ImGui::IsItemHovered();
             if (hov) ImGui::SetTooltip("%s", racedPending ? "Next run" : "Racing");
         } else {
             ImGui::BeginDisabled(!canRace);
-            hit = ImGui::InvisibleButton("##race", ImVec2(wIcon, rowH));
+            hit = ImGui::InvisibleButton("##race", ImVec2(wHit, rowH));
             ImGui::EndDisabled();
             hov = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
             if (hov)
@@ -1708,13 +1751,13 @@ void HORIZON_CALL drawTop(void*) {
 std::wstring replaysFolder() {
     const HorizonGameInfo* gi = g_host->game_info();
     if (!gi) return std::wstring();
-    if ((gi->game & HORIZON_GAME_FOREVER) && gi->user_folder && *gi->user_folder) return horizon::wide(gi->user_folder) + L"Tracks\\Replays\\";
+    if (((gi->game & HORIZON_GAME_FOREVER) || g_otmf) && gi->user_folder && *gi->user_folder) return horizon::wide(gi->user_folder) + L"Tracks\\Replays\\";
+    if (g_otmf) return std::wstring(); // no TrackMania folder (a phone): only OpenTMF's own replays (startScan)
     return horizon::wide(gi->game_folder ? gi->game_folder : "") + L"GameData\\Tracks\\Replays\\";
 }
 
-void scanReplays(std::wstring folder, std::string uid) {
+void scanReplays(std::vector<std::wstring> dirs, std::string uid) {
     std::vector<ReplayEntry> found;
-    std::vector<std::wstring> dirs{folder};
     size_t files = 0;
     while (!dirs.empty() && files < 4000) {
         const std::wstring d = dirs.back();
@@ -1744,7 +1787,11 @@ void startScan() {
     if (g_scanThread.joinable()) g_scanThread.join();
     g_scanning = true;
     g_scanUid = g_stats.uid;
-    g_scanThread = std::thread(scanReplays, replaysFolder(), g_scanUid);
+    std::vector<std::wstring> dirs;
+    const std::wstring own = g_game ? g_game->ownReplays() : std::wstring();
+    for (const std::wstring& d : {replaysFolder(), own})
+        if (!d.empty()) dirs.push_back(d);
+    g_scanThread = std::thread(scanReplays, dirs, g_scanUid);
 }
 
 // Splits and the run widgets (Checkpoints, Respawns, No respawns). Only on a map (host 0.3.4; older hosts ignore ON_MAP);
@@ -1836,6 +1883,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
     g_dl.busy = false;
     g_chosenPath.clear();
     g_raced = wrh::RaceGhost();
+    g_askAgain = g_resumed = false;
     g_enabled = true;
     g_ui = horizon_imgui_attach(host);
     if (!g_ui) host->log(host->plugin, HORIZON_LOG_WARN, "Dear ImGui version differs from the host: no widget");
@@ -1901,6 +1949,17 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_Shutdown(void) {
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) {
     g_enabled = enabled != 0;
     if (!g_enabled) save();
+    if (!g_otmf) return;
+    if (g_enabled) g_resumed = true;
+    else if (g_game && g_game->pause() > 0) g_askAgain = true;
+}
+
+// OpenTMF: the TMX questions that ended when I was switched off.
+static void askAgain() {
+    if (!g_askAgain) return;
+    g_askAgain = false;
+    if (setting("Target", kTargetTmx) == kTargetTmx && g_target.splits.empty()) refreshTarget();
+    if (g_topState == kTopFailed) g_topState = kTopIdle;
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
@@ -1944,6 +2003,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (!g_host || !g_enabled) return;
+    askAgain();
     pollForever();
     pollReplay();
     syncRunPanels();
@@ -1980,7 +2040,10 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
         if (!g_targetStatus.empty()) status = g_targetStatus;
         else if (!g_target.splits.empty())
             status = g_target.name + ": " + fmtTime(g_target.time) + ", " + std::to_string(g_target.splits.size()) + " splits";
-        if (ck::comboRow(g_host, "Compare with", &cur, shown, n, "TMX record: via TM Horizon. Race ghost: fastest ghost in the race.", status.c_str())) {
+        if (ck::comboRow(g_host, "Compare with", &cur, shown, n,
+                         g_otmf ? "TMX record: the fastest replay on TMX. Race ghost: fastest ghost in the race."
+                                : "TMX record: via TM Horizon. Race ghost: fastest ghost in the race.",
+                         status.c_str())) {
             setSetting("Target", ids[cur]);
             refreshTarget();
         }
@@ -2001,7 +2064,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
             for (size_t i = 0; i < g_picked.size() && i < 30; i++) {
                 const ReplayEntry& r = g_picked[i];
                 const std::string label = fmtTime(r.time) + "  " + (r.driver.empty() ? r.file : r.driver) + "##rp" + std::to_string(i);
-                if (ImGui::Selectable(label.c_str(), horizon::utf8(r.path) == chosen)) {
+                if (ImGui::Selectable(label.c_str(), horizon::utf8(r.path) == chosen, 0, ImVec2(0, touchUi() ? ImGui::GetFrameHeight() : 0.0f))) {
                     g_host->set_string(g_host->plugin, "TargetFile", horizon::utf8(r.path).c_str());
                     refreshTarget();
                 }
@@ -2105,7 +2168,8 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonClient_TestHook(const char* cmd, char
         g_topMsg = g_topState == kTopFailed ? "No answer from TMX" : "";
         reply = "ok";
     } else if (!strcmp(cmd, "top")) {
-        reply = "state=" + std::to_string(g_topState) + " n=" + std::to_string(g_top.entries.size()) + " rank=" + wrh::rankText(wrh::rankAmong(g_top, g_stats.pbTime()));
+        reply = "state=" + std::to_string(g_topState) + " n=" + std::to_string(g_top.entries.size()) + " rank=" + wrh::rankText(wrh::rankAmong(g_top, g_stats.pbTime())) +
+                " dl=" + (g_dl.busy ? "1" : "0");
     } else if (!strncmp(cmd, "fakeghost ", 10)) {
         // "fakeghost <rank> <live 0/1>": the ghost of that TMX top row was added to the race (after toplist); split
         // target with three even checkpoints. "fakeghost 0 0": none.
@@ -2166,6 +2230,14 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonClient_TestHook(const char* cmd, char
     } else if (!strcmp(cmd, "raced")) {
         reply = "state=" + std::to_string(static_cast<int>(g_raced.state)) + " name=" + g_raced.name + " row=" + std::to_string(wrh::ghostTopRow(g_raced, g_top)) +
                 " target=" + (racedIsTarget() ? "1" : "0");
+    } else if (!strncmp(cmd, "racetop ", 8)) {
+        // "racetop <rank>": the ghost button of that TMX top row; the answer is the status line
+        const std::vector<wrh::TopEntry> rows = g_top.entries;
+        for (const wrh::TopEntry& e : rows)
+            if (e.rank == atoi(cmd + 8)) raceTopRow(e);
+        reply = g_raceStatus;
+    } else if (!strcmp(cmd, "replays")) {
+        reply = horizon::utf8(replaysFolder()); // where "Replay file" looks
     } else if (!strcmp(cmd, "race")) {
         // "race": the menu's "Race the record" Start button; the answer is its status line
         startRaceRecord();

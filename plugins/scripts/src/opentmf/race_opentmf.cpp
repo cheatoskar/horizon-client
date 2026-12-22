@@ -13,7 +13,7 @@ void readRace(const HorizonHostApi*, RaceData* out) {
     cs.size = sizeof(cs);
     if (h->get_car_state(hzot::plugin(), OTMF_CAR_FOLLOWED, &cs) != OTMF_OK || !(cs.flags & OTMF_CAR_VALID)) return;
     out->valid = true;
-    out->running = (cs.flags & OTMF_CAR_RUNNING) != 0;
+    out->running = (cs.flags & OTMF_CAR_RUNNING) != 0 && cs.race_time_ms > 0; // set in the countdown too, where Horizon says false
     out->finished = (cs.flags & OTMF_CAR_FINISHED) != 0;
     out->replay = (cs.flags & OTMF_CAR_REPLAY) != 0;
     out->timeMs = cs.race_time_ms;

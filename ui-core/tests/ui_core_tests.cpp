@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "imgui.h"
 #include "horizon_imgui.h" // HZ_ICON_* (after imgui.h)
 #include "horizon_ui/otmf_icons.h"
+#include "horizon_ui/ckui.h"
 
 #ifndef HORIZON_UI_FONT_DIR
 #define HORIZON_UI_FONT_DIR ""
@@ -33,6 +35,7 @@ void check(bool ok, const char* what) {
         std::printf("FAIL %s\n", what);
     }
 }
+void check(bool ok, const std::string& what) { check(ok, what.c_str()); }
 bool near(float a, float b) { return std::fabs(a - b) < 0.0015f; }
 
 using namespace horizon::ui;
@@ -128,6 +131,82 @@ void frame(float w, float h, bool menu) {
     ImGui::Render();
 }
 
+// Glyphs of player names: Latin Extended (Barlow), then the fallback font: Greek, Cyrillic, symbols, kana, and since
+// 1.0.4 the "fancy" letters of nicknames (IPA, modifier letters, small capitals, super/subscripts, Latin Extended-D,
+// Hebrew, Thai, Devanagari, halfwidth katakana).
+const struct {
+    ImWchar cp;
+    const char* what;
+} kNames[] = {{0x0142, "l with stroke"}, {0x0110, "D with stroke"}, {0x1EA1, "a with dot below"}, {0x0416, "Zhe"},
+              {0x0436, "zhe"},           {0x03A9, "Omega"},         {0x03B1, "alpha"},          {0x2605, "black star"},
+              {0x2660, "spade"},         {0x2192, "arrow right"},   {0x2713, "check mark"},     {0x30C4, "katakana tu"},
+              {0x3042, "hiragana a"},    {0xFF21, "fullwidth A"},   {0x266A, "eighth note"},    {0x0250, "turned a"},
+              {0x0281, "small capital inverted R"}, {0x02B7, "modifier w"}, {0x1D00, "small capital A"},
+              {0x1D2C, "modifier capital A"}, {0x1D43, "modifier a"}, {0x1D9C, "modifier c"}, {0x2093, "subscript x"},
+              {0x207F, "superscript n"}, {0xA730, "small capital F"}, {0xA731, "small capital S"}, {0x05D3, "dalet"},
+              {0x05E7, "qof"}, {0x0E23, "thai ro rua"}, {0x0E2A, "thai so suea"}, {0x093F, "devanagari i sign"},
+              {0x0968, "devanagari two"}, {0xFF6F, "halfwidth small tu"}, {0x2C71, "v with right hook"}};
+
+// Names in the title font (ck::mixedText, 1.0.5): the title font has no fallback glyphs, the bold font lends them.
+void testMixedText() {
+    const ck::Look L = ck::look(&g_style);
+    ImFont* title = ck::font(L, ck::kFontTitle);
+    ImFont* bold = ck::font(L, ck::kFontBold);
+    const float size = title->FontSize * 0.72f;
+    ImDrawList a(ImGui::GetDrawListSharedData()), b(ImGui::GetDrawListSharedData());
+    for (ImDrawList* dl : {&a, &b}) {
+        dl->_ResetForNewFrame();
+        dl->PushTextureID(ImGui::GetIO().Fonts->TexID);
+        dl->PushClipRect(ImVec2(0, 0), ImVec2(1920, 1080));
+    }
+    // a name the title font has: the same vertices as one AddText
+    const char* plain = "A01-RACE \xC3\x9C\xC5\x81 $?";
+    check(ck::mixedPlain(L, title, plain), "mixed: Latin name is plain");
+    a.AddText(title, size, ImVec2(10.3f, 20.7f), IM_COL32_WHITE, plain);
+    ck::mixedText(L, &b, title, size, ImVec2(10.3f, 20.7f), IM_COL32_WHITE, plain, ck::titleShear(L), ck::titleBold(L));
+    check(a.VtxBuffer.Size > 0 && a.VtxBuffer.Size == b.VtxBuffer.Size &&
+              std::memcmp(a.VtxBuffer.Data, b.VtxBuffer.Data, static_cast<size_t>(a.VtxBuffer.size_in_bytes())) == 0,
+          "mixed: Latin name draws as before");
+    check(ck::mixedWidth(L, title, size, plain) == title->CalcTextSizeA(size, 1e9f, 0.0f, plain).x, "mixed: Latin width as before");
+    if (!*HORIZON_UI_FONT_DIR) return;
+    // every name glyph: from the title font itself or from the bold font, never the "?"
+    for (const auto& g : kNames) {
+        char u8[5] = {}, what[96];
+        ImTextCharToUtf8(u8, g.cp);
+        const ck::MixedRun r = ck::mixedRun(title, bold, u8, u8 + std::strlen(u8));
+        std::snprintf(what, sizeof(what), "mixed: %s (U+%04X) in a title", g.what, static_cast<unsigned>(g.cp));
+        check(r.end == u8 + std::strlen(u8) && r.font->FindGlyphNoFallback(g.cp) != nullptr, what);
+    }
+    // "A" star "B": three runs, the star's quad with the bold font's texture coordinates, on the title's baseline
+    const char* fancy = "A\xE2\x98\x85" "B";
+    check(!title->FindGlyphNoFallback(0x2605) && !ck::mixedPlain(L, title, fancy), "mixed: the star is not in the title font");
+    b.VtxBuffer.resize(0);
+    b._ResetForNewFrame();
+    b.PushTextureID(ImGui::GetIO().Fonts->TexID);
+    b.PushClipRect(ImVec2(0, 0), ImVec2(1920, 1080));
+    ck::mixedText(L, &b, title, size, ImVec2(10.0f, 20.0f), IM_COL32_WHITE, fancy);
+    const ImFontGlyph* star = bold->FindGlyphNoFallback(0x2605);
+    check(b.VtxBuffer.Size == 12, "mixed: three quads");
+    if (b.VtxBuffer.Size == 12 && star) {
+        check(b.VtxBuffer[4].uv.x == star->U0 && b.VtxBuffer[4].uv.y == star->V0, "mixed: the star is the bold font's");
+        check(b.VtxBuffer[4].pos.x >= b.VtxBuffer[0].pos.x && b.VtxBuffer[8].pos.x > b.VtxBuffer[4].pos.x, "mixed: left to right");
+        const float k = ck::mixedSize(title, bold, size) / bold->FontSize;
+        const float baseline = 20.0f + title->Ascent * size / title->FontSize;
+        const float want = baseline + (star->Y0 - bold->Ascent) * k;
+        check(std::fabs(b.VtxBuffer[4].pos.y - want) <= 1.0f, "mixed: on the title's baseline");
+    }
+    const float sum = title->CalcTextSizeA(size, 1e9f, 0.0f, "A").x + bold->CalcTextSizeA(ck::mixedSize(title, bold, size), 1e9f, 0.0f, "\xE2\x98\x85").x +
+                      title->CalcTextSizeA(size, 1e9f, 0.0f, "B").x;
+    check(near(ck::mixedWidth(L, title, size, fancy), sum), "mixed: width is the sum of the runs");
+    // a borrowed capital is as high as the title font's own (within a pixel or two of rounding)
+    const ImFontGlyph* capH = title->FindGlyphNoFallback('H');
+    const ImFontGlyph* zhe = bold->FindGlyphNoFallback(0x0416);
+    check(capH && zhe && std::fabs((zhe->Y1 - zhe->Y0) * ck::mixedSize(title, bold, size) / bold->FontSize - (capH->Y1 - capH->Y0) * size / title->FontSize) < 0.5f,
+          "mixed: capitals of one height");
+    // a character nobody has (kanji), broken UTF-8, the empty string: one run in the title font, no endless loop
+    check(ck::mixedPlain(L, title, "\xE6\xBC\xA2") && ck::mixedPlain(L, title, "a\xE2\x98") && ck::mixedPlain(L, title, ""), "mixed: unknown stays");
+}
+
 void testFontsAndFrame() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -150,14 +229,7 @@ void testFontsAndFrame() {
     check(!*HORIZON_UI_FONT_DIR || barlow, "Barlow from the font folder");
     check(!*HORIZON_UI_FONT_DIR || (f.body && f.body->FindGlyphNoFallback(static_cast<ImWchar>(HZ_ICON_LAYOUT_GRID)) != nullptr), "icons merged");
     if (*HORIZON_UI_FONT_DIR) {
-        // player names: Latin Extended (Barlow), Greek and Cyrillic, symbols, kana (the fallback font)
-        const struct {
-            ImWchar cp;
-            const char* what;
-        } kNames[] = {{0x0142, "l with stroke"}, {0x0110, "D with stroke"}, {0x1EA1, "a with dot below"}, {0x0416, "Zhe"},
-                      {0x0436, "zhe"},           {0x03A9, "Omega"},         {0x03B1, "alpha"},          {0x2605, "black star"},
-                      {0x2660, "spade"},         {0x2192, "arrow right"},   {0x2713, "check mark"},     {0x30C4, "katakana tu"},
-                      {0x3042, "hiragana a"},    {0xFF21, "fullwidth A"},   {0x266A, "eighth note"}};
+        // player names (kNames): every glyph in the three fonts that show names
         for (ImFont* slot : {f.body, f.bodyBold, f.small})
             for (const auto& g : kNames) {
                 char what[96];
@@ -173,6 +245,7 @@ void testFontsAndFrame() {
     check(std::string(productLabel()) == "Horizon Client", "product label reset");
     fillHorizonStyle(g_style);
     check(g_style.size >= sizeof(HorizonStyle) - 64 && near(g_style.scale, s), "HorizonStyle filled");
+    testMixedText();
 
     PanelHost h;
     h.ownerInfo = &info;
@@ -211,6 +284,21 @@ void testFontsAndFrame() {
     for (int i = 0; i < 3; i++) frame(1920, 1080, true);
     check(true, "menu frame");
 
+    // a map name as an item in the title font: the same place and height as TextUnformatted, with every character drawn
+    ImGui::NewFrame();
+    ImGui::Begin("titles");
+    const ck::Look L = ck::look(&g_style);
+    const float y0 = ImGui::GetCursorPosY();
+    ck::titleItem(L, "A01");
+    const float step = ImGui::GetCursorPosY() - y0;
+    const int v0 = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+    ck::titleItem(L, "A\xE2\x98\x85" "B");
+    check(near(ImGui::GetCursorPosY() - y0, step * 2.0f), "title item: line height as plain text");
+    check(!ImGui::IsItemVisible() || ImGui::GetWindowDrawList()->VtxBuffer.Size - v0 >= 12, "title item: drawn");
+    check(ImGui::GetItemRectSize().x >= ck::mixedWidth(L, ck::font(L, ck::kFontTitle), ck::font(L, ck::kFontTitle)->FontSize, "A\xE2\x98\x85" "B"), "title item: width");
+    ImGui::End();
+    ImGui::Render();
+
     panelsSaveAll();
     const std::string entry = g_settings[std::string(keys::kPanelPrefix) + "wr-hunter.run"];
     int fields = entry.empty() ? 0 : 1;
@@ -225,6 +313,217 @@ void testFontsAndFrame() {
 
     panelsRemoveOwner(owner());
     check(panelTestInfo("wr-hunter", "run", r) == -1, "removed with its owner");
+    ImGui::DestroyContext();
+}
+
+// ---- widgets beside the game's own display (panelsSetHudRects, hud_place.h)
+
+void testPlaceOffHud() {
+    float x = -1, y = -1;
+    // the race time at the bottom centre: straight above it, 8 px away
+    check(placeOffHud({860, 944, 200, 120}, 1920, 1080, 16, 8, {}, {{760, 980, 400, 100}}, x, y) && x == 860 && y == 852, "above the race time");
+    // a widget above it already: beside or above that one, not over it
+    const HudRect other{860, 852, 200, 120};
+    check(placeOffHud({860, 944, 200, 120}, 1920, 1080, 16, 8, {other}, {{760, 980, 400, 100}}, x, y) &&
+              !hudOverlap({x, y, 200, 120}, other, 0) && !hudOverlap({x, y, 200, 120}, {760, 980, 400, 100}, 0),
+          "off the other widget too");
+    // room for the widget but not for the gap
+    check(placeOffHud({0, 0, 300, 120}, 400, 300, 10, 8, {}, {{0, 0, 400, 176}}, x, y) && y == 176, "tight room is used");
+    x = y = -1;
+    check(!placeOffHud({10, 10, 300, 120}, 400, 300, 10, 8, {}, {{0, 0, 400, 300}}, x, y) && x == -1 && y == -1, "no room: false");
+    check(!placeOffHud({0, 0, 500, 120}, 400, 300, 10, 8, {}, {{0, 0, 40, 30}}, x, y), "larger than the screen: false");
+}
+
+float g_boxW = 200, g_boxH = 60;
+void drawBox(void*) { ImGui::Dummy(ImVec2(g_boxW, g_boxH)); }
+
+struct Seen {
+    float x, y, w, h, keptX, keptY;
+    bool operator==(const Seen& o) const { return x == o.x && y == o.y; }
+};
+Seen seen(const char* key) {
+    float r[6] = {};
+    panelTestInfo("wr-hunter", key, r);
+    return Seen{r[0], r[1], r[2], r[3], r[4], r[5]};
+}
+std::string at(const Seen& s) { return " (" + std::to_string(static_cast<int>(s.x)) + "," + std::to_string(static_cast<int>(s.y)) + ")"; }
+bool clear(const Seen& s, const HudRect& r) { return !hudOverlap({s.x, s.y, s.w, s.h}, r, 0); }
+
+// n frames of 1/60 s without the menu's own window; the mouse at (mx, my)
+void frames(int n, bool menu = false, float mx = -1, float my = -1, bool down = false, bool layout = false) {
+    ImGuiIO& io = ImGui::GetIO();
+    for (int i = 0; i < n; i++) {
+        io.DisplaySize = ImVec2(1920, 1080);
+        io.DeltaTime = 1.0f / 60.0f;
+        if (mx >= 0) {
+            io.AddMousePosEvent(mx, my);
+            io.AddMouseButtonEvent(0, down);
+        }
+        ImGui::NewFrame();
+        panelsBeginFrame();
+        PanelsFrame f;
+        f.menuOpen = menu;
+        f.layout = layout;
+        panelsDrawWindows(f);
+        if (layout) panelsDrawLayout();
+        ImGui::Render();
+    }
+}
+void addBox(const char* key, float x, float y) {
+    HorizonPanelDef def = {};
+    def.size = sizeof(def);
+    def.key = key;
+    def.title = key;
+    def.flags = HORIZON_PANEL_HUD;
+    def.draw = &drawBox;
+    def.default_x = x;
+    def.default_y = y;
+    panelRegister(owner(), &def);
+}
+
+void testHudRects() {
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    unsigned char* px = nullptr;
+    int tw = 0, th = 0;
+    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&px, &tw, &th);
+    g_settings.clear();
+    g_style.scale = 1.0f; // margin 16, gap 8
+
+    // never called: top right, the second one below the first; nothing new in the settings
+    addBox("one", 0.70f, 0.22f);
+    addBox("two", 0.70f, 0.10f);
+    frames(90);
+    const Seen one0 = seen("one"), two0 = seen("two");
+    check(one0.x == 1920 - 16 - one0.w && one0.y == 16 && two0.x == one0.x && two0.y == 16 + one0.h + 8, "without areas: the slots" + at(one0) + at(two0));
+    check(g_settings.count("panel.wr-hunter.one") == 1 && g_settings.count("panel.wr-hunter.one.auto") == 0, "without areas: no new setting");
+
+    // placed by a host that reports areas (none yet): the same places
+    panelsRemoveOwner(owner());
+    g_settings.clear();
+    panelsSetHudRects(nullptr, 0);
+    addBox("one", 0.70f, 0.22f);
+    addBox("two", 0.70f, 0.10f);
+    frames(90);
+    check(seen("one") == one0 && seen("two") == two0, "an empty list: the same places");
+    const std::string saved = g_settings["panel.wr-hunter.one"];
+
+    // the player list appears top right: both move off it and off each other, the saved places stay
+    HudRect list{1700, 10, 210, 300};
+    panelsSetHudRects(&list, 1);
+    frames(2);
+    const Seen one1 = seen("one"), two1 = seen("two");
+    check(clear(one1, list) && clear(two1, list), "beside the area" + at(one1) + at(two1));
+    check(clear(one1, HudRect{two1.x, two1.y, two1.w, two1.h}), "and not over each other");
+    check(one1.keptX == one0.x && one1.keptY == one0.y && g_settings["panel.wr-hunter.one"] == saved, "the saved place is the default place");
+
+    // the area changes a little every frame: nothing moves
+    bool still = true;
+    for (int i = 0; i < 300; i++) {
+        HudRect r = list;
+        r.x += static_cast<float>(i % 7) - 3.0f;
+        r.w += static_cast<float>(i % 5) - 2.0f;
+        r.h += static_cast<float>(i % 3) * 3.0f - 3.0f;
+        panelsSetHudRects(&r, 1);
+        frames(1);
+        still &= seen("one") == one1 && seen("two") == two1;
+    }
+    check(still, "an area that changes a little: no movement in 300 frames");
+    // it is gone and back within a second, and no areas at all (a menu): nothing moves
+    const HudRect away{0, 900, 50, 50};
+    panelsSetHudRects(&away, 1);
+    frames(40);
+    panelsSetHudRects(&list, 1);
+    frames(5);
+    still = seen("one") == one1;
+    panelsSetHudRects(nullptr, 0);
+    frames(120);
+    check(still && seen("one") == one1 && seen("two") == two1, "gone for a moment, or no areas for 2 s: no movement");
+    frames(300);
+    check(seen("one") == one0 && seen("two") == two0, "no areas for 7 s: back" + at(seen("one")) + at(seen("two")));
+    panelsSetHudRects(&list, 1);
+    frames(30);
+    check(clear(seen("one"), list) && clear(seen("two"), list), "and beside the area again");
+    // gone for good: back to the default places
+    panelsSetHudRects(&away, 1);
+    frames(150);
+    check(seen("one") == one0 && seen("two") == two0, "the area is gone: back" + at(seen("one")) + at(seen("two")));
+    // something passes for a few frames: no movement
+    panelsSetHudRects(&list, 1);
+    frames(8);
+    still = seen("one") == one0;
+    panelsSetHudRects(&away, 1);
+    frames(30);
+    check(still && seen("one") == one0, "an area for 8 frames: no movement");
+    // no room anywhere: stays
+    const HudRect all{0, 0, 1920, 1080};
+    panelsSetHudRects(&all, 1);
+    frames(60);
+    check(seen("one") == one0 && seen("two") == two0, "no room: where it was");
+
+    // the next start: still known as not moved, aside at once
+    panelsSaveAll();
+    panelsRemoveOwner(owner());
+    addBox("one", 0.70f, 0.22f);
+    panelsSetHudRects(&list, 1);
+    frames(8);
+    check(clear(seen("one"), list), "after a restart: beside the area" + at(seen("one")));
+    // grows while aside: still off the area and on the screen
+    g_boxW = 420;
+    frames(60);
+    const Seen big = seen("one");
+    check(clear(big, list) && big.x >= 0 && big.x + big.w <= 1920 && big.w > 400, "grows while aside" + at(big));
+    g_boxW = 200;
+    frames(60);
+
+    // the player drags it onto the area: it stays there, now and after a restart
+    const Seen from = seen("one");
+    frames(2, true, from.x + 30, from.y + 30, false);
+    frames(2, true, from.x + 30, from.y + 30, true);
+    for (int i = 1; i <= 10; i++) {
+        const float t = static_cast<float>(i) / 10.0f;
+        frames(1, true, from.x + 30 + (1690 - from.x) * t, from.y + 30 + (150 - from.y) * t, true);
+    }
+    frames(3, true, 1720, 180, false);
+    frames(120, false);
+    const Seen put = seen("one");
+    check(std::fabs(put.x - 1690) < 40 && std::fabs(put.y - 150) < 40 && !clear(put, list), "moved by the player: stays there" + at(put));
+    check(put.keptX == put.x && put.keptY == put.y, "and that is its saved place");
+    panelsRemoveOwner(owner());
+    addBox("one", 0.70f, 0.22f);
+    frames(120);
+    const Seen again = seen("one");
+    check(std::fabs(again.x - put.x) < 1 && std::fabs(again.y - put.y) < 1, "after a restart too" + at(again));
+
+    // an entry without the mark (saved before) counts as moved
+    panelsRemoveOwner(owner());
+    g_settings.clear();
+    g_settings["panel.wr-hunter.one"] = "1,1,0,0,1,100,1700,20,0,0,0,1.00";
+    addBox("one", 0.70f, 0.22f);
+    frames(60);
+    check(seen("one").x == 1700 && seen("one").y == 20, "an older entry: stays" + at(seen("one")));
+
+    // Reset layout: default place, aside again
+    panelsResetLayout();
+    frames(60);
+    check(clear(seen("one"), list), "Reset: beside the area again" + at(seen("one")));
+
+    // layout mode: seen where it is; a click leaves it there and not moved, a drag moves it for good
+    const Seen lay = seen("one");
+    frames(3, false, lay.x + 20, lay.y + 20, false, true);
+    frames(2, false, lay.x + 20, lay.y + 20, true, true);
+    frames(2, false, lay.x + 20, lay.y + 20, false, true);
+    check(seen("one") == lay && g_settings["panel.wr-hunter.one.auto"] == "1", "layout mode: a click moves nothing" + at(seen("one")));
+    frames(2, false, lay.x + 20, lay.y + 20, true, true);
+    frames(3, false, 900, 500, true, true);
+    frames(3, false, 900, 500, false, true);
+    frames(60);
+    const Seen dragged = seen("one");
+    check(std::fabs(dragged.x - 880) < 40 && std::fabs(dragged.y - 480) < 40 && g_settings["panel.wr-hunter.one.auto"] == "0",
+          "layout mode: dragged, stays there" + at(dragged));
+
+    panelsSetHudRects(nullptr, 0);
+    panelsRemoveOwner(owner());
     ImGui::DestroyContext();
 }
 
@@ -254,11 +553,8 @@ struct AtlasInfo {
     int w = 0, h = 0, usedH = 0, glyphs = 0;
     unsigned long long hash = 0; // FNV-1a over the Alpha8 pixels: the same number = the same atlas
     double ms = 0.0;
-    bool names = true; // body, bodyBold and small have the name glyphs of kNameGlyphs
+    bool names = true; // body, bodyBold and small have the name glyphs of kNames
 };
-
-const ImWchar kNameGlyphs[] = {0x0142, 0x0110, 0x1EA1, 0x0416, 0x0436, 0x03A9, 0x03B1, 0x2605,
-                               0x2660, 0x2192, 0x2713, 0x30C4, 0x3042, 0xFF21, 0x266A};
 
 AtlasInfo atlasAt(float scale) {
     ImGuiContext* ctx = ImGui::CreateContext();
@@ -286,8 +582,8 @@ AtlasInfo atlasAt(float scale) {
     for (int i = 0; i < io.Fonts->Fonts.Size; ++i) a.glyphs += io.Fonts->Fonts[i]->Glyphs.Size;
     const Fonts& f = fonts();
     for (ImFont* slot : {f.body, f.bodyBold, f.small})
-        for (ImWchar cp : kNameGlyphs)
-            if (!slot || !slot->FindGlyphNoFallback(cp)) a.names = false;
+        for (const auto& g : kNames)
+            if (!slot || !slot->FindGlyphNoFallback(g.cp)) a.names = false;
     ImGui::DestroyContext(ctx);
     return a;
 }
@@ -310,6 +606,25 @@ void testAtlasSizes() {
     }
 }
 
+// ck::stripCodes: the game's rules for $ codes, UTF-8 kept whole, "fancy" letters outside the BMP turned into letters.
+void testStripCodes() {
+    check(ck::stripCodes("$f00Red$oBold $$5 $l[http://x.y]Link$l $123$h[abc]Help") == "RedBold $5 Link Help", "codes, links");
+    check(ck::stripCodes("$fffA$0g$$$") == "Ag$", "1-digit colour, $ at the end");
+    check(ck::stripCodes("$09BC") == "C", "at most 3 colour digits");
+    // "$f" + subscript x (E2 82 93): the colour stops at the non-hex byte, the x stays whole
+    check(ck::stripCodes("$f\xE2\x82\x93y") == "\xE2\x82\x93y", "colour before a multi-byte letter");
+    // "$" + Thai ro rua (E0 B8 A3): one code, the whole character (before: one byte, the rest drew as \"?\")
+    check(ck::stripCodes("a$\xE0\xB8\xA3" "b") == "ab", "code letter is a whole character");
+    // mathematical bold A (F0 9D 90 80), script small b (F0 9D 92 B7), bold digit 7 (F0 9D 9F 95), bold alpha (F0 9D 9B 82)
+    check(ck::stripCodes("\xF0\x9D\x90\x80\xF0\x9D\x92\xB7\xF0\x9D\x9F\x95") == "Ab7", "math letters and digits");
+    check(ck::stripCodes("\xF0\x9D\x9B\x82") == "\xCE\xB1", "math Greek alpha");
+    // squared A, negative circled B, regional indicators D E (F0 9F 84 B0, F0 9F 85 91, F0 9F 87 A9, F0 9F 87 AA)
+    check(ck::stripCodes("\xF0\x9F\x84\xB0\xF0\x9F\x85\x91\xF0\x9F\x87\xA9\xF0\x9F\x87\xAA") == "ABDE", "enclosed letters");
+    check(ck::stripCodes("\xF0\x9F\x98\x80x") == "\xF0\x9F\x98\x80x", "other characters outside the BMP stay");
+    check(ck::stripCodes("\xFF" "a\xC3") == "\xFF" "a\xC3", "bytes that are not UTF-8 stay");
+    check(ck::plainLetter(0x1D455) == 'h' && ck::plainLetter(0x1D7FF) == '9' && ck::plainLetter(0x1F600) == 0, "plainLetter");
+}
+
 // otmf_icons.h (OpenTMF names) has the same values as the HZ_ICON_* list; tools/gen_otmf_icons.py --check compares all.
 void testOtmfIcons() {
     check(OTMF_ICON_SETTINGS == HZ_ICON_SETTINGS && std::string(OTMF_ICON_SETTINGS_U8) == HZ_ICON_SETTINGS_U8, "otmf icon: settings");
@@ -326,7 +641,10 @@ int main() {
     testAnchor();
     testProductName();
     testToastQueue();
+    testStripCodes();
     testFontsAndFrame();
+    testPlaceOffHud();
+    testHudRects();
     testAtlasSizes();
     testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
