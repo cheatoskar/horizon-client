@@ -639,7 +639,7 @@ static const HorizonPluginInfo kInfo = {
     HORIZON_ABI,
     "scripts",
     "Horizon Scripts",
-    "0.2.2",
+    "0.2.3",
     HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL | HORIZON_GAME_TMNF | HORIZON_GAME_TMUF,
     HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS | HORIZON_CAP_GAME_CONTROL, // page = two panels (ABI 1.2), no DrawMenu
     HORIZON_FLAG_ONLINE_OK | HORIZON_FLAG_LIVE_TOGGLE,

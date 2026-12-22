@@ -7,6 +7,7 @@ Horizon Client itself is MIT licensed (LICENSE.txt). It contains:
   Lucide icons 1.62.0    icon font inside host.dll                   ISC (some icons MIT, from Feather)
   stb_image 2.30         host.dll (PNG icons)                        MIT or public domain
   Barlow, Barlow Condensed  fonts inside host.dll (Stadium theme)  SIL Open Font License 1.1
+  Noto Sans (subset)     player and map names, inside host.dll        SIL Open Font License 1.1
 
 ==============================================================================
 Dear ImGui
@@ -233,9 +234,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
-Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2, Noto Sans JP (fonts)
+Noto Sans, Noto Sans Symbols, Noto Sans Symbols 2, Noto Sans JP, Hebrew, Thai, Devanagari (fonts)
 ==============================================================================
-Subsets of these fonts (Greek, Cyrillic, symbols, kana), merged into ui-core/fonts/NotoFallback-Subset.ttf by
+Subsets of these fonts (Greek, Cyrillic, symbols, kana, Hebrew, Thai, Devanagari, IPA), merged into ui-core/fonts/NotoFallback-Subset.ttf by
 ui-core/tools/make_fallback_font.py, for player names the Barlow fonts have no glyph for. Modified (subset, merged,
 renamed "Noto Fallback Subset"); the glyphs are unchanged.
 From https://github.com/notofonts/notofonts.github.io and https://github.com/notofonts/noto-cjk.

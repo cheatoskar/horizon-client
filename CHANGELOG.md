@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.5
+
+- **Plugins for OpenTMF.** Input Display 0.3.2, WR Hunter 0.2.4, TMX Browser 0.3.1 and Horizon Scripts 0.2.3 also run in OpenTMF 0.4.0 (Windows, Linux, Android), from the same source. Their packages, `<plugin>-<version>-<platform>.zip`, are on the same release page; OpenTMF installs and updates them itself. TMX Upload is not among them. What differs there: `sdk/opentmf/README.md`.
+- **Names with other letters (all games).** Player and map names with Greek, Cyrillic, Hebrew, Thai, Devanagari, kana, symbols or "fancy" letters drew as `?`. The menu's fonts have them now (a Noto Sans subset), also in headings such as the map name in WR Hunter and TMX Browser. Chinese characters and Hangul are still missing.
+- **Fix: a plugin switched off and on again knows the map (all games).** A plugin gets no events while it is off, and the host sent nothing when it came back: after a map change in between, WR Hunter and Horizon Scripts stayed on the old map until the next one. The host now sends such a plugin the game state and the map (or that the game is back in the menu) if they changed. Test: `host_test runtime-load`.
+- **Tabs keep their names.** A page's tab no longer gets "(window)" added while its panel is a window, which cut the names off in WR Hunter.
+- **Less memory at a large UI scale.** The font texture is a quarter to half the size from scale 1.25 on.
+- **Horizon Scripts 0.2.3:** scripts that pass a `bool` or a small number to the game's functions crashed in builds made with clang. The Horizon builds are made with MSVC and never had it.
+- The menu's own code moved to `ui-core/`, so that OpenTMF can use the same menu. No change to look or settings.
+
 ## 0.4.4 (2026-12-18)
 
 - **Search in the track and replay lists (TMNF, TMUF).** A search field sits in the title of the replay list and of the track list, in the game's own list font (read from your game files, nothing extra shipped). Every word you type has to match the name, player, map, author or time; case, colour codes and accents do not count. The list filters after a short pause, Enter at once, Esc or the x clears it, **/** puts the cursor in. **/** in the replay list also works with the game's own "Search filter:" dialog. Switch: Horizon > General > Track lists > Search in lists. Only in the main menu offline, never with Competition Patch.
