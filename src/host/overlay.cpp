@@ -1403,7 +1403,7 @@ void overlayFrame(void* device) {
         ui::drawMenu(model, actions, &open);
         if (!open) setMenuOpen(false, "the menu");
         pf.menuOpen = true;
-        // above the menu, so they can be moved and set up; not over the first-start screen (2026-11-27: Records showed over it
+        // above the window menu, to be moved and set up there (widgets under the fullscreen one); not over the first-start screen (2026-11-27: Records showed over it
         // in the game's main menu)
         g_panelsShown = g_welcome ? false : panelsDrawWindows(pf);
     }

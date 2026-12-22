@@ -467,4 +467,27 @@ bool safeDataName(const std::string& name) {
     return true;
 }
 
+std::wstring folderPath(std::wstring folder) {
+    if (folder.empty()) return folder;
+    while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) folder.pop_back();
+    return folder + L'\\';
+}
+
+std::string shownPath(const std::wstring& path) {
+#ifdef _WIN32
+    const wchar_t sep = L'\\';
+    const size_t keep = 1; // a network path starts with two
+#else
+    const wchar_t sep = L'/';
+    const size_t keep = 0;
+#endif
+    std::wstring s;
+    for (wchar_t c : path) {
+        if (c == L'\\' || c == L'/') c = sep;
+        if (c == sep && s.size() > keep && s.back() == sep) continue;
+        s += c;
+    }
+    return narrow(s);
+}
+
 } // namespace hs

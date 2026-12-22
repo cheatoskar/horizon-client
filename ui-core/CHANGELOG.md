@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- First-start screen: Start always stands at the bottom of the window. On a small window (1280x720 on a 1080p monitor,
+  1600x900 on a 1440p one) the cards took two rows and pushed Start below the edge; Esc closed the screen, but it came
+  back with every press of the menu key, so the menu could not be reached. The cards above Start now get smaller (down to
+  60 %) and scroll where that is not enough. A window with room for the full cards beside each other looks as before.
+  `MenuMetrics` has three new fields for the tests (`start`, `cards`, `lastCard`).
+- The fullscreen menu lies over the race's HUD. Widgets and the windows a plugin draws for the race itself (TMVS' split
+  times) were above it at their places: over the mod list, where they took the clicks of its switches, and over the close
+  button. Now they are under the menu's glass while it is open, and every click is the menu's. Widgets are moved in layout
+  mode. As before: the menu as a window (the HUD is above it and can be dragged), popped-out panels and free plugin
+  windows. Nothing to change in a host.
+- A new ImGui context (a host that makes a second one) shows the menu at once; it stayed invisible for as long as the old
+  one had run.
+- Tests: widget, plugin window and free window with the fullscreen menu, the window menu and the menu closed.
+- Tests: the first-start screen in 18 window sizes (320x240 to 3840x2160, phones upright and across) and three themes:
+  Start inside the window and clickable, the last card reachable.
 - Plugin pages: a panel's tab keeps its plain name while the panel is open as a window. The added "(window)" cut the name off on
   pages with many tabs (WR Hunter: "SPLITS..."); the switches at the top of the page already show which windows are open.
 

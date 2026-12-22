@@ -590,7 +590,17 @@ void OnFinish(int t, bool pb) { Game::PlayMapFile("C:\\maps\\notamap.txt"); }
     m.shutdown();
     // a second engine in the same process (plugin reloaded): works the same
     Manager m2;
-    CHECK(m2.init(&host, scriptsDir, dataDir, HORIZON_GAME_TMNF));
+    // with OpenTMF's folders: / in between and at the end
+    std::wstring slashed = scriptsDir;
+    for (wchar_t& c : slashed)
+        if (c == L'\\') c = L'/';
+    CHECK(slashed.back() == L'/' && m2.init(&host, slashed, dataDir, HORIZON_GAME_TMNF));
+    CHECK(shownPath(m2.scriptsDir()) == shownPath(scriptsDir));
+#ifdef _WIN32
+    CHECK(shownPath(L"G:/data/scripts/\\") == "G:\\data\\scripts\\" && shownPath(L"//pc/share/a") == "\\\\pc\\share\\a");
+#else
+    CHECK(shownPath(L"/home/a/scripts/\\") == "/home/a/scripts/");
+#endif
     m2.tick(t += 600);
     CHECK(get(m2, "multi") && get(m2, "multi")->state == ScriptState::Running);
     m2.shutdown();

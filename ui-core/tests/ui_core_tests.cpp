@@ -16,6 +16,7 @@
 #include "horizon_ui/toast_queue.h"
 #include "horizon_ui/ui.h"
 #include "imgui.h"
+#include "imgui_internal.h" // FindWindowByName, the windows' order
 #include "horizon_imgui.h" // HZ_ICON_* (after imgui.h)
 #include "horizon_ui/otmf_icons.h"
 #include "horizon_ui/ckui.h"
@@ -83,7 +84,8 @@ void testAnchor() {
 // ---- fake host for the panels
 std::map<std::string, std::string> g_settings;
 std::vector<std::string> g_log;
-int g_draws = 0;
+int g_draws = 0, g_widgetClicks = 0;
+bool g_widgetButton = false;
 HorizonStyle g_style = {};
 struct FakePlugin {
     std::string id, name;
@@ -105,6 +107,7 @@ PanelOwnerState stateOf(const PanelOwner* o) {
 void drawWidget(void*) {
     g_draws++;
     ImGui::TextUnformatted("12.345");
+    if (g_widgetButton && ImGui::SmallButton("Go")) g_widgetClicks++;
 }
 
 void frame(float w, float h, bool menu) {
@@ -129,6 +132,197 @@ void frame(float w, float h, bool menu) {
     toasts[0].text = "from the test";
     drawToasts(toasts);
     ImGui::Render();
+}
+
+// The race's HUD and the menu. Fullscreen: a widget and a window a plugin draws itself lie under the menu, every click is
+// the menu's. Window menu and menu closed: both are above and take the clicks on them. A panel or window opened on purpose
+// stays above either menu.
+void testMenuOverHud() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGuiWindow* win = ImGui::FindWindowByName("###hzpanel.wr-hunter.run");
+    check(win != nullptr, "the widget's window");
+    if (!win) return;
+    g_widgetButton = true;
+    bool menu = true, full = true, open = true, own = false, free = false;
+    int ownClicks = 0, switched = 0;
+    ImVec2 ownPos(0.0f, 0.0f);
+    Model m;
+    PluginView pv;
+    pv.id = "tmvs";
+    pv.name = "TM Vibrant Shaders";
+    pv.enabled = true;
+    pv.status = PluginStatus::On;
+    m.plugins.push_back(pv);
+    showPage("mods");
+    auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            io.DisplaySize = ImVec2(1920, 1080);
+            io.DeltaTime = 1.0f / 60.0f;
+            ImGui::NewFrame();
+            if (own) { // the plugin's overlay, first in the frame as in both hosts (TMVS: windowFlags in misc.cpp)
+                ImGui::SetNextWindowPos(ownPos);
+                ImGui::SetNextWindowSize(ImVec2(300, 90));
+                ImGui::Begin("Split times##tmvs", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+                if (ImGui::InvisibleButton("row", ImVec2(280, 70))) ownClicks++;
+                ImGui::End();
+            }
+            if (free) { // a plugin's free window (TMVS: F8)
+                ImGui::SetNextWindowPos(ownPos);
+                ImGui::SetNextWindowSize(ImVec2(300, 90));
+                ImGui::Begin("free", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+                ImGui::End();
+            }
+            panelsBeginFrame();
+            m.menuFullscreen = full;
+            Actions a;
+            a.setPluginEnabled = [&](const std::string&, bool) { switched++; };
+            PanelsFrame f;
+            if (!menu || !open) panelsDrawWindows(f);
+            else {
+                drawMenu(m, a, &open);
+                f.menuOpen = true;
+                panelsDrawWindows(f);
+            }
+            ImGui::Render();
+        }
+    };
+    auto order = [](const char* name) {
+        ImGuiWindow* w = ImGui::FindWindowByName(name);
+        return w ? ImGui::FindWindowDisplayIndex(w) : -1;
+    };
+    auto pointer = [] {
+        ImGuiWindow* w = ImGui::GetCurrentContext()->HoveredWindow;
+        return std::string(w ? w->RootWindow->Name : "");
+    };
+    const char* const kMenu = "##horizon_panel";
+    const char* const kOwn = "Split times##tmvs";
+    auto centre = [&] { return ImVec2(win->Pos.x + win->Size.x * 0.5f, win->Pos.y + win->Size.y * 0.5f); };
+    auto button = [&](bool down) {
+        io.AddMouseButtonEvent(0, down);
+        run(2);
+    };
+    // the widget's text (its upper part) at p, the pointer on it
+    auto put = [&](ImVec2 p) {
+        ImGui::SetWindowPos(win, ImVec2(p.x - win->Size.x * 0.5f, p.y - 12.0f));
+        io.AddMousePosEvent(p.x, p.y);
+        run(3);
+    };
+    // drags the widget from p by d; true when it moved about that far (it snaps to edges and centre lines)
+    auto drags = [&](ImVec2 p, ImVec2 d) {
+        put(p);
+        const ImVec2 was = centre();
+        button(true);
+        io.AddMousePosEvent(p.x + d.x, p.y + d.y);
+        run(3);
+        button(false);
+        return std::fabs(centre().x - was.x - d.x) < 14.0f && std::fabs(centre().y - was.y - d.y) < 14.0f;
+    };
+    auto clicksItsButton = [&] {
+        const int n = g_widgetClicks;
+        io.AddMousePosEvent(win->Pos.x + win->WindowPadding.x + 8.0f, win->Pos.y + win->Size.y - win->WindowPadding.y - 6.0f);
+        run(3);
+        button(true);
+        button(false);
+        return g_widgetClicks == n + 1;
+    };
+    const ImVec2 close(1920.0f - 40.0f - 22.0f, 26.0f + 22.0f), gap(960.0f, 1080.0f - 26.0f - 23.0f); // ring; footer, no control
+    auto hudUnder = [&] { return order("##horizon_glass") < order(kMenu) && ImGui::FindWindowDisplayIndex(win) < order("##horizon_glass"); };
+
+    // the menu opens over a widget and a plugin's own window that are there already
+    menu = false;
+    own = true;
+    ownPos = ImVec2(100.0f, 400.0f);
+    run(3);
+    menu = true;
+    run(1);
+    check(hudUnder() && order(kOwn) < order("##horizon_glass"), "fullscreen menu: over the HUD from its first frame");
+    run(20);
+    check(hudUnder() && order(kOwn) >= 0 && order(kOwn) < order("##horizon_glass"), "fullscreen menu: widget and plugin window under the glass");
+    check(!drags(gap, ImVec2(-250.0f, -10.0f)) && pointer() == kMenu && open, "fullscreen menu: a widget is not dragged (layout mode does that)");
+    check(!clicksItsButton() && open, "fullscreen menu: nor its button clicked");
+    // the switch in the mod list under the plugin's window: found by clicking down the list's right end
+    int hits = 0;
+    for (float y = 200.0f; y < 700.0f && hits == 0; y += 12.0f)
+        for (float x = 300.0f; x < 640.0f && hits == 0; x += 24.0f) {
+            ownPos = ImVec2(x - 150.0f, y - 40.0f);
+            ImGui::SetWindowPos(win, ImVec2(x - win->Size.x * 0.5f, y - 12.0f));
+            io.AddMousePosEvent(x, y);
+            run(2);
+            button(true);
+            button(false);
+            hits = switched;
+        }
+    check(hits == 1 && ownClicks == 0 && open, "fullscreen menu: a mod is switched off under a widget and a plugin's window");
+    own = false;
+    run(2);
+    own = true; // appears while the menu is open
+    run(2);
+    check(order(kOwn) < order("##horizon_glass"), "fullscreen menu: a plugin window that appears later is under it too");
+    ownPos = close;
+    free = true; // opened on purpose
+    ownPos = ImVec2(1700.0f, 10.0f);
+    run(3);
+    io.AddMousePosEvent(close.x, close.y);
+    run(3);
+    check(pointer() == "free" && order("free") > order(kMenu), "fullscreen menu: a plugin's free window stays above it");
+    button(true);
+    button(false);
+    check(open, "fullscreen menu: and keeps the click");
+    free = false;
+    put(close);
+    button(true);
+    button(false);
+    check(!open && ownClicks == 0, "fullscreen menu: a click on the close button under both closes it");
+
+    // the menu as a window: both are above it again, also right after the fullscreen menu
+    full = false;
+    open = true;
+    ownPos = ImVec2(700.0f, 500.0f);
+    io.AddMousePosEvent(850.0f, 540.0f);
+    run(20);
+    check(ImGui::FindWindowDisplayIndex(win) > order(kMenu) && order(kOwn) > order(kMenu), "window menu: widget and plugin window above it");
+    check(pointer() == kOwn, "window menu: the plugin's window has the pointer");
+    button(true);
+    button(false);
+    check(ownClicks == 1 && open, "window menu: and takes the click");
+    own = false;
+    const float share = menuShare(m.menuSizePct, 1920.0f, 1080.0f);
+    const float pw = std::floor(1920.0f * share), ph = std::floor(1080.0f * share);
+    const ImVec2 wclose(std::floor((1920.0f - pw) * 0.5f) + pw - 28.0f - 22.0f, std::floor((1080.0f - ph) * 0.5f) + 22.0f + 22.0f);
+    put(wclose);
+    check(pointer() == win->Name, "window menu: the widget over the close button has the pointer");
+    button(true);
+    button(false);
+    check(open, "window menu: a click on it does not close the menu");
+    check(drags(wclose, ImVec2(-300.0f, 200.0f)) && open, "window menu: the widget is dragged from there");
+    check(drags(ImVec2(60.0f, 500.0f), ImVec2(0.0f, 150.0f)) && open, "window menu: a widget beside the menu is dragged, the menu stays open");
+    put(ImVec2(60.0f, 500.0f));
+    check(clicksItsButton() && open, "window menu: the widget's own button");
+    ImGui::SetWindowPos(win, ImVec2(300.0f, 700.0f));
+    io.AddMousePosEvent(wclose.x, wclose.y);
+    run(3);
+    button(true);
+    button(false);
+    check(!open, "window menu: the close button without a widget over it");
+
+    // menu closed: both take clicks, the widget stays where it is
+    menu = false;
+    own = true;
+    ownPos = ImVec2(1000.0f, 600.0f);
+    io.AddMousePosEvent(1100.0f, 640.0f);
+    run(3);
+    button(true);
+    button(false);
+    check(ownClicks == 2, "menu closed: the plugin's window takes the click");
+    own = false;
+    put(ImVec2(600.0f, 400.0f));
+    check(pointer() == win->Name && clicksItsButton(), "menu closed: the widget's own button");
+    check(!drags(ImVec2(600.0f, 400.0f), ImVec2(150.0f, 100.0f)), "menu closed: the widget does not move");
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    g_widgetButton = false;
+    run(2);
 }
 
 // Glyphs of player names: Latin Extended (Barlow), then the fallback font: Greek, Cyrillic, symbols, kana, and since
@@ -283,6 +477,7 @@ void testFontsAndFrame() {
     check(panelVisible(owner(), "run") == 1, "panel visible");
     for (int i = 0; i < 3; i++) frame(1920, 1080, true);
     check(true, "menu frame");
+    testMenuOverHud();
 
     // a map name as an item in the title font: the same place and height as TextUnformatted, with every character drawn
     ImGui::NewFrame();
@@ -606,6 +801,88 @@ void testAtlasSizes() {
     }
 }
 
+// The first-start screen: Start inside the window and clickable at every size, the cards above it, the last card reachable
+// (by scrolling where the window is too small). Up to 1.0.5 Start was below the edge of small windows, and the screen
+// came back with every press of the menu key.
+void testWelcome() {
+    struct Size {
+        float monitorH, w, h;
+        bool scrolls;
+    };
+    const Size sizes[] = {
+        {1080, 1280, 720, false},  {1440, 1600, 900, false}, {1920, 1600, 900, false}, {1080, 1600, 900, false},
+        {1440, 1920, 1080, false}, {2160, 1920, 1080, false}, {1080, 1920, 1080, false}, {1440, 2560, 1440, false},
+        {2160, 3840, 2160, false}, {1080, 800, 600, true},   {1080, 640, 480, true},   {2160, 640, 480, true},
+        {1920, 1080, 1920, false}, {2400, 1080, 2400, false}, {1080, 2400, 1080, false}, {800, 360, 800, true},
+        {360, 800, 360, true},     {1080, 320, 240, true},
+    };
+    for (int theme : {static_cast<int>(kThemeStadium), static_cast<int>(kThemeExchange), static_cast<int>(kThemeClassic)}) {
+        for (const Size& z : sizes) {
+            ImGuiContext* ctx = ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            setTheme(theme, HORIZON_GAME_TMNF);
+            const float s = displayScale(z.monitorH, z.w, z.h, 0, 0, true).scale;
+            loadFonts(s);
+            applyStyle(s);
+            unsigned char* px = nullptr;
+            int tw = 0, th = 0;
+            io.Fonts->GetTexDataAsAlpha8(&px, &tw, &th);
+            io.DisplaySize = ImVec2(z.w, z.h);
+            io.DeltaTime = 1.0f / 30.0f;
+            Model m;
+            m.welcome = true;
+            m.theme = theme;
+            m.menuFullscreen = true;
+            Actions a;
+            int started = 0, mode = -1;
+            a.finishWelcome = [&] { started++; };
+            a.setMenuMode = [&](int v) { mode = v; };
+            auto run = [&](int n) {
+                for (int i = 0; i < n; ++i) {
+                    bool open = true;
+                    ImGui::NewFrame();
+                    drawMenu(m, a, &open);
+                    ImGui::Render();
+                }
+            };
+            auto click = [&](const float* r) {
+                io.AddMousePosEvent(r[0] + r[2] * 0.5f, r[1] + r[3] * 0.5f);
+                run(2);
+                io.AddMouseButtonEvent(0, true);
+                run(2);
+                io.AddMouseButtonEvent(0, false);
+                run(2);
+            };
+            run(20);
+            const MenuMetrics& mm = menuMetrics();
+            char name[96];
+            std::snprintf(name, sizeof(name), "welcome %.0fx%.0f on %.0f lines, theme %d, scale %.2f: ", z.w, z.h, z.monitorH, theme, s);
+            const std::string n = name;
+            check(mm.start[0] >= 0.0f && mm.start[1] >= 0.0f && mm.start[0] + mm.start[2] <= z.w && mm.start[1] + mm.start[3] <= z.h, n + "Start inside the window");
+            check(mm.cards[1] + mm.cards[3] <= mm.start[1], n + "the cards end above Start");
+            check(mm.lastCard[0] + mm.lastCard[2] <= z.w, n + "the last card is not cut off at the right");
+            const bool below = mm.lastCard[1] + mm.lastCard[3] > mm.cards[1] + mm.cards[3] + 0.5f;
+            check(below == z.scrolls, n + (below ? "scrolls" : "does not scroll"));
+            click(mm.start);
+            check(started == 1, n + "a click on Start");
+            if (below) {
+                io.AddMousePosEvent(z.w * 0.5f, mm.cards[3] * 0.5f);
+                run(2);
+                for (int i = 0; i < 60; ++i) {
+                    io.AddMouseWheelEvent(0.0f, -1.0f);
+                    run(1);
+                }
+                check(mm.lastCard[1] + mm.lastCard[3] <= mm.cards[1] + mm.cards[3] + 1.0f, n + "the wheel reaches the last card");
+            }
+            click(mm.lastCard);
+            check(mode == kMenuWindow && started == 1, n + "a click on the last card");
+            ImGui::DestroyContext(ctx);
+        }
+    }
+    setTheme(kThemeStadium, HORIZON_GAME_TMNF);
+}
+
 // ck::stripCodes: the game's rules for $ codes, UTF-8 kept whole, "fancy" letters outside the BMP turned into letters.
 void testStripCodes() {
     check(ck::stripCodes("$f00Red$oBold $$5 $l[http://x.y]Link$l $123$h[abc]Help") == "RedBold $5 Link Help", "codes, links");
@@ -646,6 +923,7 @@ int main() {
     testPlaceOffHud();
     testHudRects();
     testAtlasSizes();
+    testWelcome();
     testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

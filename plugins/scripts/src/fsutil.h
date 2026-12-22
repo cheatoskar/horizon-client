@@ -16,6 +16,10 @@ namespace hs {
 
 std::wstring widen(const std::string& utf8);
 std::string narrow(const std::wstring& w);
+// A folder with one separator (\) at its end, whatever it had there ("a/", "a\\", "a").
+std::wstring folderPath(std::wstring folder);
+// A path for the screen or the log: the system's own separator (\ on Windows, / elsewhere), none doubled.
+std::string shownPath(const std::wstring& path);
 
 // Whole file into *out. False when missing, unreadable or larger than maxBytes.
 bool readFile(const std::wstring& path, std::string* out, size_t maxBytes);
