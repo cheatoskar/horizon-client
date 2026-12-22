@@ -431,8 +431,8 @@ void drawScriptsTab() {
     ImGui::Spacing();
 
     if (scripts.empty()) {
-        wrapped("No scripts yet. Put a folder with info.toml and a .as file into " + narrow(g_mgr.scriptsDir()) +
-                    " - it loads on its own. The guide is docs/scripting.md.",
+        wrapped("No scripts yet. Put a folder with info.toml and a .as file into " + shownPath(g_mgr.scriptsDir()) +
+                    " - it loads on its own. Guide: github.com/cheatoskar/horizon-client/blob/main/docs/scripting.md",
                 text2());
         return;
     }
@@ -517,7 +517,7 @@ void drawGeneralSettings() {
     // the Ctrl+F4 hotkey, for a phone without keys
     if (touchUi() && ImGui::Button("Show widgets")) g_mgr.peek();
     ImGui::Spacing();
-    mutedText("Scripts folder: " + narrow(g_mgr.scriptsDir()));
+    mutedText("Scripts folder: " + shownPath(g_mgr.scriptsDir()));
     char b[96];
     snprintf(b, sizeof(b), "AngelScript %s", ANGELSCRIPT_VERSION_STRING);
     mutedText(b);
@@ -707,7 +707,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
         g_mgr.tick(tickMs()); // first scan: scripts load right away
     }
     host->log(host->plugin, HORIZON_LOG_INFO, "AngelScript %s, scripts folder %s, %u scripts", ANGELSCRIPT_VERSION_STRING,
-              narrow(scriptsDir).c_str(), static_cast<unsigned>(g_mgr.scripts().size()));
+              shownPath(scriptsDir).c_str(), static_cast<unsigned>(g_mgr.scripts().size()));
     return 0;
 }
 

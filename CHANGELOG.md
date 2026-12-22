@@ -4,6 +4,7 @@
 
 - **First-start screen: Start is always inside the window (all games).** On a small window (1280x720 on a 1080p monitor, 1600x900 on a 1440p one) Start was below the edge, and the screen came back with every press of the menu key. The cards get smaller now, or scroll.
 - **Fullscreen menu: widgets no longer lie over it (all games).** WR Hunter's splits covered the close button and the mod list and took the clicks there. While the menu is open they are behind it now; move them with **Layout** in the bar at the top. The menu as a window is as before.
+- **Horizon Scripts:** the empty Scripts page links to the guide on GitHub (it named a file that is not in the package), and the folder no longer ends with `/\` in OpenTMF.
 
 ## 0.4.5
 
