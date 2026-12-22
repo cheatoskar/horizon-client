@@ -10,7 +10,14 @@
 - The atlas is the one of 1.0.4 (same fonts, same ranges, same size at every scale): the title font with the fallback
   would need about 3000 glyphs at 30 px more. A name the title font has completely is drawn with the same call as
   before, so the desktop previews without such letters are the same pixels.
-- Tests: the 34 name glyphs in a title, vertices of a plain name unchanged, run widths, baseline.
+- Widgets beside the game's own display: new `panelsSetHudRects(rects, count)` (`panels.h`). The host hands in the areas
+  its display uses (`HudRect` in `hud_place.h`, laid out like OpenTMF's `OtmfHudRect`); widgets still at their default
+  place move to the nearest free place and back once theirs is free. Widgets the player moved stay, one without room
+  stays, small changes move nothing. The place in the settings stays the default place; `panel.<plugin>.<key>.auto`
+  notes that the player has not moved it, only for a host that makes the call (an entry without it counts as moved).
+  Never called (Horizon Client): places and settings as before.
+- Tests: the 34 name glyphs in a title, vertices of a plain name unchanged, run widths, baseline; `placeOffHud`, widgets
+  beside an area that changes, comes and goes, moved by the player, after a restart, in layout mode.
 - `fonts/SHA256SUMS`: the checksum of `OFL-Noto.txt` was the one of a CRLF checkout; now of the file in git (LF).
   `fonts/.gitattributes` keeps the licences and the list at LF, in a vendored copy too: `sha256sum -c SHA256SUMS` passes.
 
