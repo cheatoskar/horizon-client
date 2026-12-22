@@ -1043,7 +1043,7 @@ void drawPluginBody(const PluginView& plugin, const Actions& actions) {
                 ImGui::EndTabItem();
             }
             for (const PanelView& pv : plugin.panels) {
-                const std::string label = pv.label + (pv.detached ? " (window)" : "") + "###tab_" + pv.key;
+                const std::string label = pv.label + "###tab_" + pv.key;
                 if (ck::tabItem(L, label.c_str(), nullptr, pick && g.tabKey == pv.key ? ImGuiTabItemFlags_SetSelected : 0)) {
                     ImGui::Spacing();
                     if (actions.drawPanelTab) {

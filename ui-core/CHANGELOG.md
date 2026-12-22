@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Plugin pages: a panel's tab keeps its plain name while the panel is open as a window. The added "(window)" cut the name off on
+  pages with many tabs (WR Hunter: "SPLITS..."); the switches at the top of the page already show which windows are open.
+
 ## 1.0.5
 
 - Map names in headings: the title font (Barlow Condensed) has no fallback glyphs, so stars, Greek, Cyrillic, kana or
