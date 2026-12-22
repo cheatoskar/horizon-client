@@ -287,6 +287,9 @@ struct MenuMetrics {
     float menuW = 0, menuH = 0, pageW = 0, pageH = 0;
     float headerBottom = 0; // screen y below the menu's header row in the last menu frame (0 = menu not drawn yet)
     int headerFrame = -10;  // ImGui frame of that menu frame (the header only counts while the menu is open)
+    // the first-start screen in its last frame (for the tests): x, y, width, height of Start, the room of the cards
+    // above it (it scrolls) and the last card
+    float start[4] = {}, cards[4] = {}, lastCard[4] = {};
 };
 const MenuMetrics& menuMetrics();
 // ui_metrics' page_w/page_h for one plugin draw call (menu page, pop-out, free window): set from the

@@ -32,6 +32,7 @@ using namespace horizon::ui;
 namespace {
 
 const int kWidth = 1600, kHeight = 900;
+float g_scale = 0.0f; // --scale S: the UI scale (0: from the height)
 int g_w = kWidth, g_h = kHeight; // --res WxH (the UI scale follows the height: 1080 -> 1.0, 1440 -> 1.33; 900 stays 1.0)
 std::string g_bgArg;             // --bg light|medium|dark
 
@@ -451,6 +452,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--menu") == 0) g_menuArg = argv[++i];
         else if (std::strcmp(argv[i], "--bg") == 0) g_bgArg = argv[++i];
         else if (std::strcmp(argv[i], "--res") == 0) std::sscanf(argv[++i], "%dx%d", &g_w, &g_h);
+        else if (std::strcmp(argv[i], "--scale") == 0) g_scale = static_cast<float>(std::atof(argv[++i]));
     }
     setBackground(g_bgArg == "light" ? kBackgroundLight : g_bgArg == "dark" ? kBackgroundDark : kBackgroundMedium);
     setTheme(themeArg == "exchange" ? kThemeExchange : themeArg == "classic" ? kThemeClassic : kThemeStadium, gameBit(g_game));
@@ -493,7 +495,7 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    const float scale = g_h > 1080 ? static_cast<float>(g_h) / 1080.0f : 1.0f;
+    const float scale = g_scale > 0.0f ? g_scale : g_h > 1080 ? static_cast<float>(g_h) / 1080.0f : 1.0f;
     setIconFontFile("ui-core/fonts/lucide-subset.ttf");
     loadFonts(scale);
     applyStyle(scale);

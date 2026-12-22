@@ -1923,9 +1923,9 @@ void drawStadiumMenu(const Model& model, const Actions& actions, bool* open, flo
 
 // ---- first start -------------------------------------------------------------------------------------
 
-// A small drawn preview inside a welcome card (r: its rect). kind 0 Stadium, 1 Exchange, 2 fullscreen, 3 window, 4 Classic.
-void drawWelcomePreview(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
-    const float s = scale();
+// A small drawn preview inside a welcome card (a..b: its rect, s: its scale). kind 0 Stadium, 1 Exchange, 2 fullscreen,
+// 3 window, 4 Classic.
+void drawWelcomePreview(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float s) {
     auto R = [&](float x0, float y0, float x1, float y1, ImU32 c, float r = 0.0f) {
         dl->AddRectFilled(ImVec2(a.x + x0 * s, a.y + y0 * s), ImVec2(x1 < 0 ? b.x + x1 * s : a.x + x1 * s, y1 < 0 ? b.y + y1 * s : a.y + y1 * s), c, r * s);
     };
@@ -1978,19 +1978,50 @@ void drawWelcomePreview(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
     }
 }
 
-// One card of the first-start screen. Returns true when clicked.
-bool welcomeCard(const char* id, ImVec2 p, float w, bool selected, int kind, const char* title, const char* desc, float* hOut) {
+// One card of the first-start screen.
+struct WelcomeCard {
+    const char* id;
+    int kind; // the preview
+    const char* title;
+    const char* desc;
+};
+constexpr WelcomeCard kWelcomeThemes[3] = {{"##wstadium", 0, "Stadium", "Square, slanted, like Trackmania today."},
+                                           {"##wexchange", 1, "Exchange", "Rounded, calm, colour of your game."},
+                                           {"##wclassic", 4, "Classic", "The first look: dark, orange, rounded."}};
+constexpr int kWelcomeThemeIds[3] = {kThemeStadium, kThemeExchange, kThemeClassic};
+constexpr WelcomeCard kWelcomeMenus[2] = {{"##wfull", 2, "Fullscreen", "Covers the game, like its own menus."},
+                                          {"##wwindow", 3, "Window", "A panel in the middle, the race stays visible."}};
+constexpr float kWelcomeCardW = 250.0f;  // a card at scale 1
+constexpr float kWelcomeMinCard = 0.6f;  // the smallest card on a small window; below it the cards wrap and scroll
+
+// The height of a card that is cardW wide.
+float welcomeCardHeight(const WelcomeCard& c, float cardW) {
+    const float s = scale();
+    const Fonts& f = fonts();
+    const float pad = 12.0f * s;
+    const std::vector<std::string> lines = wrapLines(f.small, c.desc, cardW - pad * 2.0f, 2);
+    return pad + 130.0f * cardW / kWelcomeCardW + 10.0f * s + std::floor(24.0f * s) * 1.1f + 6.0f * s +
+           static_cast<float>(lines.size()) * (F(f.small)->FontSize + 3.0f * s) + pad;
+}
+float welcomeRowHeight(const WelcomeCard* cards, int n, float cardW) {
+    float h = 0.0f;
+    for (int i = 0; i < n; ++i) h = std::max(h, welcomeCardHeight(cards[i], cardW));
+    return h;
+}
+
+// Draws one card, w x h. Returns true when clicked.
+bool welcomeCard(const WelcomeCard& c, ImVec2 p, float w, float h, bool selected) {
     const float s = scale();
     const Fonts& f = fonts();
     const Tokens& t = tokens();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float pad = 12.0f * s, pvH = 130.0f * s;
+    const float ps = w / kWelcomeCardW; // the preview's scale
+    const float pad = 12.0f * s, pvH = 130.0f * ps;
     const float titleSize = std::floor(24.0f * s);
-    const std::vector<std::string> lines = wrapLines(f.small, desc, w - pad * 2.0f, 2);
+    const std::vector<std::string> lines = wrapLines(f.small, c.desc, w - pad * 2.0f, 2);
     const float lh = F(f.small)->FontSize + 3.0f * s;
-    const float h = pad + pvH + 10.0f * s + titleSize * 1.1f + 6.0f * s + static_cast<float>(lines.size()) * lh + pad;
     ImGui::SetCursorScreenPos(p);
-    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool clicked = ImGui::InvisibleButton(c.id, ImVec2(w, h));
     const bool hov = ImGui::IsItemHovered();
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     const float r = t.radius * s;
@@ -1998,20 +2029,43 @@ bool welcomeCard(const char* id, ImVec2 p, float w, bool selected, int kind, con
     if (selected) dl->AddRect(ImVec2(p.x + 1.0f * s, p.y + 1.0f * s), ImVec2(p.x + w - 1.0f * s, p.y + h - 1.0f * s), U(t.accent), r, 0, 2.0f * s);
     const ImVec2 a(p.x + pad, p.y + pad), b(p.x + w - pad, p.y + pad + pvH);
     dl->PushClipRect(a, b, true);
-    drawWelcomePreview(dl, a, b, kind);
+    drawWelcomePreview(dl, a, b, c.kind, ps);
     dl->PopClipRect();
     float y = b.y + 10.0f * s;
-    displayText(dl, ImVec2(a.x, y), titleSize, U(t.text), title, w - pad * 2.0f);
+    displayText(dl, ImVec2(a.x, y), titleSize, U(t.text), c.title, w - pad * 2.0f);
     y += titleSize * 1.1f + 6.0f * s;
     for (const std::string& l : lines) {
         drawText(dl, f.small, ImVec2(a.x, y), U(t.text2), l);
         y += lh;
     }
-    if (hOut) *hOut = h;
     return clicked;
 }
 
-// The first-start screen: theme and menu as cards (both switch at once), then Start.
+// A heading and its cards in rows of cols. Returns the bottom edge; clicked = the index of a clicked card, else -1.
+float welcomeSection(const char* title, const WelcomeCard* cards, int n, int selected, ImVec2 p, float cardW, int cols, int* clicked) {
+    const float s = scale();
+    const float gap = 14.0f * s;
+    const float w = cardW * static_cast<float>(cols) + gap * static_cast<float>(cols - 1);
+    const float hh = ck::drawSectionHeader(look(), ImGui::GetWindowDrawList(), p, w, title, F(fonts().label)->FontSize * 0.95f);
+    const float h = welcomeRowHeight(cards, n, cardW);
+    float y = p.y + hh + 14.0f * s;
+    *clicked = -1;
+    for (int i = 0; i < n; ++i) {
+        if (i && i % cols == 0) y += h + gap;
+        if (welcomeCard(cards[i], ImVec2(p.x + static_cast<float>(i % cols) * (cardW + gap), y), cardW, h, i == selected)) *clicked = i;
+    }
+    return y + h;
+}
+
+void setRect(float (&r)[4], float x, float y, float w, float h) {
+    r[0] = x;
+    r[1] = y;
+    r[2] = w;
+    r[3] = h;
+}
+
+// The first-start screen: theme and menu as cards (both switch at once), then Start. Start stands at the bottom of the
+// window at every size; the cards above it get smaller on a small window and scroll when even that is not enough.
 void drawWelcome(const Model& model, const Actions& actions, bool* open, float eased) {
     (void)open;
     const float s = scale();
@@ -2025,74 +2079,83 @@ void drawWelcome(const Model& model, const Actions& actions, bool* open, float e
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::Begin("##horizon_welcome", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
-    ImGui::PopStyleVar(3);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
     const float padX = std::min(80.0f * s, d.x * 0.06f), padY = std::min(56.0f * s, d.y * 0.06f);
     const float shift = (1.0f - eased) * 12.0f * s;
-    float y = padY + shift;
-    y += drawSlab(dl, ImVec2(padX, y), std::floor(36.0f * s)) + 12.0f * s;
-    const float titleSize = std::floor(46.0f * s);
-    displayText(dl, ImVec2(padX, y), titleSize, U(t.text), "Welcome");
-    y += titleSize * 1.05f + 4.0f * s;
-    drawText(dl, f.body, ImVec2(padX, y), U(t.text2), "Two choices, then you are in. Both can be changed later in General \xC2\xB7 Display.");
-    y += F(f.body)->FontSize + 30.0f * s;
-
-    const float cardW = 250.0f * s, cardGap = 14.0f * s, secGap = 64.0f * s;
-    const float secW = cardW * 2.0f + cardGap;           // the menu's two cards
-    const float themeW = cardW * 3.0f + cardGap * 2.0f;  // the three themes
-    const bool sideBySide = d.x - padX * 2.0f >= themeW + secW + secGap;
-    const ck::Look L = look();
-    const float headSize = F(f.label)->FontSize * 0.95f;
-    float x = padX;
-    float secBottom = y;
-    // theme
-    {
-        const float hh = ck::drawSectionHeader(L, dl, ImVec2(x, y), themeW, "Theme", headSize);
-        float h0 = 0.0f, h1 = 0.0f, h2 = 0.0f;
-        const float cy = y + hh + 14.0f * s;
-        const int cur = themeFromSetting(model.theme);
-        if (welcomeCard("##wstadium", ImVec2(x, cy), cardW, cur == kThemeStadium, 0, "Stadium", "Square, slanted, like Trackmania today.", &h0) &&
-            actions.setTheme)
-            actions.setTheme(kThemeStadium);
-        if (welcomeCard("##wexchange", ImVec2(x + cardW + cardGap, cy), cardW, cur == kThemeExchange, 1, "Exchange",
-                        "Rounded, calm, colour of your game.", &h1) &&
-            actions.setTheme)
-            actions.setTheme(kThemeExchange);
-        if (welcomeCard("##wclassic", ImVec2(x + (cardW + cardGap) * 2.0f, cy), cardW, cur == kThemeClassic, 4, "Classic",
-                        "The first look: dark, orange, rounded.", &h2) &&
-            actions.setTheme)
-            actions.setTheme(kThemeClassic);
-        secBottom = cy + std::max(h0, std::max(h1, h2));
-    }
-    if (sideBySide) {
-        x += themeW + secGap;
-    } else {
-        y = secBottom + 26.0f * s;
-    }
-    // menu
-    {
-        const float hh = ck::drawSectionHeader(L, dl, ImVec2(x, y), secW, "Menu", headSize);
-        float h0 = 0.0f, h1 = 0.0f;
-        const float cy = y + hh + 14.0f * s;
-        if (welcomeCard("##wfull", ImVec2(x, cy), cardW, model.menuFullscreen, 2, "Fullscreen", "Covers the game, like its own menus.", &h0) &&
-            actions.setMenuMode)
-            actions.setMenuMode(kMenuFullscreen);
-        if (welcomeCard("##wwindow", ImVec2(x + cardW + cardGap, cy), cardW, !model.menuFullscreen, 3, "Window",
-                        "A panel in the middle, the race stays visible.", &h1) &&
-            actions.setMenuMode)
-            actions.setMenuMode(kMenuWindow);
-        secBottom = std::max(secBottom, cy + std::max(h0, h1));
-    }
-    // Start
+    // Start's place first: the cards get the room above it
     const float startSize = std::floor(26.0f * s);
     ImFont* df = F(f.display);
     const char* startText = tokens().upperLabels ? "START" : "Start";
     const float stw = df->CalcTextSizeA(startSize, FLT_MAX, 0.0f, startText).x;
     const float bh = std::floor(startSize * 1.15f + 20.0f * s);
-    const float bw = stw + 88.0f * s + bh * t.skew;
-    const float by = std::max(secBottom + 30.0f * s, d.y - padY - bh) + shift;
-    const ImVec2 bp(d.x - padX - bw, by);
+    const float bw = std::min(stw + 88.0f * s + bh * t.skew, d.x - padX * 2.0f);
+    const ImVec2 bp(d.x - padX - bw, std::max(0.0f, d.y - padY - bh) + shift);
+    const float bodyH = std::max(1.0f, bp.y - shift - std::min(30.0f * s, d.y * 0.03f));
+
+    int theme = -1, menu = -1;
+    ImGui::SetCursorScreenPos(ImVec2(0.0f, shift));
+    const bool shown = ImGui::BeginChild("##welcome_cards", ImVec2(d.x, bodyH), 0, ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar(3);
+    if (shown) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 o = ImGui::GetCursorScreenPos(); // moves with the scrolling
+        const float x = o.x + padX, width = d.x - padX * 2.0f;
+        float y = o.y + padY;
+        y += drawSlab(dl, ImVec2(x, y), std::floor(36.0f * s)) + 12.0f * s;
+        const float titleSize = std::floor(46.0f * s);
+        displayText(dl, ImVec2(x, y), titleSize, U(t.text), "Welcome");
+        y += titleSize * 1.05f + 4.0f * s;
+        for (const std::string& l : wrapLines(f.body, "Two choices, then you are in. Both can be changed later in General \xC2\xB7 Display.", width, 3)) {
+            drawText(dl, f.body, ImVec2(x, y), U(t.text2), l);
+            y += F(f.body)->FontSize;
+        }
+        y += 30.0f * s;
+
+        // Beside each other or in two rows, whichever leaves the larger cards (beside each other when equal).
+        const float full = kWelcomeCardW * s, gap = 14.0f * s, secGap = 64.0f * s, rowGap = 26.0f * s;
+        const float headH = F(f.label)->FontSize * 0.95f + 24.0f * s; // a heading with the space under it, a little generous
+        const float room = o.y + bodyH - y;
+        auto fits = [&](bool beside, float w) {
+            const float ht = welcomeRowHeight(kWelcomeThemes, 3, w), hm = welcomeRowHeight(kWelcomeMenus, 2, w);
+            return beside ? w * 5.0f + gap * 3.0f + secGap <= width && headH + std::max(ht, hm) <= room
+                          : w * 3.0f + gap * 2.0f <= width && headH * 2.0f + ht + rowGap + hm <= room;
+        };
+        float cardW = 0.0f;
+        bool beside = false;
+        for (int pct = 100; pct >= static_cast<int>(kWelcomeMinCard * 100.0f + 0.5f) && cardW <= 0.0f; pct -= 2) {
+            const float w = std::floor(full * static_cast<float>(pct) / 100.0f);
+            if (fits(true, w)) beside = true;
+            if (beside || fits(false, w)) cardW = w;
+        }
+        int cols = 3;
+        if (cardW <= 0.0f) { // scrolls: as many cards in a row as fit at the smallest size
+            const float least = std::floor(full * kWelcomeMinCard);
+            cols = std::max(1, std::min(3, static_cast<int>((width + gap) / (least + gap))));
+            cardW = std::max(1.0f, std::min(full, std::floor((width - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols))));
+            if (cols == 3) cardW = std::min(cardW, std::floor(full * 0.8f)); // wide but low: less to scroll
+        }
+        const int curTheme = themeFromSetting(model.theme);
+        int sel = 0;
+        for (int i = 0; i < 3; ++i)
+            if (kWelcomeThemeIds[i] == curTheme) sel = i;
+        const float b0 = welcomeSection("Theme", kWelcomeThemes, 3, sel, ImVec2(x, y), cardW, cols, &theme);
+        const ImVec2 mp = beside ? ImVec2(x + cardW * 3.0f + gap * 2.0f + secGap, y) : ImVec2(x, b0 + rowGap);
+        const float b1 = welcomeSection("Menu", kWelcomeMenus, 2, model.menuFullscreen ? 0 : 1, mp, cardW, std::min(cols, 2), &menu);
+        const ImVec2 la = ImGui::GetItemRectMin(), lb = ImGui::GetItemRectMax();
+        setRect(g_metrics.lastCard, la.x, la.y, lb.x - la.x, lb.y - la.y);
+        ImGui::SetCursorScreenPos(ImVec2(x, std::max(b0, b1)));
+        ImGui::Dummy(ImVec2(1.0f, 0.0f));
+    }
+    ImGui::EndChild();
+    if (theme >= 0 && actions.setTheme) actions.setTheme(kWelcomeThemeIds[theme]);
+    if (menu >= 0 && actions.setMenuMode) actions.setMenuMode(menu == 0 ? kMenuFullscreen : kMenuWindow);
+
+    setRect(g_metrics.cards, 0.0f, shift, d.x, bodyH);
+    setRect(g_metrics.start, bp.x, bp.y, bw, bh);
+
+    // Start
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(bp);
     const bool start = ImGui::InvisibleButton("##start", ImVec2(bw, bh));
     const bool hov = ImGui::IsItemHovered();
@@ -2100,7 +2163,8 @@ void drawWelcome(const Model& model, const Actions& actions, bool* open, float e
     ck::slantBox(dl, bp, ImVec2(bp.x + bw, bp.y + bh), t.skew, t.radiusSm * s, U(hov ? mixRgba(t.accentDeep, t.accent2, 0.3f) : t.accentDeep));
     dl->AddText(df, startSize, ImVec2(std::floor(bp.x + (bw - stw) * 0.5f), std::floor(bp.y + (bh - startSize) * 0.5f)), U(t.accentInk), startText);
     const std::string hint = (model.menuKey.empty() ? std::string("Insert") : model.menuKey) + " opens the menu any time.";
-    drawText(dl, f.small, ImVec2(padX, bp.y + (bh - F(f.small)->FontSize) * 0.5f), U(t.muted), hint);
+    if (padX + textSize(f.small, hint).x + 12.0f * s <= bp.x) // left out when Start needs the room
+        drawText(dl, f.small, ImVec2(padX, bp.y + (bh - F(f.small)->FontSize) * 0.5f), U(t.muted), hint);
     ImGui::End();
     if (start && actions.finishWelcome) actions.finishWelcome();
 }

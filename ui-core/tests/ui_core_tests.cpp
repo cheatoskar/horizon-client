@@ -606,6 +606,88 @@ void testAtlasSizes() {
     }
 }
 
+// The first-start screen: Start inside the window and clickable at every size, the cards above it, the last card reachable
+// (by scrolling where the window is too small). Up to 1.0.5 Start was below the edge of small windows, and the screen
+// came back with every press of the menu key.
+void testWelcome() {
+    struct Size {
+        float monitorH, w, h;
+        bool scrolls;
+    };
+    const Size sizes[] = {
+        {1080, 1280, 720, false},  {1440, 1600, 900, false}, {1920, 1600, 900, false}, {1080, 1600, 900, false},
+        {1440, 1920, 1080, false}, {2160, 1920, 1080, false}, {1080, 1920, 1080, false}, {1440, 2560, 1440, false},
+        {2160, 3840, 2160, false}, {1080, 800, 600, true},   {1080, 640, 480, true},   {2160, 640, 480, true},
+        {1920, 1080, 1920, false}, {2400, 1080, 2400, false}, {1080, 2400, 1080, false}, {800, 360, 800, true},
+        {360, 800, 360, true},     {1080, 320, 240, true},
+    };
+    for (int theme : {static_cast<int>(kThemeStadium), static_cast<int>(kThemeExchange), static_cast<int>(kThemeClassic)}) {
+        for (const Size& z : sizes) {
+            ImGuiContext* ctx = ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            setTheme(theme, HORIZON_GAME_TMNF);
+            const float s = displayScale(z.monitorH, z.w, z.h, 0, 0, true).scale;
+            loadFonts(s);
+            applyStyle(s);
+            unsigned char* px = nullptr;
+            int tw = 0, th = 0;
+            io.Fonts->GetTexDataAsAlpha8(&px, &tw, &th);
+            io.DisplaySize = ImVec2(z.w, z.h);
+            io.DeltaTime = 1.0f / 30.0f;
+            Model m;
+            m.welcome = true;
+            m.theme = theme;
+            m.menuFullscreen = true;
+            Actions a;
+            int started = 0, mode = -1;
+            a.finishWelcome = [&] { started++; };
+            a.setMenuMode = [&](int v) { mode = v; };
+            auto run = [&](int n) {
+                for (int i = 0; i < n; ++i) {
+                    bool open = true;
+                    ImGui::NewFrame();
+                    drawMenu(m, a, &open);
+                    ImGui::Render();
+                }
+            };
+            auto click = [&](const float* r) {
+                io.AddMousePosEvent(r[0] + r[2] * 0.5f, r[1] + r[3] * 0.5f);
+                run(2);
+                io.AddMouseButtonEvent(0, true);
+                run(2);
+                io.AddMouseButtonEvent(0, false);
+                run(2);
+            };
+            run(20);
+            const MenuMetrics& mm = menuMetrics();
+            char name[96];
+            std::snprintf(name, sizeof(name), "welcome %.0fx%.0f on %.0f lines, theme %d, scale %.2f: ", z.w, z.h, z.monitorH, theme, s);
+            const std::string n = name;
+            check(mm.start[0] >= 0.0f && mm.start[1] >= 0.0f && mm.start[0] + mm.start[2] <= z.w && mm.start[1] + mm.start[3] <= z.h, n + "Start inside the window");
+            check(mm.cards[1] + mm.cards[3] <= mm.start[1], n + "the cards end above Start");
+            check(mm.lastCard[0] + mm.lastCard[2] <= z.w, n + "the last card is not cut off at the right");
+            const bool below = mm.lastCard[1] + mm.lastCard[3] > mm.cards[1] + mm.cards[3] + 0.5f;
+            check(below == z.scrolls, n + (below ? "scrolls" : "does not scroll"));
+            click(mm.start);
+            check(started == 1, n + "a click on Start");
+            if (below) {
+                io.AddMousePosEvent(z.w * 0.5f, mm.cards[3] * 0.5f);
+                run(2);
+                for (int i = 0; i < 60; ++i) {
+                    io.AddMouseWheelEvent(0.0f, -1.0f);
+                    run(1);
+                }
+                check(mm.lastCard[1] + mm.lastCard[3] <= mm.cards[1] + mm.cards[3] + 1.0f, n + "the wheel reaches the last card");
+            }
+            click(mm.lastCard);
+            check(mode == kMenuWindow && started == 1, n + "a click on the last card");
+            ImGui::DestroyContext(ctx);
+        }
+    }
+    setTheme(kThemeStadium, HORIZON_GAME_TMNF);
+}
+
 // ck::stripCodes: the game's rules for $ codes, UTF-8 kept whole, "fancy" letters outside the BMP turned into letters.
 void testStripCodes() {
     check(ck::stripCodes("$f00Red$oBold $$5 $l[http://x.y]Link$l $123$h[abc]Help") == "RedBold $5 Link Help", "codes, links");
@@ -646,6 +728,7 @@ int main() {
     testPlaceOffHud();
     testHudRects();
     testAtlasSizes();
+    testWelcome();
     testOtmfIcons();
     std::printf("horizon-ui-core: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
