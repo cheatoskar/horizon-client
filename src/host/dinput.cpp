@@ -43,6 +43,7 @@ Table g_tables[4];
 LONG g_tableCount = 0;
 volatile LONG g_blockedKeys = 0;  // keyboard reads held back
 volatile LONG g_blockedMouse = 0; // mouse reads held back (never in keyboard-only mode)
+ClickGate g_clicks;               // the left button alone, while a plugin has it
 bool g_installed = false;
 volatile LONG g_holdDik = -1;
 
@@ -108,6 +109,7 @@ HRESULT STDMETHODCALLTYPE getDataDetour(IDirectInputDevice8W* dev, DWORD objSize
 void handOver() {
     InterlockedExchange(&g_blockedKeys, 0);
     InterlockedExchange(&g_blockedMouse, 0);
+    g_clicks.set(false);
     InterlockedExchange(&g_holdDik, -1);
     int restored = 0, kept = 0;
     for (LONG i = 0; i < g_tableCount; i++) {
@@ -136,6 +138,7 @@ HRESULT STDMETHODCALLTYPE getStateDetour(IDirectInputDevice8W* dev, DWORD size, 
     const int kind = kindOf(dev, t);
     if (kind == 3) return hr;
     const bool blocked = (kind == 1 ? g_blockedKeys : g_blockedMouse) != 0;
+    if (kind == 2) g_clicks.filterState(static_cast<BYTE*>(data), size);
     if (!blocked && kind == 1 && g_holdDik >= 0 && size == 256) static_cast<BYTE*>(data)[g_holdDik] = 0;
     g_gate.filterState(kind == 1 ? InputGate::kKeyboard : InputGate::kMouse, blocked, static_cast<BYTE*>(data), size);
     return hr;
@@ -156,6 +159,7 @@ HRESULT STDMETHODCALLTYPE getDataDetour(IDirectInputDevice8W* dev, DWORD objSize
         if (blocked) *inOut = 0;
         return hr;
     }
+    if (kind == 2) g_clicks.filter(data, objSize, inOut);
     if (blocked) {
         // read and dropped (nothing piles up for after the menu), except the key-up of a key the game holds:
         // without it the key stays down in the game (a car steering on after the menu closed)
@@ -246,8 +250,9 @@ bool inputHandsOff() {
     return handsOff();
 }
 
-void dinputSetBlocked(bool keyboard, bool mouse) {
-    if (g_cp.seen()) keyboard = mouse = false;
+void dinputSetBlocked(bool keyboard, bool mouse, bool clicks) {
+    if (g_cp.seen()) keyboard = mouse = clicks = false;
+    g_clicks.set(clicks);
     const LONG k = keyboard ? 1 : 0, m = mouse ? 1 : 0;
     const LONG oldK = InterlockedExchange(&g_blockedKeys, k);
     const LONG oldM = InterlockedExchange(&g_blockedMouse, m);

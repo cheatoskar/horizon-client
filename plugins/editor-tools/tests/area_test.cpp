@@ -51,6 +51,32 @@ int main() {
     int w = 3, d = 5;
     for (int i = 0; i < 4; i++) { c = turn(c, d); std::swap(w, d); check(c.x >= 0 && c.x < w && c.z >= 0 && c.z < d, "a turned cell stays in the area"); }
     check(c.x == 1 && c.y == 2 && c.z == 4, "four turns: back again");
+    // mirror images
+    bool there = true;
+    for (Across a : {Across::X, Across::Z})
+        for (uint32_t i = 0; i < 4; i++) { // the step of the mirrored direction is the mirrored step
+            const Offset s1 = step(i), t = step(mirrored(i, a));
+            there &= mirrored(mirrored(i, a), a) == i && t.x == (a == Across::X ? -s1.x : s1.x) && t.z == (a == Across::Z ? -s1.z : s1.z);
+        }
+    check(there, "mirrored directions, twice is back");
+    const Offset m1 = mirrored({0, 2, 3}, 4, 6, Across::X), m2 = mirrored({0, 2, 3}, 4, 6, Across::Z);
+    check(m1.x == 3 && m1.y == 2 && m1.z == 3 && m2.x == 0 && m2.z == 2, "mirrored cells");
+    // a curve between north and east (looks like itself turned by one), and a pair of two blocks
+    const MirrorPair pairs[] = {{"Curve", true, "Curve", 1}, {"Left", true, "Right", 0}, {"Right", true, "Left", 0}};
+    std::string partner;
+    uint32_t to = 0;
+    bool curve = true;
+    for (Across a : {Across::X, Across::Z})
+        for (uint32_t i = 0; i < 4; i++) {
+            const uint32_t other = (i + 3) & 3; // the curve opens to i and to the direction before it
+            curve &= mirrorImage(pairs, 3, "Curve", true, i, a, &partner, &to);
+            const uint32_t m0 = mirrored(i, a), m3 = mirrored(other, a);
+            curve &= (to == m0 && ((to + 3) & 3) == m3) || (to == m3 && ((to + 3) & 3) == m0);
+        }
+    check(curve, "a curve stays a curve, turned the right way");
+    check(mirrorImage(pairs, 3, "Left", true, 1, Across::X, &partner, &to) && partner == "Right" && to == 3, "left becomes right");
+    check(!mirrorImage(pairs, 3, "Left", false, 0, Across::X, &partner, &to) && !mirrorImage(pairs, 3, "Other", true, 0, Across::X, &partner, &to), "unknown ones are not guessed");
+    check(mirrorImage("Road", true, true, 1, Across::X, &partner, &to) && partner == "Road" && to == 3, "roads are their own image");
     // mixes
     std::vector<MixItem> mix;
     check(parseMix("70%RoadMain, 30%air", &mix, &why) && mix.size() == 2 && mix[0].weight == 70 && mix[1].name == "air", "mix with percentages");

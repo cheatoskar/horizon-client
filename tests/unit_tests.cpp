@@ -1233,6 +1233,36 @@ static DWORD gateRead(InputGate& g, int kind, bool blocked, std::initializer_lis
     g.filter(kind, blocked, g_buf, sizeof(GateEvent), &n, 8, &fakePhys);
     return n;
 }
+// The left button alone stays away from the game, a click is never split.
+static void testClickGate() {
+    ClickGate g;
+    auto read = [&](std::initializer_list<std::pair<DWORD, DWORD>> evs) {
+        GateEvent e[8] = {};
+        DWORD n = 0;
+        for (const auto& v : evs) { e[n].dwOfs = v.first; e[n].dwData = v.second; n++; }
+        g.filter(e, sizeof(GateEvent), &n);
+        std::string t;
+        for (DWORD i = 0; i < n; i++) t += std::to_string(e[i].dwOfs) + (e[i].dwData & 0x80 ? "+" : "-");
+        return t;
+    };
+    auto state = [&](BYTE b0, BYTE b1) {
+        BYTE s[16] = {};
+        s[0] = 5; s[8] = 120; s[12] = b0; s[13] = b1;
+        g.filterState(s, sizeof(s));
+        return s[0] == 5 && s[8] == 120 && s[13] == b1 ? int(s[12]) : -1;
+    };
+    CHECK(read({{12, 0x80}, {12, 0}}) == "12+12-" && state(0x80, 0) == 0x80);
+    g.set(true);
+    CHECK(read({{0, 5}, {12, 0x80}, {8, 120}, {13, 0x80}, {12, 0}}) == "0-8-13+");
+    CHECK(state(0x80, 0x80) == 0);
+    CHECK(read({{12, 0x80}}).empty());
+    g.set(false); // given back while the button is down: the rest of this click stays away too
+    CHECK(state(0x80, 0) == 0 && state(0, 0) == 0 && state(0x80, 0) == 0x80);
+    CHECK(read({{12, 0}, {12, 0x80}}) == "12+");
+    g.set(true); // the game holds the button: it hears the release
+    CHECK(read({{12, 0}}) == "12-");
+}
+
 static void testInputGate() {
     const int K = InputGate::kKeyboard, M = InputGate::kMouse;
     const DWORD kRight = 0xCD, kUp = 0xC8, kButton0 = InputGate::kMouseButton0;
@@ -3265,6 +3295,7 @@ int main() {
     testGhostTables();
     testListTables();
     testGhostDecisions();
+    testClickGate();
     testInputGate();
     testCursorSlotCheck();
     testKeyMsgGate();

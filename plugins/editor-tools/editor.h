@@ -57,6 +57,7 @@ public:
     void* blockAt(Coord c);                    // the block the game keeps for this cell, terrain included
     // Like a click in the editor: only where the game allows it, roads join, pillars come by themselves.
     bool place(void* info, void* skin, Coord at, uint32_t dir);
+    bool fits(void* info, Coord at, uint32_t dir); // what place asks first
     std::string why;                           // what the game said when it refused, in the player's language
     // Without the game's check, into other blocks too: they stay. flags = Block::flags of the original, or 0.
     bool placeInto(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags);
@@ -79,8 +80,9 @@ Result run(void* app, Action action, void* user);
 Result undo(void* app);
 Result redo(void* app);
 
-// Shows the green frame around the cells, null hides it. False: not possible (only the frame is missing then).
-bool outline(void* app, const Cells* cells);
+// Shows the game's frame around the cells, null hides it. False: not possible (only the frame is missing then).
+enum class Colour { Blue, Green, Yellow, Red };
+bool outline(void* app, const Cells* cells, Colour colour = Colour::Blue);
 Coord mapSize(void* app); // 0,0,0 without an open editor
 
 } // namespace editor

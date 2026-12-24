@@ -240,7 +240,7 @@ void dinputInstall(); // once
 // window key message held back or made). The first true call logs it and unhooks. Any thread, cheap.
 bool inputHandsOff();
 // While set, the game's DirectInput keyboard / mouse reads return nothing (releases of held keys still pass).
-void dinputSetBlocked(bool keyboard, bool mouse);
+void dinputSetBlocked(bool keyboard, bool mouse, bool clicks = false); // clicks: only the left mouse button
 bool dinputBlocked();
 bool dinputMouseBlocked();
 void dinputHoldUntilReleased(int vk); // keeps one key away from the game until it is released

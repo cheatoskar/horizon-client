@@ -9,7 +9,7 @@
 
 namespace sheet {
 
-enum KeyId { kPos1, kPos2, kFill, kClear, kUndo, kRedo, kCut, kCopy, kPaste, kLine, kShow, kKeyCount };
+enum KeyId { kPos1, kPos2, kFill, kClear, kUndo, kRedo, kCut, kCopy, kPaste, kMark, kLine, kShow, kKeyCount };
 
 struct View {
     bool ready;           // the editor takes commands now
@@ -20,7 +20,8 @@ struct View {
     std::string block;    // chosen in the editor, "" = none
     bool blockFits;       // not terrain
     size_t copied;        // blocks on the clipboard
-    bool follow;          // the positions are the last two blocks placed
+    int mouse;            // a click on the map: 0 the editor's, 1 first corner, 2 other corner, 3 sets the copy
+    size_t fit, replace, out; // of the copy at the cursor, with mouse 3
     int occupied;         // 0 keep, 1 replace, 2 overlap
     const char* keys[kKeyCount];
     const std::vector<std::string>* names;           // for the suggestions
@@ -30,7 +31,7 @@ struct View {
     float scale;
 };
 
-// Draws it. What was clicked or typed comes back as commands ("copy", "//set hand", "mode", "follow").
+// Draws it. What was clicked or typed comes back as commands ("copy", "//set hand", "mode", "mark", "hang").
 void draw(const View& v, std::vector<std::string>* commands);
 
 void note(bool ok, const std::string& text); // an answer for the lines above the command line

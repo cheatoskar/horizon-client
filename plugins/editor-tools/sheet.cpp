@@ -14,7 +14,7 @@ constexpr ImU32 kInk = IM_COL32(205, 207, 207, 255), kWhite = IM_COL32(255, 255,
                 kOff = IM_COL32(122, 122, 122, 255), kLineCol = IM_COL32(120, 120, 120, 255), kBad = IM_COL32(255, 140, 110, 255),
                 kDim = IM_COL32(170, 172, 172, 255);
 
-enum class Icon { Corner1, Corner2, Follow, Mode, Fill, Swap, Clear, Shapes, Copy, Cut, Paste, Turn, Move, Undo, Redo };
+enum class Icon { Corner1, Corner2, Mark, Mode, Fill, Swap, Clear, Shapes, Copy, Cut, Paste, Turn, Mirror, Move, Undo, Redo };
 
 struct Line { bool ok; std::string text; double at; };
 std::deque<Line> g_log;
@@ -57,10 +57,14 @@ void icon(ImDrawList* d, Icon which, ImVec2 o, float w, ImU32 ink) {
         else solid(0.62f, 0.02f, 0.98f, 0.38f);
         break;
     }
-    case Icon::Follow: // two blocks and the way between them
-        solid(0.03f, 0.67f, 0.33f, 0.97f);
-        solid(0.67f, 0.03f, 0.97f, 0.33f);
-        for (int i = 0; i < 3; i++) { const float a = 0.40f + 0.09f * i; line(a, 1 - a, a + 0.045f, 0.955f - a); }
+    case Icon::Mark: // an area and the pointer at its corner
+        corners();
+        d->AddTriangleFilled(at(0.36f, 0.3f), at(0.36f, 0.78f), at(0.72f, 0.62f), ink);
+        break;
+    case Icon::Mirror:
+        for (int i = 0; i < 4; i++) line(0.5f, 0.05f + 0.25f * i, 0.5f, 0.2f + 0.25f * i);
+        d->AddTriangle(at(0.38f, 0.2f), at(0.38f, 0.8f), at(0.04f, 0.8f), ink, pen);
+        d->AddTriangleFilled(at(0.62f, 0.2f), at(0.62f, 0.8f), at(0.96f, 0.8f), ink);
         break;
     case Icon::Mode:
         frame(0.05f, 0.05f, 0.65f, 0.65f);
@@ -311,11 +315,19 @@ void commandLine(const View& v, float wide, std::vector<std::string>* out) {
 }
 
 // The next step, in one line.
-const char* nextStep(const View& v) {
+std::string nextStep(const View& v) {
     if (!v.ready) return "Go back to placing blocks.";
-    if (!v.set[0] && !v.set[1]) return v.follow ? "1. Place a block in one corner." : "1. Block in one corner, then Pos 1.";
-    if (!v.set[0] || !v.set[1]) return v.follow ? "2. Place a block in the other corner." : v.set[0] ? "2. Block in the other corner, then Pos 2." : "2. Block in the other corner, then Pos 1.";
-    if (v.copied) return "3. Fill the area, or Paste at the cursor.";
+    if (v.mouse == 1) return "Click one corner on the map.";
+    if (v.mouse == 2) return "Click the other corner.";
+    if (v.mouse == 3) {
+        std::string t = "Click to set the copy. " + std::to_string(v.fit) + (v.fit == 1 ? " block fits" : " blocks fit");
+        if (v.replace) t += ", " + std::to_string(v.replace) + (v.replace == 1 ? " takes the place of others" : " take the place of others");
+        if (v.out) t += ", " + std::to_string(v.out) + " left out";
+        return t + ".";
+    }
+    if (!v.set[0] && !v.set[1]) return "1. Mark, then click two corners on the map.";
+    if (!v.set[0] || !v.set[1]) return v.set[0] ? "2. Block in the other corner, then Pos 2." : "2. Block in the other corner, then Pos 1.";
+    if (v.copied) return "3. Fill the area, or Paste the copy.";
     return v.hasBlocks ? "3. Fill, Copy or Clear the area." : "3. Fill the area.";
 }
 
@@ -368,14 +380,14 @@ void draw(const View& v, std::vector<std::string>* out) {
             const ImVec2 p = ImGui::GetItemRectMin();
             icon(ImGui::GetWindowDrawList(), Icon::Fill, ImVec2(p.x + 2 * s, p.y + 2 * s), 20 * s, hover ? kWhite : kInk);
         } else {
-            const bool both = v.ready && v.set[0] && v.set[1], blocks = both && v.hasBlocks, fits = !v.block.empty() && v.blockFits;
+            const bool both = v.ready && v.set[0] && v.set[1], blocks = both && v.hasBlocks, pasting = v.mouse == 3, fits = !v.block.empty() && v.blockFits;
             static const char* const kModes[3] = {"Keep", "Replace", "Overlap"};
             static const char* const kModeText[3] = {"Blocks in the way stay, nothing is put there.", "Blocks in the way are replaced.", "Blocks may stand in each other."};
             const int mode = v.occupied < 0 || v.occupied > 2 ? 1 : v.occupied;
             const Tool first[] = {
+                {Icon::Mark, "Mark", v.keys[kMark], "Marks an area: click two corners on the map.", v.ready, v.mouse == 1 || v.mouse == 2, "mark"},
                 {Icon::Corner1, "Pos 1", v.keys[kPos1], "One corner: the block you placed last. The key takes the cursor.", v.ready, v.set[0], "pos1 last"},
                 {Icon::Corner2, "Pos 2", v.keys[kPos2], "The other corner: the block you placed last. The key takes the cursor.", v.ready, v.set[1], "pos2 last"},
-                {Icon::Follow, "Auto", "", "Sets both corners by itself: the last two blocks you placed.", true, v.follow, "follow"},
                 {Icon::Mode, kModes[mode], "", kModeText[mode], true, mode == 2, "mode"},
             };
             const Tool second[] = {
@@ -387,11 +399,12 @@ void draw(const View& v, std::vector<std::string>* out) {
             const Tool third[] = {
                 {Icon::Copy, "Copy", v.keys[kCopy], "Remembers the blocks of the area.", blocks, false, "copy"},
                 {Icon::Cut, "Cut", v.keys[kCut], "Remembers them and takes them away.", blocks, false, "cut"},
-                {Icon::Paste, "Paste", v.keys[kPaste], "Puts the copy at the editor's cursor.", v.ready && v.copied > 0, false, "paste"},
-                {Icon::Turn, "Turn", "", "Turns the copy by a quarter.", v.ready && v.copied > 0, false, "rotate 90"},
+                {Icon::Paste, "Paste", v.keys[kPaste], "Hangs the copy at the cursor, a click sets it.", v.ready && v.copied > 0, pasting, "hang"},
+                {Icon::Move, "Move", "", "Moves the blocks or just the area.", true, g_move, nullptr},
             };
             const Tool fourth[] = {
-                {Icon::Move, "Move", "", "Moves the blocks or just the area.", true, g_move, nullptr},
+                {Icon::Turn, "Turn", "", pasting ? "Turns the copy by a quarter." : "Turns the area by a quarter.", v.ready && (pasting || blocks), false, pasting ? "rotate 90" : "turn 90"},
+                {Icon::Mirror, "Mirror", "", "Swaps left and right, as the cursor points.", v.ready && (pasting || blocks), false, pasting ? "flip" : "mirror"},
                 {Icon::Undo, "Undo", v.keys[kUndo], "One step back.", v.ready, false, "undo"},
                 {Icon::Redo, "Redo", v.keys[kRedo], "One step forward.", v.ready, false, "redo"},
             };
@@ -402,7 +415,7 @@ void draw(const View& v, std::vector<std::string>* out) {
             colored(kDim, "Block");
             ImGui::PopFont();
             colored(fits ? kOn : kBad, v.block.empty() ? "Choose a block below" : v.blockFits ? v.block.c_str() : (v.block + " (terrain)").c_str());
-            if (!v.ready || (!v.block.empty() && v.blockFits)) colored(kWhite, nextStep(v)); // the red line says it already
+            if (!v.ready || (!v.block.empty() && v.blockFits)) colored(pasting && v.out ? kBad : kWhite, nextStep(v).c_str()); // the red line says it already
             rule(v, wide);
             act(first, row(v, first, 4, wide));
             rule(v, wide);
@@ -418,9 +431,7 @@ void draw(const View& v, std::vector<std::string>* out) {
                 number(v, "Radius", &g_radius, 1, 16);
             }
             rule(v, wide);
-            act(third, row(v, third, 4, wide));
-            rule(v, wide);
-            if (act(fourth, row(v, fourth, 3, wide)) == 0) { g_move = !g_move; g_shapes = false; }
+            if (act(third, row(v, third, 4, wide)) == 3) { g_move = !g_move; g_shapes = false; }
             if (g_move) {
                 static const char* const kWhat[2] = {"Blocks", "Area only"};
                 static const char* const kSides[4] = {"North", "East", "South", "West"};
@@ -439,6 +450,8 @@ void draw(const View& v, std::vector<std::string>* out) {
                     out->push_back((g_moveBlocks ? "move " : "shift ") + std::to_string(g_steps) + " " + (side >= 0 ? kSides[side] : kHeight[up]));
                 number(v, "Steps", &g_steps, 1, 32);
             }
+            rule(v, wide);
+            act(fourth, row(v, fourth, 4, wide));
             rule(v, wide);
             ImGui::PushFont(v.small);
             if (v.set[0] || v.set[1]) {

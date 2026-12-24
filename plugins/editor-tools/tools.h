@@ -8,6 +8,8 @@
 
 namespace tools {
 
+// What a click on the map does while the tools have the mouse.
+enum class Mouse { Editor, First, Second, Paste };
 enum class Occupied { Keep, Replace, Overlap }; // cells that already have a block
 
 struct Reply {
@@ -19,7 +21,7 @@ struct State {
     editor::Coord pos[2];
     bool set[2];
     Occupied occupied;
-    bool follow; // the positions are the last two blocks the player placed
+    Mouse mouse;
     bool broken; // the game's code raised an exception: nothing more until a restart
 };
 State& state();
@@ -38,9 +40,14 @@ struct Info {
     std::string area;     // "11 x 6 x 5 cells, 14 blocks"
     size_t blocks;        // in the selection
     size_t copied;
-    bool moved;           // a position followed a new block: the frame has to (showSelection)
+    size_t fit, replace, out; // while pasting: blocks that go in, those of them that take the place of others, left out
+    bool moved;           // the cursor went on while the mouse is taken: the frame has to follow (showSelection)
 };
 Info info(void* app);
+
+void mouse(void* app, Mouse to); // takes the mouse for marking or pasting, or gives it back
+// The left button on the map. Down sets a corner or the copy, a drag ends in the other corner.
+Reply click(void* app, bool down);
 
 void newMap();            // another map or none: positions belong to the old one
 void showSelection(void* app, bool on);

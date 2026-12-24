@@ -200,7 +200,7 @@ void keepFrame(void* mobil) {
     if (table == g_original) field<uintptr_t*>(mobil, 0) = g_table + 1;
 }
 
-bool showFrame(void* app, const Cells* cells) {
+bool showFrame(void* app, const Cells* cells, Colour colour) {
     Session s = {};
     const Result r = look(app, &s);
     if (r != Result::Ok && !(r == Result::Busy && !cells)) return r != Result::Failed; // hiding also works while busy
@@ -218,8 +218,8 @@ bool showFrame(void* app, const Cells* cells) {
             for (uint32_t z = 0; z < s.size.z; z++) filled.push_back(cells->has({x, y, z}));
     FastBuffer b = {static_cast<uint32_t>(filled.size()), filled.data(), static_cast<uint32_t>(filled.size())};
     Coord size = s.size;
-    static const float kColour[4] = {0.05f, 0.45f, 0.9f, 1.0f};
-    memcpy(&field<float>(frame, 0x30), kColour, sizeof(kColour));
+    static const float kColours[4][4] = {{0.05f, 0.45f, 0.9f, 1.0f}, {0.1f, 0.8f, 0.15f, 1.0f}, {0.95f, 0.8f, 0.05f, 1.0f}, {0.9f, 0.12f, 0.08f, 1.0f}};
+    memcpy(&field<float>(frame, 0x30), kColours[int(colour)], sizeof(kColours[0]));
     game<UpdateBoxFn>(g_exe->updateBox)(frame, &b, &size);
     // CSceneMobil::GetTree, inlined
     void* tree = field<void*>(field<void*>(field<void*>(mobil, g_at->mobilItem), g_at->itemTree), g_at->treeRoot);
@@ -381,7 +381,7 @@ void Session::units(void* i, Coord origin, uint32_t d, std::vector<Coord>* out) 
 
 void* Session::blockAt(Coord c) { return valid(c) ? game<GetBlockFn>(g_exe->getBlock)(challenge, c) : nullptr; }
 
-bool Session::place(void* i, void* skin, Coord c, uint32_t d) {
+bool Session::fits(void* i, Coord c, uint32_t d) {
     if (!valid(c)) return false;
     FastStringInt text = {0, *game<wchar_t**>(g_exe->emptyChars)};
     const int can = method<CanPlaceFn>(editor, g_at->canPlace)(editor, i, c, d, &text);
@@ -391,7 +391,11 @@ bool Session::place(void* i, void* skin, Coord c, uint32_t d) {
         why = utf8;
     }
     game<StringFreeFn>(g_exe->stringFree)(&text);
-    if (!can) return false;
+    return can != 0;
+}
+
+bool Session::place(void* i, void* skin, Coord c, uint32_t d) {
+    if (!fits(i, c, d)) return false;
     return method<PlaceFn>(editor, g_at->place)(editor, i, skin, c, d, 0, 0) != nullptr;
 }
 
@@ -473,8 +477,8 @@ Result undo(void* app) {
 Result redo(void* app) {
     __try { return press(app, false); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
 }
-bool outline(void* app, const Cells* cells) {
-    __try { return showFrame(app, cells); } __except (noteFault(GetExceptionInformation())) { return false; }
+bool outline(void* app, const Cells* cells, Colour colour) {
+    __try { return showFrame(app, cells, colour); } __except (noteFault(GetExceptionInformation())) { return false; }
 }
 Coord mapSize(void* app) {
     __try {

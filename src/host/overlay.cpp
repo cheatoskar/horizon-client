@@ -70,6 +70,7 @@ bool g_panelsShown = false; // a detached panel window was drawn in the last fra
 bool g_pluginWinShown = false; // a free plugin window (bar, left click) was drawn in the last frame
 bool g_searchBarShown = false; // the search bar over the game's replay list was drawn in the last frame (browsersearch.cpp)
 bool g_pluginInput = false; // a plugin's own window takes clicks and typing (HORIZON_HOST_FLAG_INPUT)
+bool g_pluginClicks = false; // the left mouse button is a plugin's everywhere (HORIZON_HOST_FLAG_CLICKS)
 // layout mode ("Edit layout")
 bool g_layout = false;
 int g_layoutHotkey = 0;
@@ -277,6 +278,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             take = true; // over Horizon's bar or a window drawn at the last frame (no frame: nothing of Horizon to click)
         } else if (msg == WM_MOUSEMOVE && InterlockedCompareExchange(&g_mouseMovesHeld, 0, 0)) {
             take = true; // Horizon's pointer moved (ImGui has it above), the game's stays where it was
+        } else if (g_pluginClicks && g_uiLive && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && !inputHandsOff()) {
+            take = true; // its release below
         }
         bool up = false;
         const int b = buttonOf(msg, up);
@@ -1319,7 +1322,7 @@ void overlayFrame(void* device) {
         g_panelsShown = false;
         g_pluginWinShown = false;
         g_searchBarShown = false;
-        g_pluginInput = false;
+        g_pluginInput = g_pluginClicks = false;
         hostConfigSave(false);
         pluginsSaveSettings(false);
         return;
@@ -1336,6 +1339,7 @@ void overlayFrame(void* device) {
     const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts || searchBar;
     // a plugin's own window over the game (the track editor's tools): Horizon's pointer only while it is over it
     g_pluginInput = need && !pluginCapture && !g_menu && (hostFlagsAll() & HORIZON_HOST_FLAG_INPUT) != 0;
+    g_pluginClicks = g_pluginInput && (hostFlagsAll() & HORIZON_HOST_FLAG_CLICKS) != 0;
     const bool toolHover = g_pluginInput && ImGui::GetIO().WantCaptureMouse;
     // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
     // the pointer is Horizon's: the menu, layout mode, the bar from the frame the pointer touches the top edge (the
@@ -1345,7 +1349,8 @@ void overlayFrame(void* device) {
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
     if (!searchBar) g_searchBarShown = false;
     const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || barHover || toolHover || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
-    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
+    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs,
+                     block != GameAdapter::InputBlock::None && g_pluginClicks);
     // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); the game also gets no
     // WM_MOUSEMOVE while the pointer is Horizon's (every game whose input is held, see g_mouseMovesHeld)
     setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown || barHover || toolHover),
@@ -1461,7 +1466,7 @@ void overlayAfterFault(bool giveUp) {
     // first the input: the game must never stay frozen behind a menu that is no longer drawn
     g_menu = false;
     g_layout = false;
-    g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = g_pluginInput = false;
+    g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = g_pluginInput = g_pluginClicks = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
     setCursorHeld(false);

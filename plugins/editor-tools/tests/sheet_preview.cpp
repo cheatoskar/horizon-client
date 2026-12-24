@@ -65,9 +65,9 @@ int main(int argc, char** argv) {
     ImGui_ImplDX9_Init(dev);
     const std::vector<std::string> names = {"StadiumPlatformRoad", "StadiumRoadMain", "StadiumCircuitBase", "StadiumDirtHill"};
     const std::vector<editor::CommandInfo> actions = {{"set", "<block>", "fills the area"}, {"replace", "[old] <new>", "swaps blocks"}, {"clear", "", "empties the area"}, {"copy", "", "remembers the area"}, {"paste", "", "copy at the cursor"}, {"undo", "[n]", "back"}, {"redo", "[n]", "forward"}, {"cut", "", "copy and clear"}, {"sphere", "<block> <radius>", "at the cursor"}, {"size", "", "of the area"}};
-    static const char* const keys[sheet::kKeyCount] = {"Ctrl+F7", "Ctrl+F8", "Ctrl+F10", "Ctrl+F5", "Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+T", "Ctrl+E"};
+    static const char* const keys[sheet::kKeyCount] = {"Ctrl+F7", "Ctrl+F8", "Ctrl+F10", "Ctrl+F5", "Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+B", "Ctrl+T", "Ctrl+E"};
     std::copy(keys, keys + sheet::kKeyCount, v.keys);
-    v.ready = true; v.occupied = 1; v.names = &names; v.actions = &actions; v.follow = false; v.scale = scale;
+    v.ready = true; v.occupied = 1; v.names = &names; v.actions = &actions; v.scale = scale;
     v.block = "StadiumPlatformRoad"; v.blockFits = true;
     if (strcmp(scene, "empty") == 0) v.block = "";
     else {
@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
     }
     if (strcmp(scene, "one") == 0) v.set[1] = false;
     if (strcmp(scene, "used") == 0) v.copied = 14;
+    if (strcmp(scene, "paste") == 0) { v.copied = 14; v.mouse = 3; v.fit = 12; v.replace = 3; v.out = 2; }
     int step = 0, arg = 6;
     for (int frame = 0; frame < 40 + 12 * (argc > 6 ? argc - 6 : 0); frame++) {
         ImGui_ImplDX9_NewFrame();

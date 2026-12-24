@@ -21,6 +21,7 @@ bool g_enabled = true;
 bool g_supported = false;
 
 int32_t g_keys[sheet::kKeyCount] = {};
+bool g_clicks = false; // the left mouse button marks or pastes
 
 void* app() { return g_host->engine_pointer(HORIZON_ENGINE_APP); }
 
@@ -34,11 +35,16 @@ void execute(const std::string& line, bool toast) {
     if (!g_host || !allowed()) return;
     if (line == "mode") {
         tools::state().occupied = tools::Occupied((int(tools::state().occupied) + 1) % 3);
+        if (tools::state().mouse == tools::Mouse::Paste) tools::showSelection(app(), true); // other blocks fit now
         return;
     }
-    if (line == "follow") { tools::state().follow = !tools::state().follow; return; }
     if (line == "frame") { tools::showSelection(app(), true); return; }
-    const tools::Reply r = tools::command(app(), line);
+    using tools::Mouse;
+    const Mouse mouse = tools::state().mouse;
+    if (line == "mark") { tools::mouse(app(), mouse == Mouse::First || mouse == Mouse::Second ? Mouse::Editor : Mouse::First); return; }
+    // the button hangs the copy at the cursor and takes it off again, the key sets it the second time
+    if (line == "hang" || (line == "hang-key" && mouse != Mouse::Paste)) { tools::mouse(app(), mouse == Mouse::Paste ? Mouse::Editor : Mouse::Paste); return; }
+    const tools::Reply r = line == "hang-key" || line == "down" ? tools::click(app(), true) : line == "up" ? tools::click(app(), false) : tools::command(app(), line);
     if (r.text.empty()) return;
     sheet::note(r.ok, r.text);
     std::string oneLine = r.text.substr(0, 300);
@@ -77,7 +83,8 @@ constexpr Key kKeys[sheet::kKeyCount] = {
     {"fill", "Fill", "Ctrl+F10", "fill"},          {"clear", "Clear", "Ctrl+F5", "clear"},
     {"undo", "Undo", "Ctrl+Z", "undo"},            {"redo", "Redo", "Ctrl+Y", "redo"},
     {"cut", "Cut", "Ctrl+X", "cut"},               {"copy", "Copy", "Ctrl+C", "copy"},
-    {"paste", "Paste", "Ctrl+V", "paste"},         {"line", "Command line", "Ctrl+T", nullptr},
+    {"paste", "Paste", "Ctrl+V", "hang-key"},
+    {"mark", "Mark", "Ctrl+B", "mark"},            {"line", "Command line", "Ctrl+T", nullptr},
     {"show", "Show tools", "Ctrl+E", nullptr},
 };
 
@@ -101,7 +108,8 @@ void drawSheet() {
     for (int k = 0; k < sheet::kKeyCount; k++) v.keys[k] = g_host->hotkey_text(g_host->plugin, g_keys[k]);
     v.names = &tools::knownNames();
     v.actions = &tools::commandList();
-    v.follow = st.follow;
+    v.mouse = i.ready ? int(st.mouse) : 0;
+    v.fit = i.fit; v.replace = i.replace; v.out = i.out;
     if (i.moved) queue("frame");
     v.text = style && style->font_body ? static_cast<ImFont*>(style->font_body) : ImGui::GetFont();
     v.small = HORIZON_STYLE_HAS(style, font_small) && style->font_small ? static_cast<ImFont*>(style->font_small) : v.text;
@@ -109,6 +117,11 @@ void drawSheet() {
     std::vector<std::string> commands;
     sheet::draw(v, &commands);
     for (const std::string& c : commands) queue(c);
+    // the map's clicks: the host keeps them from the game meanwhile
+    g_clicks = v.mouse != 0;
+    if (!g_clicks) return;
+    if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantCaptureMouse) queue("down");
+    else if (ImGui::IsMouseReleased(0)) queue("up");
 }
 
 } // namespace
@@ -116,7 +129,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.4.1", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.0", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 
@@ -160,7 +173,11 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     static bool flagged = false;
     if (show != flagged) g_host->set_host_flag(g_host->plugin, HORIZON_HOST_FLAG_INPUT, show);
     flagged = show;
+    static bool clicks = false;
     if (show) drawSheet();
+    if (!show) g_clicks = false;
+    if (g_clicks != clicks) g_host->set_host_flag(g_host->plugin, HORIZON_HOST_FLAG_CLICKS, g_clicks);
+    clicks = g_clicks;
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {

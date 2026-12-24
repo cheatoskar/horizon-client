@@ -196,4 +196,34 @@ bool parseCoord(const std::string& s, Coord* out) {
     return true;
 }
 
+// ---- mirror images
+namespace {
+// Found by comparing the models of all blocks (my OpenTMF editor does it), one line per block and version. The last
+// line only ends the list.
+constexpr MirrorPair kPairs[] = {
+#include "mirror_pairs.inc"
+    {"", false, "", 0},
+};
+constexpr size_t kPairCount = sizeof(kPairs) / sizeof(kPairs[0]) - 1;
+} // namespace
+
+size_t mirrorPairs() { return kPairCount; }
+
+bool mirrorImage(const MirrorPair* pairs, size_t n, const std::string& name, bool ground, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir) {
+    for (size_t i = 0; i < n; i++) {
+        if (pairs[i].ground != ground || name != pairs[i].name) continue;
+        *partner = pairs[i].partner;
+        *partnerDir = (mirrored(dir, a) + pairs[i].dir) & 3;
+        return true;
+    }
+    return false;
+}
+
+bool mirrorImage(const std::string& name, bool ground, bool road, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir) {
+    if (!road) return mirrorImage(kPairs, kPairCount, name, ground, dir, a, partner, partnerDir);
+    *partner = name;
+    *partnerDir = mirrored(dir, a);
+    return true;
+}
+
 } // namespace editor

@@ -28,6 +28,44 @@ struct GateEvent {
     UINT_PTR uAppData;
 };
 
+// Keeps the left mouse button from the game while a plugin has it (HORIZON_HOST_FLAG_CLICKS); movement, wheel and the
+// other buttons go on. A press that was kept stays kept until its release, also when the plugin gives the button back in
+// between: the game never sees half a click. Buffered and full-state reads are followed on their own.
+class ClickGate {
+public:
+    void set(bool on) { on_ = on; }
+
+    void filterState(BYTE* state, DWORD size) {
+        if (!state || size < 16) return;
+        BYTE& button = state[12]; // DIMOFS_BUTTON0
+        const bool down = (button & 0x80) != 0;
+        if (!down) keptState_ = false;
+        else if (on_) keptState_ = true;
+        if (keptState_) button = 0;
+    }
+
+    void filter(void* data, DWORD objSize, DWORD* count) {
+        if (!data || !count || objSize < sizeof(GateEvent)) return;
+        BYTE* base = static_cast<BYTE*>(data);
+        DWORD kept = 0;
+        for (DWORD i = 0; i < *count; i++) {
+            const GateEvent* e = reinterpret_cast<const GateEvent*>(base + i * objSize);
+            if (e->dwOfs == 12) {
+                const bool down = (e->dwData & 0x80) != 0;
+                if (down && on_) { keptData_ = true; continue; }
+                if (!down && keptData_) { keptData_ = false; continue; }
+            }
+            if (kept != i) memmove(base + kept * objSize, e, objSize);
+            kept++;
+        }
+        *count = kept;
+    }
+
+private:
+    volatile bool on_ = false;
+    bool keptState_ = false, keptData_ = false;
+};
+
 class InputGate {
 public:
     enum Kind { kKeyboard = 0, kMouse = 1 };

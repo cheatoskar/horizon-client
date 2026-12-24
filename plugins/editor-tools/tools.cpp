@@ -16,6 +16,7 @@ constexpr size_t kMaxCells = 8192;
 // One copied block: the box it takes, relative to the clipboard's corner.
 struct Piece {
     std::string name;
+    bool road, ground;
     void* skin;
     Offset lo, hi;
     uint32_t dir, flags;
@@ -25,11 +26,13 @@ struct Clipboard {
     int w = 0, h = 0, d = 0;
 };
 
-State g_state = {{}, {}, Occupied::Replace, false, false};
+State g_state = {{}, {}, Occupied::Replace, Mouse::Editor, false};
 Coord g_last = {};     // the block the player placed last
 bool g_hasLast = false;
-bool g_used = false;   // the area was worked on: the next block the player places starts a new one
 bool g_resync = true;  // the newest blocks are not the player's
+Coord g_cursor = {};   // the editor's, from the last frame
+uint32_t g_dir = 0;
+bool g_dragging = false; // the button that set the first corner is still down
 Clipboard g_clip;
 std::vector<std::string> g_names;
 Random g_random = {0x9e3779b9};
@@ -56,7 +59,6 @@ struct Job {
         if (!g_state.set[0] || !g_state.set[1]) { reply = bad(g_state.set[0] ? "The other corner is missing" : "Set Pos 1 and Pos 2 first"); return false; }
         if (!inMap(g_state.pos[0]) || !inMap(g_state.pos[1])) { g_state.set[0] = g_state.set[1] = false; reply = bad("Set both positions first"); return false; }
         *out = Box(g_state.pos[0], g_state.pos[1]);
-        g_used = true;
         return true;
     }
     void select(const Box& b) { g_state.pos[0] = b.lo; g_state.pos[1] = b.hi; }
@@ -221,18 +223,19 @@ struct Job {
             Coord lo = u[0], hi = u[0];
             for (Coord v : u) { lo = Box(lo, v).lo; hi = Box(hi, v).hi; }
             s.keep(x.skin);
-            c.pieces.push_back({s.name(x.info), x.skin, {int(lo.x) - int(b.lo.x), int(lo.y) - int(b.lo.y), int(lo.z) - int(b.lo.z)},
+            c.pieces.push_back({s.name(x.info), s.type(x.info) == kRoad, (x.flags & 0x1000) != 0, x.skin, {int(lo.x) - int(b.lo.x), int(lo.y) - int(b.lo.y), int(lo.z) - int(b.lo.z)},
                                 {int(hi.x) - int(b.lo.x), int(hi.y) - int(b.lo.y), int(hi.z) - int(b.lo.z)}, x.dir, x.flags});
         }
         std::stable_sort(c.pieces.begin(), c.pieces.end(), [](const Piece& p, const Piece& q) { return p.lo.y < q.lo.y; });
         return c;
     }
-    void put(const Clipboard& c, Offset at) {
-        names();
+    struct Target { const Piece* piece; void* info; Coord at; std::vector<Coord> cells; };
+    // Where the blocks of a copy go. Those outside the map or unknown here count as refused.
+    std::vector<Target> plan(const Clipboard& c, Offset at) {
+        if (g_names.empty()) names();
         std::map<std::string, void*> infos;
-        struct Target { const Piece* piece; void* info; Coord at; };
         std::vector<Target> targets;
-        Cells cells(s.size);
+        const Cells map(s.size);
         std::vector<Coord> u;
         for (const Piece& p : c.pieces) {
             if (!infos.count(p.name)) {
@@ -242,7 +245,7 @@ struct Job {
             }
             void* info = infos[p.name];
             const Offset lo = {at.x + p.lo.x, at.y + p.lo.y, at.z + p.lo.z}, hi = {at.x + p.hi.x, at.y + p.hi.y, at.z + p.hi.z};
-            if (!info || !cells.inside(lo.x, lo.y, lo.z) || !cells.inside(hi.x, hi.y, hi.z)) { refused++; continue; }
+            if (!info || !map.inside(lo.x, lo.y, lo.z) || !map.inside(hi.x, hi.y, hi.z)) { refused++; continue; }
             const Coord corner = {uint32_t(lo.x), uint32_t(lo.y), uint32_t(lo.z)};
             s.units(info, corner, p.dir, &u);
             if (u.empty()) { refused++; continue; }
@@ -250,9 +253,16 @@ struct Job {
             for (Coord v : u) least = Box(least, v).lo;
             // the block's own cell is not always the lowest corner of what it takes
             const Coord cell = {corner.x + corner.x - least.x, corner.y + corner.y - least.y, corner.z + corner.z - least.z};
-            for (Coord v : u) cells.add(int(v.x + corner.x - least.x), int(v.y + corner.y - least.y), int(v.z + corner.z - least.z));
-            targets.push_back({&p, info, cell});
+            for (Coord& v : u) v = {v.x + corner.x - least.x, v.y + corner.y - least.y, v.z + corner.z - least.z};
+            targets.push_back({&p, info, cell, u});
         }
+        return targets;
+    }
+    static void add(Cells* cells, const std::vector<Coord>& list) { for (Coord v : list) cells->add(int(v.x), int(v.y), int(v.z)); }
+    void put(const Clipboard& c, Offset at) {
+        const std::vector<Target> targets = plan(c, at);
+        Cells cells(s.size);
+        for (const Target& t : targets) add(&cells, t.cells);
         if (g_state.occupied == Occupied::Replace) removeAll(touching(cells));
         for (const Target& t : targets) put(t.info, t.piece->skin, t.at, t.piece->dir, t.piece->flags);
     }
@@ -264,6 +274,56 @@ struct Job {
             p.dir = (p.dir + 1) & 3;
         }
         std::swap(c->w, c->d);
+    }
+    // Blocks without a known mirror image stay as they are: their names.
+    static std::set<std::string> mirror(Clipboard* c, Across a) {
+        std::set<std::string> without;
+        for (Piece& p : c->pieces) {
+            if (!mirrorImage(std::string(p.name), p.ground, p.road, p.dir, a, &p.name, &p.dir)) { without.insert(p.name); continue; }
+            const Offset one = editor::mirrored(p.lo, c->w, c->d, a), other = editor::mirrored(p.hi, c->w, c->d, a);
+            p.lo = {(std::min)(one.x, other.x), one.y, (std::min)(one.z, other.z)};
+            p.hi = {(std::max)(one.x, other.x), other.y, (std::max)(one.z, other.z)};
+        }
+        return without;
+    }
+    // No word: left and right as the cursor points. A direction: the way it goes, as in WorldEdit.
+    bool axis(Across* out) {
+        Offset o = step(s.dir);
+        *out = o.x ? Across::Z : Across::X;
+        if (arg(0).empty()) return true;
+        if (!parseDirection(arg(0), s.dir, &o) || o.y) { reply = bad("north, east, south or west"); return false; }
+        *out = o.x ? Across::X : Across::Z;
+        return true;
+    }
+    // False, with the reason: not one of the blocks has a mirror image.
+    bool mirrored(Clipboard* c, Across a, std::string* note) {
+        const std::set<std::string> without = mirror(c, a);
+        std::string names;
+        for (const std::string& n : without) names += (names.empty() ? "" : ", ") + n;
+        if (std::all_of(c->pieces.begin(), c->pieces.end(), [&](const Piece& p) { return without.count(p.name) != 0; })) {
+            reply = bad("No mirror image known: " + names);
+            return false;
+        }
+        if (!names.empty()) *note = "\nNo mirror image, left as they are: " + names;
+        return true;
+    }
+
+    // Takes the blocks away and puts clip at "to" instead, all or nothing.
+    void bring(const std::vector<Block>& list, const Clipboard& clip, const Box& to, const std::string& extra = "") {
+        const std::vector<Block> before = s.blocks();
+        for (const Block& x : before) s.keep(x.skin);
+        removeAll(list);
+        removed = 0;
+        put(clip, {int(to.lo.x), int(to.lo.y), int(to.lo.z)});
+        const bool fits = !refused;
+        if (!fits) restore(before);
+        for (const Block& x : before) s.drop(x.skin);
+        if (!fits) {
+            reply = bad("The blocks do not fit there" + (s.why.empty() ? std::string() : "\n" + s.why));
+            return;
+        }
+        select(to);
+        done(extra);
     }
 
     void run();
@@ -291,7 +351,6 @@ void Job::run() {
         const int i = c.back() == '1' ? 0 : 1;
         g_state.pos[i] = at;
         g_state.set[i] = true;
-        g_used = false;
         reply = good("Position " + str(i + 1) + ": " + str(at));
     } else if (c == "desel" || c == "deselect" || c == "sel") {
         g_state.set[0] = g_state.set[1] = false;
@@ -349,6 +408,26 @@ void Job::run() {
         if ((!arg(0).empty() && !parseInt(arg(0), -270, 270, &n)) || n % 90) { reply = bad("90, 180 or 270"); return; }
         for (int i = 0; i < ((n / 90) & 3); i++) rotate(&g_clip);
         reply = good("Copy turned by " + str(n));
+    } else if (c == "flip") {
+        Across a = Across::X;
+        if (g_clip.pieces.empty()) { reply = bad("Nothing copied"); return; }
+        std::string note;
+        if (axis(&a) && mirrored(&g_clip, a, &note)) reply = good("Copy mirrored" + note);
+    } else if (c == "mirror" || c == "turn") {
+        Across a = Across::X;
+        n = 90;
+        if (!selection(&b)) return;
+        if (c == "mirror" ? !axis(&a) : !arg(0).empty() && !parseInt(arg(0), -270, 270, &n)) { if (c == "turn") reply = bad("90, 180 or 270"); return; }
+        if (n % 90) { reply = bad("90, 180 or 270"); return; }
+        const std::vector<Block> list = touching(boxCells(s.size, b, Shape::Box));
+        if (list.empty()) { reply = bad("No blocks in the selection"); return; }
+        Clipboard clip = take(b, list);
+        std::string extra;
+        if (c == "mirror" && !mirrored(&clip, a, &extra)) return;
+        for (int i = 0; c == "turn" && i < ((n / 90) & 3); i++) rotate(&clip);
+        const Coord end = {b.lo.x + uint32_t(clip.w) - 1, b.hi.y, b.lo.z + uint32_t(clip.d) - 1};
+        if (!inMap(end)) { reply = bad("Outside the map"); return; }
+        bring(list, clip, Box(b.lo, end), extra);
     } else if (c == "move" || c == "stack") {
         Box to({}, {});
         if (!selection(&b) || !countAndDirection(*this, 0, &n, &o)) return;
@@ -357,19 +436,8 @@ void Job::run() {
         const Clipboard clip = take(b, list);
         if (c == "move") {
             if (!shifted(b, o, n, &to)) { reply = bad("Outside the map"); return; }
-            const std::vector<Block> before = s.blocks();
-            for (const Block& x : before) s.keep(x.skin);
-            removeAll(list);
-            removed = 0;
-            put(clip, {int(to.lo.x), int(to.lo.y), int(to.lo.z)});
-            const bool fits = !refused;
-            if (!fits) restore(before);
-            for (const Block& x : before) s.drop(x.skin);
-            if (!fits) {
-                reply = bad("The blocks do not fit there" + (s.why.empty() ? std::string() : "\n" + s.why));
-                return;
-            }
-            select(to);
+            bring(list, clip, to);
+            return;
         } else {
             const int size = o.x ? clip.w : o.y ? clip.h : clip.d;
             for (int i = 1; i <= n && shifted(b, o, size * i, &to); i++) put(clip, {int(to.lo.x), int(to.lo.y), int(to.lo.z)});
@@ -451,6 +519,9 @@ const std::vector<editor::CommandInfo>& commandList() {
         {"redo", "[n]", "forward"},
         {"cut", "", "copy and clear"},
         {"rotate", "[90]", "turns the copy"},
+        {"flip", "[dir]", "mirrors the copy"},
+        {"turn", "[90]", "turns the area"},
+        {"mirror", "[dir]", "mirrors the area"},
         {"walls", "<block>", "four sides"},
         {"outline", "<block>", "all six sides"},
         {"line", "<block>", "pos 1 to pos 2"},
@@ -506,8 +577,8 @@ Reply command(void* app, const std::string& line) {
 }
 
 namespace {
-// Remembers the block the player placed last. "Auto": it becomes a position right away, the last two are the area.
-void follow(Session& s, Info* out) {
+// Remembers the block the player placed last, for the buttons Pos 1 and Pos 2.
+void follow(Session& s) {
     static void* challenge = nullptr;
     static void* last = nullptr;
     static uint32_t total = 0;
@@ -519,23 +590,41 @@ void follow(Session& s, Info* out) {
         g_last = b.at;
         g_hasLast = true;
     }
-    if (fresh && g_state.follow) {
-        if (g_used || !g_state.set[0]) {
-            g_state.pos[0] = b.at;
-            g_state.set[0] = true;
-            g_state.set[1] = false;
-        } else {
-            if (g_state.set[1]) g_state.pos[0] = g_state.pos[1];
-            g_state.pos[1] = b.at;
-            g_state.set[1] = true;
-        }
-        g_used = false;
-        out->moved = true;
-    }
     g_resync = false;
     challenge = s.challenge;
     last = newest;
     total = now;
+}
+
+// What pasting here would do. The cells for the frame: all that go in, or those left out when nothing does.
+struct Preview {
+    size_t fit = 0, replace = 0, out = 0;
+    bool any = false;
+    Cells cells{{0, 0, 0}};
+};
+Preview g_preview;
+void previewPaste(Session& s, void*) {
+    const Command none;
+    Job j{s, none, bad("")};
+    Preview p;
+    p.cells = Cells(s.size);
+    Cells left(s.size), used(s.size);
+    std::vector<Coord> u;
+    for (const Block& b : s.blocks()) { s.units(b.info, b.at, b.dir, &u); Job::add(&used, u); }
+    const auto targets = j.plan(g_clip, {int(s.cursor.x), int(s.cursor.y), int(s.cursor.z)});
+    p.out = j.refused;
+    for (const Job::Target& t : targets) {
+        const bool other = std::any_of(t.cells.begin(), t.cells.end(), [&](Coord c) { return used.has(c); });
+        // a block that goes first cannot be asked about: the game only judges the map as it is
+        const bool fits = g_state.occupied == Occupied::Overlap || (other ? g_state.occupied == Occupied::Replace : s.fits(t.info, t.at, t.piece->dir));
+        fits ? p.fit++ : p.out++;
+        p.replace += fits && other && g_state.occupied == Occupied::Replace;
+        Job::add(fits ? &p.cells : &left, t.cells);
+    }
+    if (!p.fit) p.cells = left;
+    p.any = p.cells.count() > 0;
+    s.why.clear();
+    g_preview = p;
 }
 
 // The blocks of the selection are only counted again when the selection or the number of blocks changed.
@@ -548,7 +637,10 @@ void lookAt(Session& s, void* user) {
     out->block = s.name(s.chosen);
     out->blockFits = s.chosen && placeable(s.type(s.chosen));
     if (g_names.empty()) g_names = s.names();
-    follow(s, out);
+    follow(s);
+    out->moved = g_state.mouse != Mouse::Editor && (!same(g_cursor, s.cursor) || g_dir != s.dir);
+    g_cursor = s.cursor;
+    g_dir = s.dir;
     const bool both = g_state.set[0] && g_state.set[1];
     if (!both) { set[0] = false; return; }
     const uint32_t now = s.blockCount();
@@ -573,14 +665,45 @@ Info info(void* app) {
     i.ready = r == Result::Ok;
     i.open = r == Result::Ok || r == Result::Busy;
     i.copied = g_clip.pieces.size();
+    if (g_state.mouse == Mouse::Paste) { i.fit = g_preview.fit; i.replace = g_preview.replace; i.out = g_preview.out; }
     if (r == Result::Failed) g_state.broken = true;
     return i;
+}
+
+void mouse(void* app, Mouse to) {
+    if (g_state.broken || (to == Mouse::Paste && g_clip.pieces.empty())) return;
+    g_state.mouse = to;
+    g_dragging = false;
+    showSelection(app, true);
+}
+
+Reply click(void* app, bool down) {
+    const Mouse now = g_state.mouse;
+    if (now == Mouse::Paste) {
+        if (!down) return good("");
+        mouse(app, Mouse::Editor);
+        return command(app, "paste");
+    }
+    if (now == Mouse::First && down) {
+        const Reply r = command(app, "pos1");
+        if (!r.ok) return r;
+        g_state.set[1] = false;
+        g_state.mouse = Mouse::Second;
+        g_dragging = true;
+        return r;
+    }
+    // the second corner: another click, or letting go after a drag
+    const bool dragged = !down && g_dragging && !same(g_cursor, g_state.pos[0]);
+    if (!down) g_dragging = false;
+    if (now != Mouse::Second || (!down && !dragged)) return good("");
+    g_state.mouse = Mouse::Editor;
+    return command(app, "pos2");
 }
 
 void newMap() {
     g_hasLast = false;
     g_resync = true;
-    g_used = false;
+    g_state.mouse = Mouse::Editor;
     g_state.set[0] = g_state.set[1] = false;
     g_names.clear();
 }
@@ -588,6 +711,19 @@ void newMap() {
 void showSelection(void* app, bool on) {
     static bool works = true; // only the frame is missing without it
     if (!works || g_state.broken) return;
+    if (on && g_state.mouse == Mouse::Paste) {
+        const Result r = run(app, previewPaste, nullptr);
+        if (r == Result::Failed) g_state.broken = true;
+        if (r != Result::Ok) return;
+        const Colour colour = g_preview.out ? Colour::Red : g_preview.replace ? Colour::Yellow : Colour::Green;
+        works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour);
+        return;
+    }
+    if (on && g_state.mouse == Mouse::Second && mapSize(app).x) {
+        const Cells cells = boxCells(mapSize(app), Box(g_state.pos[0], g_cursor), Shape::Box);
+        works = outline(app, &cells);
+        return;
+    }
     if (!on || (!g_state.set[0] && !g_state.set[1])) {
         works = outline(app, nullptr);
         return;

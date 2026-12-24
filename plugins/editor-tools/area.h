@@ -90,4 +90,22 @@ bool parseCoord(const std::string& s, Coord* out); // "12,1,20"
 // Turns cells of a w x d area by 90 degrees clockwise as seen by the game's directions (north to east).
 inline Offset turn(Offset c, int d) { return {d - 1 - c.z, c.y, c.x}; }
 
+
+// ---- mirror images
+enum class Across { X, Z }; // the axis whose ends change places
+// The direction that points the mirrored way.
+inline uint32_t mirrored(uint32_t dir, Across a) { return ((a == Across::X ? 4u : 6u) - (dir & 3)) & 3; }
+inline Offset mirrored(Offset c, int w, int d, Across a) { return a == Across::X ? Offset{w - 1 - c.x, c.y, c.z} : Offset{c.x, c.y, d - 1 - c.z}; }
+struct MirrorPair {
+    const char* name;
+    bool ground;
+    const char* partner; // the block that looks like name facing north, seen in a mirror across X
+    uint32_t dir;        // and where it faces then
+};
+// The block that is the mirror image of name at dir. Roads take their shape from their neighbours and are their own.
+// False: none is known, better said than guessed.
+bool mirrorImage(const std::string& name, bool ground, bool road, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir);
+bool mirrorImage(const MirrorPair* pairs, size_t n, const std::string& name, bool ground, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir);
+size_t mirrorPairs(); // 0: this build has no list
+
 } // namespace editor
