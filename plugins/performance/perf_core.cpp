@@ -47,26 +47,22 @@ bool isStutter(double frameMs, double medianMs) {
     return frameMs > 2.0 * medianMs && frameMs > medianMs + kStutterMinExtraMs;
 }
 
-Summary summarize(const std::vector<FrameSample>& all, uint8_t skipMask) {
+namespace {
+// at(i), i < count: the frames, oldest first. Only one double per frame is allocated.
+template <class At>
+Summary summarizeFrames(size_t count, At at, uint8_t skipMask) {
     Summary s;
-    std::vector<FrameSample> kept;
-    const std::vector<FrameSample>* src = &all;
-    for (const auto& f : all)
-        if (f.skip & skipMask) s.skipped++;
-    if (s.skipped) {
-        kept.reserve(all.size() - s.skipped);
-        for (const auto& f : all)
-            if (!(f.skip & skipMask)) kept.push_back(f);
-        src = &kept;
-    }
-    const std::vector<FrameSample>& frames = *src;
-    s.frames = frames.size();
-    if (frames.empty()) return s;
+    for (size_t i = 0; i < count; i++)
+        if (at(i).skip & skipMask) s.skipped++;
+    s.frames = count - s.skipped;
+    if (!s.frames) return s;
     std::vector<double> ms;
-    ms.reserve(frames.size());
+    ms.reserve(s.frames);
     double sum = 0, present = 0, cpu = 0, sleep = 0, draws = 0;
     size_t withCalls = 0;
-    for (const auto& f : frames) {
+    for (size_t i = 0; i < count; i++) {
+        const FrameSample& f = at(i);
+        if (f.skip & skipMask) continue;
         ms.push_back(f.frameMs);
         sum += f.frameMs;
         present += f.presentMs;
@@ -78,7 +74,7 @@ Summary summarize(const std::vector<FrameSample>& all, uint8_t skipMask) {
         }
     }
     std::sort(ms.begin(), ms.end());
-    const double n = static_cast<double>(frames.size());
+    const double n = static_cast<double>(s.frames);
     s.seconds = sum / 1000.0;
     s.avgMs = sum / n;
     s.avgFps = s.avgMs > 0 ? 1000.0 / s.avgMs : 0;
@@ -96,6 +92,17 @@ Summary summarize(const std::vector<FrameSample>& all, uint8_t skipMask) {
     s.sleepMsAvg = sleep / n;
     s.drawsPerFrame = withCalls ? draws / static_cast<double>(withCalls) : -1;
     return s;
+}
+} // namespace
+
+Summary summarize(const std::vector<FrameSample>& frames, uint8_t skipMask) {
+    return summarizeFrames(frames.size(), [&](size_t i) -> const FrameSample& { return frames[i]; }, skipMask);
+}
+
+Summary summarizeLast(const FrameRing& ring, size_t n, uint8_t skipMask) {
+    if (n > ring.size()) n = ring.size();
+    const size_t first = ring.size() - n;
+    return summarizeFrames(n, [&](size_t i) -> const FrameSample& { return ring.at(first + i); }, skipMask);
 }
 
 // ------------------------------------------------------------------ StateCache

@@ -211,9 +211,9 @@ default):
 5. Undo: put the backup back (its hash must be the original one) and drop the journal entry. Clearing the bit again
    gives the identical original file too (only that byte changed).
 
-Needed before this ships: Horizon's host pins exes by SHA-256 (`src/host/exe_known.h`), so a patched exe would be an
-"unknown exe" and Horizon would stay off. The three patched hashes go into that table (same PE timestamp, size and
-code). gamectl and the shader cache pick their addresses by PE timestamp and need nothing. Not checked yet: that the
+Horizon's host pins exes by SHA-256: `untouchedExeHash` in `src/host/exe_known.h` maps the three patched hashes back
+to the untouched exe (same PE timestamp, size and code), so host and plugins see the exe they know. Hosts up to 0.4.5
+do not have it and stay off, so the launcher asks for a newer client first. gamectl and the shader cache pick their addresses by PE timestamp and need nothing. Not checked yet: that the
 community builds do not verify their own file (no such check seen, not searched for in depth), and a real session
 with the flag set.
 

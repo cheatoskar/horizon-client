@@ -7,6 +7,8 @@ if not exist screens mkdir screens
 
 echo === unit tests
 build\test\unit_tests.exe || set FAIL=1
+echo === out of memory
+build\test\crashnote_test.exe || set FAIL=1
 
 echo === menu input (dim layer, display change)
 build\test\ui_input_test.exe || set FAIL=1

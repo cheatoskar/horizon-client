@@ -1195,6 +1195,11 @@ static void testExeIdentification() {
     CHECK(!m.exe && m.why.find("TrackMania Original") == 0);
     m = matchExe(std::string(64, 'a'), 0x12345678, 1, "Other.exe");
     CHECK(!m.exe && m.why.find("unknown exe") == 0);
+    // with the large address flag (one bit in the header): the same game, the untouched exe's hash for the plugins
+    bool large = false;
+    CHECK(untouchedExeHash("cf494e57bf5c3db43075e0edb4322c12c86e78a0a5c1e2d5cb1213d5ec3ac068", &large) == tmo && large);
+    CHECK(untouchedExeHash(tmo, &large) == tmo && !large);
+    CHECK(untouchedExeHash(std::string(64, 'a'), &large) == std::string(64, 'a') && !large);
     // the other games still match, with and without a size check
     m = matchExe("983bd12724739dcb0f876aeb3a4259154b068940f5167f57ede750ca452d8068", 0x5ce7272f, 0, "TmNationsESWC.exe");
     CHECK(m.exe && m.exe->game == HORIZON_GAME_ESWC);

@@ -84,6 +84,26 @@ static void testStats() {
     }
     CHECK(approx(summarize(c).drawsPerFrame, 120, 1e-9));
 
+    // summarizeLast reads the ring in place: the same numbers as from a copy, also after the ring wrapped
+    FrameRing ring(300);
+    for (size_t i = 0; i < 1000; i++) {
+        FrameSample x;
+        x.frameMs = 5.0 + static_cast<double>(i % 7) + (i % 90 == 0 ? 40.0 : 0.0);
+        x.presentMs = 1;
+        x.cpuMs = x.frameMs - 1;
+        x.skip = i % 11 == 0 ? kSkipLoading : 0;
+        x.hasCalls = i % 2 == 0;
+        x.calls.draws = static_cast<uint32_t>(i);
+        ring.push(x);
+    }
+    for (size_t n : {size_t(0), size_t(1), size_t(50), size_t(300), size_t(5000)}) {
+        const Summary a = summarize(ring.last(n)), b = summarizeLast(ring, n);
+        CHECK(a.frames == b.frames && a.skipped == b.skipped && a.stutters == b.stutters);
+        CHECK(a.avgMs == b.avgMs && a.medianMs == b.medianMs && a.maxMs == b.maxMs && a.low1Fps == b.low1Fps);
+        CHECK(a.cpuMsAvg == b.cpuMsAvg && a.drawsPerFrame == b.drawsPerFrame);
+    }
+    CHECK(summarizeLast(ring, 300).skipped > 0);
+
     // percentile edge cases
     std::vector<double> v = {1, 2, 3, 4};
     CHECK(percentileSorted(v, 50) == 2 && percentileSorted(v, 75) == 3 && percentileSorted(v, 100) == 4 && percentileSorted(v, 0) == 1);

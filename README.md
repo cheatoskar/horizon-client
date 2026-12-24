@@ -8,13 +8,21 @@ Version 0.4.5. MIT licence. Built with [Claude Code](https://claude.com/claude-c
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
-![The menu at 1280x720](docs/images/menu-1280x720.png)
+![In a race](docs/images/race.jpg)
 
-*The menu on a new TrackMania Nations ESWC install, Input Display open. Preview render with the real module list, no game running.*
+*In a race in TrackMania United Forever: the Horizon bar at the top, TMX records on the left, Input Display on the right. The look comes from TM Vibrant Shaders.*
 
-![The menu at 640x480](docs/images/menu-640x480.png)
+![The menu](docs/images/menu.jpg)
 
-*In a small window (here 640x480) the menu shrinks and shows the list or the page.*
+*The menu with all modules, Input Display open.*
+
+![TMX Browser](docs/images/tmx.jpg)
+
+*TMX Browser: search TrackMania Exchange and play a map without leaving the game.*
+
+![Legacy Randomizer](docs/images/randomizer.jpg)
+
+*Legacy Randomizer: random map challenges with maps from TrackMania Exchange.*
 
 ![The Input Display styles](docs/images/input-display.png)
 
@@ -45,7 +53,7 @@ TMNF/TMUF = TrackMania Nations/United Forever, ESWC = TrackMania Nations ESWC, T
 
 ## Supported exes
 
-Only these exes. Any other exe: the host stays off and writes why into its log. No StarForce versions.
+Only these exes. ESWC, Sunrise and Original also with the large address flag set (4 GB of memory, one bit in the file header). Any other exe: the host stays off and writes why into its log. No StarForce versions.
 
 | Game | Exe | SHA-256 | Loaded by |
 |---|---|---|---|

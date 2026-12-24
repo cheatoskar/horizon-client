@@ -946,7 +946,7 @@ void finishFrame(double tPre) {
             sum.queryWaitMs += x.calls.queryWaitMs;
             sum.drawsSoftwareVP += x.calls.drawsSoftwareVP;
         }
-        const perf::Summary s = perf::summarize(g_ring.last(n));
+        const perf::Summary s = perf::summarizeLast(g_ring, n);
         char left[200] = "";
         const std::string hooks = hookCostText(n ? hookCalls / static_cast<double>(n) : -1);
         if (s.skipped)
@@ -1160,7 +1160,7 @@ void refreshLive(double now) {
         sum += g_ring.at(i - 1).frameMs;
         hooks += g_ring.at(i - 1).calls.hookCalls;
     }
-    g_live = perf::summarize(g_ring.last(n));
+    g_live = perf::summarizeLast(g_ring, n);
     g_liveHookCalls = perf::d3d::attached() && n ? hooks / static_cast<double>(n) : -1;
 }
 

@@ -3,6 +3,10 @@ rem Fragment called by build.cmd (vcvars set, cwd = repo root): unit tests, chai
 if not exist build\test mkdir build\test
 %CXX% /Fo"build\test\\" /Fd"build\test\t.pdb" tests\unit_tests.cpp || exit /b 1
 link /nologo /MACHINE:X86 /OUT:build\test\unit_tests.exe build\test\unit_tests.obj build\common.lib bcrypt.lib user32.lib kernel32.lib || exit /b 1
+rem out of memory: the crash line in the log names it, Performance's statistics do without the big copy
+if not exist build\test\cn mkdir build\test\cn
+%CXX% /Fo"build\test\cn\\" /Fd"build\test\cn\t.pdb" tests\crashnote_test.cpp src\host\crashnote.cpp plugins\performance\perf_core.cpp plugins\performance\series.cpp || exit /b 1
+link /nologo /MACHINE:X86 /OUT:build\test\crashnote_test.exe build\test\cn\*.obj user32.lib kernel32.lib || exit /b 1
 %CXX% /Fo"build\test\\" /Fd"build\test\t.pdb" tests\chain_dll.cpp || exit /b 1
 echo LIBRARY dinput8> build\test\chain.def
 echo EXPORTS>> build\test\chain.def
