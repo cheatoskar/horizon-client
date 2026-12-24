@@ -56,6 +56,7 @@ GameIdentity identifyGame(bool testMode) {
         g.why = "could not read the exe to check its version";
         return g;
     }
+    g.sha256 = untouchedExeHash(g.sha256, &g.largeAddress);
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
     const uint64_t size = GetFileAttributesExW(g.exePath.c_str(), GetFileExInfoStandard, &fa)
                               ? (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Horizon Performance: fewer crashes when the game is short of memory (all games).** Every 30 s the plugin copied up to 30 s of frame data in one piece (about 1.4 MB at 230 fps) for its statistics line. A 32-bit game that has used up its memory may not have that left, and the plugin was switched off with an error (a report from TrackMania Original, most likely this). The numbers are now worked out in place.
+- **4 GB of memory for ESWC, Sunrise and Original.** The client accepts these exes with the large address flag set, which the next TM Horizon can switch on for a game. Without it Windows gives a 32-bit game 2 GB. Not tried in a game yet.
 - **Reports say why a plugin crashed.** The log gets a second line with the exception, the place in the code, the memory in use and the largest free block, for example "out of memory". Below 200 MB of free address space the log warns once, because the game may then lose textures (black areas).
 
 ## 0.4.5 (2026-12-22)

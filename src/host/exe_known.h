@@ -48,6 +48,24 @@ inline const KnownExe* knownExes(size_t* count) {
 // PE timestamp of the TM Original community build: an exe with it but another hash is a TM Original we do not know.
 constexpr uint32_t kOriginalTimestamp = 0x5d337477;
 
+// The 2006 exes with the large address flag set (4 GB of memory instead of 2, TM Horizon's launcher offers it): one bit
+// in the file header, code and addresses are the same. Returns the hash of the untouched exe, which the host and the
+// plugins know; any other hash comes back as it is.
+inline std::string untouchedExeHash(const std::string& sha256, bool* largeAddress) {
+    static const struct { const char* flagged; const char* untouched; } k[] = {
+        {"f73bb0444bca8f72517a4be5a9e0fcf235266c3306ad05e58f223c93e60068b4", "983bd12724739dcb0f876aeb3a4259154b068940f5167f57ede750ca452d8068"}, // ESWC
+        {"9318380da7120c9eea55bb05ddae3c7125b1e554edade75c903f304d791484f5", "e59dfc7eaa5314e85b2b0df6f40ef7ba01a23bd5a9525f84407f5dff301df4fe"}, // Sunrise
+        {"cf494e57bf5c3db43075e0edb4322c12c86e78a0a5c1e2d5cb1213d5ec3ac068", "75e129d769f4595ddde54a8ef484162915bc2bf998c1a2139cc963294fe8175e"}, // Original
+    };
+    *largeAddress = false;
+    for (const auto& e : k)
+        if (sha256 == e.flagged) {
+            *largeAddress = true;
+            return e.untouched;
+        }
+    return sha256;
+}
+
 struct ExeMatch {
     const KnownExe* exe = nullptr; // set when supported
     std::string why;               // set when not

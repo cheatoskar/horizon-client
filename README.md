@@ -53,7 +53,7 @@ TMNF/TMUF = TrackMania Nations/United Forever, ESWC = TrackMania Nations ESWC, T
 
 ## Supported exes
 
-Only these exes. Any other exe: the host stays off and writes why into its log. No StarForce versions.
+Only these exes. ESWC, Sunrise and Original also with the large address flag set (4 GB of memory, one bit in the file header). Any other exe: the host stays off and writes why into its log. No StarForce versions.
 
 | Game | Exe | SHA-256 | Loaded by |
 |---|---|---|---|

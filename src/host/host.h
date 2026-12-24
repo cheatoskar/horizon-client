@@ -38,7 +38,8 @@ struct GameIdentity {
     uint32_t game = 0;            // HORIZON_GAME_* bit
     std::string name;             // "TrackMania Nations ESWC"
     std::string version;          // "0.1.7.9 (unofficial 1.80)"
-    std::string sha256;
+    std::string sha256;        // of the untouched exe, also when the running one has the 4 GB flag
+    bool largeAddress = false; // the exe file has the large address flag set (exe_known.h)
     uint32_t timestamp = 0;
     uintptr_t base = 0;
     std::wstring exePath, exeFolder;
