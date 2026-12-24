@@ -232,7 +232,7 @@ HORIZON_EXPORT int32_t HORIZON_CALL HorizonPlugin_Init(const HorizonHostApi* hos
               gi ? gi->exe_timestamp : 0u);
     for (int i = 0; i < 9; i++)
         g_keys[i] = host->register_hotkey(host->plugin, kKeys[i].id, kKeys[i].name, kKeys[i].key, onKey, const_cast<char*>(kKeys[i].command));
-    host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MENU_ENTERED));
+    host->subscribe(host->plugin, HORIZON_EVENT_BIT(HORIZON_EVENT_MENU_ENTERED) | HORIZON_EVENT_BIT(HORIZON_EVENT_GAME_STATE));
     return 0;
 }
 
@@ -245,7 +245,10 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) {
 
 // Not at MAP_LOADED: the game's undo loads the map again. Positions outside a smaller map are dropped when used.
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
-    if (e && e->type == HORIZON_EVENT_MENU_ENTERED) tools::newMap();
+    if (!e || !g_host) return;
+    if (e->type == HORIZON_EVENT_MENU_ENTERED) tools::newMap();
+    // no frame while the map is driven
+    if (e->type == HORIZON_EVENT_GAME_STATE && g_supported) tools::showSelection(app(), g_host->get_game_state() == HORIZON_STATE_EDITOR);
 }
 
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {

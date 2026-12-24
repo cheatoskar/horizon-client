@@ -115,7 +115,6 @@ Result look(void* app, Session* s) {
     if (!ed) return Result::NotInEditor;
     const uintptr_t vtable = field<uintptr_t>(ed, 0);
     if (vtable != at(g_exe->freeEditorVtable) && vtable != at(g_exe->catalogEditorVtable)) return Result::NotInEditor;
-    if (field<int>(ed, kEditorBlocked)) return Result::Busy;
     void* cursor = field<void*>(ed, kEditorCursor);
     s->app = app;
     s->editor = ed;
@@ -125,6 +124,7 @@ Result look(void* app, Session* s) {
     s->dir = field<uint32_t>(cursor, kCursorDir) & 3;
     s->size = field<Coord>(s->challenge, kChallengeSize);
     s->chosen = field<void*>(s->challenge, kChallengeBlockInfo);
+    if (field<int>(ed, kEditorBlocked)) return Result::Busy;
     return s->size.x && s->size.x <= 255 && s->size.y && s->size.y <= 255 && s->size.z && s->size.z <= 255 ? Result::Ok : Result::Failed;
 }
 
@@ -142,15 +142,46 @@ Result press(void* app, uintptr_t button) {
     return r;
 }
 
+// The game hides its frame at every move of the cursor (UpdateRectBox without a rectangle being dragged). While a
+// selection shows, the frame's own object answers "hide" with nothing: it gets a copy of its class's function table.
+// The copy lives outside the DLL and is never freed, the game may still use it when it closes the editor.
+constexpr size_t kTableSlots = 256;
+uintptr_t* g_table = nullptr; // [0] type info, functions from [1]
+uintptr_t* g_original = nullptr;
+
+void hideFrame(void* mobil) {
+    if (g_table && field<uintptr_t*>(mobil, 0) == g_table + 1) field<uintptr_t*>(mobil, 0) = g_original;
+    method<AppFn>(mobil, kSlotMobilHide)(mobil);
+}
+
+void keepFrame(void* mobil) {
+    method<AppFn>(mobil, kSlotMobilShow)(mobil);
+    uintptr_t* table = field<uintptr_t*>(mobil, 0);
+    if (!g_table) {
+        auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!page) return;
+        uintptr_t* t = reinterpret_cast<uintptr_t*>(page);
+        memcpy(t, table - 1, (kTableSlots + 1) * sizeof(uintptr_t));
+        uint8_t* nothing = page + 2048;
+        *nothing = 0xc3; // ret
+        t[1 + kSlotMobilHide] = reinterpret_cast<uintptr_t>(nothing);
+        DWORD old = 0;
+        if (!VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &old)) return;
+        g_original = table;
+        g_table = t;
+    }
+    if (table == g_original) field<uintptr_t*>(mobil, 0) = g_table + 1;
+}
+
 bool showFrame(void* app, const Cells* cells) {
     Session s = {};
     const Result r = look(app, &s);
-    if (r != Result::Ok) return r != Result::Failed;
+    if (r != Result::Ok && !(r == Result::Busy && !cells)) return r != Result::Failed; // hiding also works while busy
     void* frame = field<void*>(s.editor, kEditorFrame);
     void* mobil = field<void*>(s.editor, kEditorFrameMobil);
     if (!frame || !mobil) return false;
     if (!cells || cells->size().x != s.size.x || cells->size().y != s.size.y || cells->size().z != s.size.z) {
-        method<AppFn>(mobil, kSlotMobilHide)(mobil);
+        hideFrame(mobil);
         return true;
     }
     std::vector<uint32_t> filled;
@@ -166,7 +197,7 @@ bool showFrame(void* app, const Cells* cells) {
     // CSceneMobil::GetTree, inlined
     void* tree = field<void*>(field<void*>(field<void*>(mobil, 0x28), 0x14), 0x64);
     method<WithZeroFn>(tree, kSlotTreeUpdate)(tree, 0);
-    method<AppFn>(mobil, kSlotMobilShow)(mobil);
+    keepFrame(mobil);
     return true;
 }
 
