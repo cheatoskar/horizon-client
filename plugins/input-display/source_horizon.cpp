@@ -146,6 +146,14 @@ public:
         g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
         out->inRace = g_reader->run().race;
         out->car = g_reader->car();
+        // Original keeps a solo race with a car under the track editor all the time: there only a test drive counts.
+        const bool building = g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_EDITOR && g_reader->run().state != 1;
+        if (building) out->car = ck::Car();
+        static int logged = -1;
+        if (logged != int(building)) {
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, building ? "track editor, no test drive: hidden (race state %d)" : "shown while a car drives (race state %d)", g_reader->run().state);
+            logged = int(building);
+        }
         // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
         // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
         out->fromReplay = false;
