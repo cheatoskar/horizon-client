@@ -18,6 +18,8 @@ enum class Result {
     Failed,      // the game's code raised an exception
 };
 const char* text(Result r);
+// Where the game's code raised the exception behind Result::Failed, for the log. "" without one.
+std::string lastFault();
 
 // Once at start: compares the first bytes of every function that gets called.
 bool init(uintptr_t exeBase, uint32_t exeTimestamp);
@@ -59,6 +61,7 @@ public:
     // Without the game's check, into other blocks too: they stay. flags = Block::flags of the original, or 0.
     bool placeInto(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags);
     bool remove(void* node);
+    void drop(void* skin); // gives back what keep took
     void keep(void* skin);                     // a skin on the clipboard outlives its block (never released: a few bytes)
     void finish();                             // one undo step, new blocks appear
 

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <map>
+#include <tuple>
+#include <set>
 #include <stdlib.h>
 #include <windows.h>
 
@@ -23,7 +25,9 @@ struct Clipboard {
     int w = 0, h = 0, d = 0;
 };
 
-State g_state = {{}, {}, Occupied::Replace, true, false};
+State g_state = {{}, {}, Occupied::Replace, false, false};
+Coord g_last = {};     // the block the player placed last
+bool g_hasLast = false;
 bool g_used = false;   // the area was worked on: the next block the player places starts a new one
 bool g_resync = true;  // the newest blocks are not the player's
 Clipboard g_clip;
@@ -49,7 +53,7 @@ struct Job {
     // ---- selection
     bool inMap(Coord c) const { return c.x < s.size.x && c.y < s.size.y && c.z < s.size.z; }
     bool selection(Box* out) {
-        if (!g_state.set[0] || !g_state.set[1]) { reply = bad(g_state.set[0] ? "Second corner: place a block there or press Pos 2" : "Place a block in two corners first"); return false; }
+        if (!g_state.set[0] || !g_state.set[1]) { reply = bad(g_state.set[0] ? "The other corner is missing" : "Set Pos 1 and Pos 2 first"); return false; }
         if (!inMap(g_state.pos[0]) || !inMap(g_state.pos[1])) { g_state.set[0] = g_state.set[1] = false; reply = bad("Set both positions first"); return false; }
         *out = Box(g_state.pos[0], g_state.pos[1]);
         g_used = true;
@@ -184,6 +188,28 @@ struct Job {
         done();
     }
 
+    // ---- all or nothing
+    using Key = std::tuple<void*, uint32_t, uint32_t, uint32_t, uint32_t>;
+    static Key key(const Block& b) { return Key(b.info, b.at.x, b.at.y, b.at.z, b.dir); }
+    // The map's blocks as they were: what came since goes, what is missing comes back.
+    void restore(const std::vector<Block>& before) {
+        std::multiset<Key> want, have;
+        for (const Block& b : before) want.insert(key(b));
+        std::vector<Block> extra;
+        for (const Block& b : s.blocks()) {
+            const auto i = want.find(key(b));
+            if (i == want.end()) { extra.push_back(b); continue; }
+            want.erase(i);
+            have.insert(key(b));
+        }
+        removeAll(extra);
+        for (const Block& b : before) {
+            const auto i = have.find(key(b));
+            if (i != have.end()) have.erase(i);
+            else changed |= s.placeInto(b.info, b.skin, b.at, b.dir, b.flags);
+        }
+    }
+
     // ---- clipboard
     Clipboard take(const Box& b, const std::vector<Block>& list) {
         Clipboard c;
@@ -258,8 +284,9 @@ void Job::run() {
     int n = 0;
     Offset o = {};
     if (c == "pos1" || c == "pos2" || c == "1" || c == "2") {
-        Coord at = s.cursor;
-        if (!cmd.args.empty() && !parseCoord(arg(0), &at)) { reply = bad("Position: x,y,z"); return; }
+        // the buttons: the block placed last, the mouse is not on the map then. The keys: the cursor.
+        Coord at = arg(0) == "last" && g_hasLast ? g_last : s.cursor;
+        if (!cmd.args.empty() && arg(0) != "last" && !parseCoord(arg(0), &at)) { reply = bad("Position: x,y,z"); return; }
         if (!inMap(at)) { reply = bad("Outside the map"); return; }
         const int i = c.back() == '1' ? 0 : 1;
         g_state.pos[i] = at;
@@ -330,9 +357,18 @@ void Job::run() {
         const Clipboard clip = take(b, list);
         if (c == "move") {
             if (!shifted(b, o, n, &to)) { reply = bad("Outside the map"); return; }
+            const std::vector<Block> before = s.blocks();
+            for (const Block& x : before) s.keep(x.skin);
             removeAll(list);
             removed = 0;
             put(clip, {int(to.lo.x), int(to.lo.y), int(to.lo.z)});
+            const bool fits = !refused;
+            if (!fits) restore(before);
+            for (const Block& x : before) s.drop(x.skin);
+            if (!fits) {
+                reply = bad("The blocks do not fit there" + (s.why.empty() ? std::string() : "\n" + s.why));
+                return;
+            }
             select(to);
         } else {
             const int size = o.x ? clip.w : o.y ? clip.h : clip.d;
@@ -426,8 +462,8 @@ const std::vector<editor::CommandInfo>& commandList() {
         {"hcyl", "<block> <radius> [height]", "hollow"},
         {"pyramid", "<block> <size>", "at the cursor"},
         {"hpyramid", "<block> <size>", "hollow"},
-        {"pos1", "[x,y,z]", "first corner"},
-        {"pos2", "[x,y,z]", "other corner"},
+        {"pos1", "[last]", "first corner"},
+        {"pos2", "[last]", "other corner"},
         {"desel", "", "forgets the area"},
         {"expand", "[n] [dir]", "larger area"},
         {"contract", "[n] [dir]", "smaller area"},
@@ -470,7 +506,7 @@ Reply command(void* app, const std::string& line) {
 }
 
 namespace {
-// A block the player placed becomes a position: the last two are the area.
+// Remembers the block the player placed last. "Auto": it becomes a position right away, the last two are the area.
 void follow(Session& s, Info* out) {
     static void* challenge = nullptr;
     static void* last = nullptr;
@@ -478,7 +514,12 @@ void follow(Session& s, Info* out) {
     const uint32_t now = s.blockCount();
     void* newest = s.newest();
     Block b = {};
-    if (g_state.follow && !g_resync && challenge == s.challenge && now >= total && newest != last && s.placedAfter(last, &b)) {
+    const bool fresh = !g_resync && challenge == s.challenge && now >= total && newest != last && s.placedAfter(last, &b);
+    if (fresh) {
+        g_last = b.at;
+        g_hasLast = true;
+    }
+    if (fresh && g_state.follow) {
         if (g_used || !g_state.set[0]) {
             g_state.pos[0] = b.at;
             g_state.set[0] = true;
@@ -537,6 +578,7 @@ Info info(void* app) {
 }
 
 void newMap() {
+    g_hasLast = false;
     g_resync = true;
     g_used = false;
     g_state.set[0] = g_state.set[1] = false;

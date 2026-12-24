@@ -313,8 +313,8 @@ void commandLine(const View& v, float wide, std::vector<std::string>* out) {
 // The next step, in one line.
 const char* nextStep(const View& v) {
     if (!v.ready) return "Go back to placing blocks.";
-    if (!v.set[0] && !v.set[1]) return v.follow ? "1. Place a block in one corner." : "1. Cursor on a corner, then Pos 1.";
-    if (!v.set[0] || !v.set[1]) return v.follow ? "2. Place a block in the other corner." : "2. Cursor on the other corner, then the other Pos.";
+    if (!v.set[0] && !v.set[1]) return v.follow ? "1. Place a block in one corner." : "1. Block in one corner, then Pos 1.";
+    if (!v.set[0] || !v.set[1]) return v.follow ? "2. Place a block in the other corner." : v.set[0] ? "2. Block in the other corner, then Pos 2." : "2. Block in the other corner, then Pos 1.";
     if (v.copied) return "3. Fill the area, or Paste at the cursor.";
     return v.hasBlocks ? "3. Fill, Copy or Clear the area." : "3. Fill the area.";
 }
@@ -373,9 +373,9 @@ void draw(const View& v, std::vector<std::string>* out) {
             static const char* const kModeText[3] = {"Blocks in the way stay, nothing is put there.", "Blocks in the way are replaced.", "Blocks may stand in each other."};
             const int mode = v.occupied < 0 || v.occupied > 2 ? 1 : v.occupied;
             const Tool first[] = {
-                {Icon::Corner1, "Pos 1", v.keys[kPos1], "One corner of the area, at the editor's cursor.", v.ready, v.set[0], "pos1"},
-                {Icon::Corner2, "Pos 2", v.keys[kPos2], "The other corner.", v.ready, v.set[1], "pos2"},
-                {Icon::Follow, "Auto", "", "The last two blocks you placed are the two corners.", true, v.follow, "follow"},
+                {Icon::Corner1, "Pos 1", v.keys[kPos1], "One corner: the block you placed last. The key takes the cursor.", v.ready, v.set[0], "pos1 last"},
+                {Icon::Corner2, "Pos 2", v.keys[kPos2], "The other corner: the block you placed last. The key takes the cursor.", v.ready, v.set[1], "pos2 last"},
+                {Icon::Follow, "Auto", "", "Sets both corners by itself: the last two blocks you placed.", true, v.follow, "follow"},
                 {Icon::Mode, kModes[mode], "", kModeText[mode], true, mode == 2, "mode"},
             };
             const Tool second[] = {

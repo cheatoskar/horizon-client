@@ -1,6 +1,7 @@
 // Editor Tools (test version): select, fill, copy and move blocks in the map editor of TMNF and TMUF, never online.
 // The tools are a sheet at the left edge of the editor (sheet.cpp), as in my OpenTMF.
 #define HORIZON_PLUGIN_BUILD
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,7 @@
 #include "horizon_imgui.h"
 #include "horizon_plugin.h"
 
+#include "editor.h"
 #include "sheet.h"
 #include "tools.h"
 
@@ -39,7 +41,13 @@ void execute(const std::string& line, bool toast) {
     const tools::Reply r = tools::command(app(), line);
     if (r.text.empty()) return;
     sheet::note(r.ok, r.text);
-    g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s -> %s", line.c_str(), r.text.substr(0, r.text.find('\n')).c_str());
+    std::string oneLine = r.text.substr(0, 300);
+    std::replace(oneLine.begin(), oneLine.end(), '\n', ' ');
+    g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s -> %s", line.c_str(), oneLine.c_str());
+    static std::string logged;
+    const std::string fault = editor::lastFault();
+    if (fault != logged) g_host->log(g_host->plugin, HORIZON_LOG_WARN, "%s", fault.c_str());
+    logged = fault;
     if (!toast) return;
     HorizonToast t = {};
     t.size = sizeof(t);
@@ -108,7 +116,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.4.0", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.4.1", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 

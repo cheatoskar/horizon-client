@@ -67,13 +67,14 @@ int main(int argc, char** argv) {
     const std::vector<editor::CommandInfo> actions = {{"set", "<block>", "fills the area"}, {"replace", "[old] <new>", "swaps blocks"}, {"clear", "", "empties the area"}, {"copy", "", "remembers the area"}, {"paste", "", "copy at the cursor"}, {"undo", "[n]", "back"}, {"redo", "[n]", "forward"}, {"cut", "", "copy and clear"}, {"sphere", "<block> <radius>", "at the cursor"}, {"size", "", "of the area"}};
     static const char* const keys[sheet::kKeyCount] = {"Ctrl+F7", "Ctrl+F8", "Ctrl+F10", "Ctrl+F5", "Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+T", "Ctrl+E"};
     std::copy(keys, keys + sheet::kKeyCount, v.keys);
-    v.ready = true; v.occupied = 1; v.names = &names; v.actions = &actions; v.follow = true; v.scale = scale;
+    v.ready = true; v.occupied = 1; v.names = &names; v.actions = &actions; v.follow = false; v.scale = scale;
     v.block = "StadiumPlatformRoad"; v.blockFits = true;
     if (strcmp(scene, "empty") == 0) v.block = "";
     else {
         v.set[0] = v.set[1] = true; v.pos[0] = "10,9,12"; v.pos[1] = "20,14,16";
         v.area = "11 x 6 x 5 cells, 14 blocks"; v.hasBlocks = true;
     }
+    if (strcmp(scene, "one") == 0) v.set[1] = false;
     if (strcmp(scene, "used") == 0) v.copied = 14;
     int step = 0, arg = 6;
     for (int frame = 0; frame < 40 + 12 * (argc > 6 ? argc - 6 : 0); frame++) {

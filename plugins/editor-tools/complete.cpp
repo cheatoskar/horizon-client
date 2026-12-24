@@ -66,6 +66,8 @@ Suggestions suggest(const std::string& line, size_t cursor, const std::vector<Co
                 const bool first = starts(b, word) || starts(b, "Stadium" + word);
                 if (first ? pass == 0 : pass == 1 && contains(b, word)) s.list.push_back({b, ""});
             }
+    } else if (kind == "last") {
+        if (starts("last", line.substr(from, cursor - from))) s.list.push_back({"last", "the block placed last"});
     } else if (kind == "dir" || kind == "n") {
         static const char* const kDirections[][2] = {{"north", ""}, {"east", ""}, {"south", ""}, {"west", ""}, {"up", ""}, {"down", ""}};
         const std::string word = line.substr(from, cursor - from);

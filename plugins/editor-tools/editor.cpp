@@ -6,6 +6,7 @@
 // UpdateBlockMobils moves new blocks from the map's waiting list into the scene: without it they exist unseen.
 #include "editor.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 
@@ -408,23 +409,72 @@ bool Session::remove(void* node) { return method<RemoveFn>(editor, g_at->remove)
 
 void Session::keep(void* skin) { if (skin) field<uint32_t>(skin, 4)++; } // CMwNod::MwAddRef
 
+void Session::drop(void* skin) { if (skin && field<uint32_t>(skin, 4) > 1) field<uint32_t>(skin, 4)--; }
+
 void Session::finish() {
     game<AppFn>(g_exe->autoSave)(app);
     method<AppFn>(editor, g_at->modified)(editor);
     method<AppFn>(app, g_at->showBlocks)(app);
 }
 
+namespace {
+struct Fault {
+    uint32_t code;
+    uintptr_t address, touched;
+    uintptr_t calls[24]; // return addresses into the game, innermost first
+    int count;
+};
+Fault g_fault = {};
+
+bool isReturn(uintptr_t v, uintptr_t from, uintptr_t to) {
+    if (v < from + 8 || v >= to) return false;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(v);
+    return p[-5] == 0xe8 || (p[-2] == 0xff && (p[-1] & 0x38) == 0x10) || (p[-3] == 0xff && (p[-2] & 0x38) == 0x10) || (p[-6] == 0xff && (p[-5] & 0x38) == 0x10);
+}
+
+// Runs while the exception is open: only plain reads, nothing allocated.
+int noteFault(EXCEPTION_POINTERS* e) {
+    const EXCEPTION_RECORD* r = e->ExceptionRecord;
+    g_fault = {};
+    g_fault.code = r->ExceptionCode;
+    g_fault.address = reinterpret_cast<uintptr_t>(r->ExceptionAddress);
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters > 1) g_fault.touched = r->ExceptionInformation[1];
+    __try {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
+        const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_base + dos->e_lfanew);
+        const uintptr_t from = g_base + pe->OptionalHeader.BaseOfCode, to = from + pe->OptionalHeader.SizeOfCode;
+        const auto* stack = reinterpret_cast<const uintptr_t*>(e->ContextRecord->Esp);
+        const auto* end = reinterpret_cast<const uintptr_t*>(reinterpret_cast<const NT_TIB*>(NtCurrentTeb())->StackBase);
+        for (int i = 0; i < 4096 && stack + i < end && g_fault.count < 24; i++)
+            if (isReturn(stack[i], from, to)) g_fault.calls[g_fault.count++] = stack[i];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+} // namespace
+
+std::string lastFault() {
+    if (!g_fault.code) return "";
+    // addresses as in the exe on disk
+    char b[64];
+    snprintf(b, sizeof(b), "exception %08x at %08x", g_fault.code, unsigned(g_fault.address - g_base + kLinkBase));
+    std::string t = b;
+    if (g_fault.code == EXCEPTION_ACCESS_VIOLATION) { snprintf(b, sizeof(b), " touching %08x", unsigned(g_fault.touched)); t += b; }
+    t += ", calls";
+    for (int i = 0; i < g_fault.count; i++) { snprintf(b, sizeof(b), " %x", unsigned(g_fault.calls[i] - g_base + kLinkBase)); t += b; }
+    return t;
+}
+
 Result run(void* app, Action action, void* user) {
-    __try { return runInside(app, action, user); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return runInside(app, action, user); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
 }
 Result undo(void* app) {
-    __try { return press(app, true); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return press(app, true); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
 }
 Result redo(void* app) {
-    __try { return press(app, false); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return press(app, false); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
 }
 bool outline(void* app, const Cells* cells) {
-    __try { return showFrame(app, cells); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return showFrame(app, cells); } __except (noteFault(GetExceptionInformation())) { return false; }
 }
 Coord mapSize(void* app) {
     __try {
