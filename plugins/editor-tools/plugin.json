@@ -1,10 +1,11 @@
 {
   "id": "editor-tools",
   "name": "Editor Tools",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "dll": "editor-tools.dll",
   "games": [
-    "tmnf"
+    "tmnf",
+    "tmuf"
   ],
   "online": "solo-only",
   "abi": 1,

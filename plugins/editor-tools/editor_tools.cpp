@@ -1,6 +1,6 @@
 // Editor Tools (test version): fills or clears the area between two corners with the game's own functions.
 // Meant to answer: does it work, is it one undo step, does the saved map load without the plugin?
-// Only in the free map editor of TMNF (also TMLoader's exe for United), never online.
+// Only in the map editor of TMNF and TMUF, never online.
 #define HORIZON_PLUGIN_BUILD
 #include <stdarg.h>
 #include <stdio.h>
@@ -82,7 +82,7 @@ constexpr Action kActions[4] = {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.0.2", HORIZON_GAME_TMNF, HORIZON_CAP_MENU | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.0.3", HORIZON_GAME_FOREVER, HORIZON_CAP_MENU | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: fills and clears areas in the track editor.", HORIZON_ABI_MINOR,
 };
 

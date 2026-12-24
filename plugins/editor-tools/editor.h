@@ -1,5 +1,5 @@
-// The map editor of TMNF 2.11.26 (exe timestamp 0x4d431494), as far as this plugin needs it.
-// Addresses are link addresses (image base 0x400000). Read from the exe itself, nothing taken from other mods.
+// The map editor of TMNF, TMLoader and TMUF, as far as this plugin needs it.
+// Everything here is read from the exes themselves, nothing taken from other mods.
 #pragma once
 #include <stdint.h>
 
