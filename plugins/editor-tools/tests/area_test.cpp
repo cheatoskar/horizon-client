@@ -1,5 +1,6 @@
 // Tests for area.h without the game: shapes, mixes, names, commands, turning.
 #include "../area.h"
+#include "../complete.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -72,6 +73,25 @@ int main() {
     Coord at = {};
     check(parseInt("-3", -5, 5, &n) && n == -3 && !parseInt("6", -5, 5, &n) && !parseInt("3x", 0, 9, &n) && !parseInt("", 0, 9, &n), "numbers");
     check(parseCoord("12,1,20", &at) && at.x == 12 && at.z == 20 && !parseCoord("1,2", &at) && !parseCoord("1,2,3,4", &at) && !parseCoord("a,2,3", &at), "coordinates");
+    // suggestions
+    const std::vector<CommandInfo> cmds = {{"set", "<block>", "a"}, {"replace", "[old] <new>", "b"}, {"sphere", "<block> <radius>", "c"}, {"move", "[n] [dir]", "d"}, {"copy", "", "e"}};
+    const std::vector<std::string> blocks = {"StadiumRoadMain", "StadiumRoadDirt", "StadiumPlatformRoad"};
+    auto ask = [&](const char* line) { return suggest(line, std::string(line).size(), cmds, blocks); };
+    Suggestions g = ask("//s");
+    check(g.list.size() == 2 && g.list[0].text == "//set" && g.list[1].text == "//sphere" && g.from == 0 && g.to == 3, "commands that start with it");
+    check(ask("").list.size() == cmds.size() && ask("//").list.size() == cmds.size(), "all commands for an empty line");
+    g = ask("co");
+    check(g.list.size() == 1 && g.list[0].text == "//copy" && !g.more, "a command without arguments is complete");
+    check(ask("//rep").more, "a command with arguments goes on");
+    g = ask("//set ");
+    check(g.list.size() == 5 && g.list[0].text == "hand" && g.from == 6, "blocks after set");
+    g = ask("//set 70%road");
+    check(g.list.size() == 3 && g.list[0].text == "StadiumRoadMain" && g.list[2].text == "StadiumPlatformRoad" && g.from == 9, "blocks in a mix, the start of the name first");
+    check(ask("//sphere hand ").list.empty() && ask("//sphere hand ").command, "nothing for a number, but the command is known");
+    g = ask("//replace RoadMain a");
+    check(!g.list.empty() && g.list[0].text == "air" && g.from == 19 && !g.more, "second word of replace");
+    check(ask("//move 3 no").list.size() == 1 && ask("//move 3 no").list[0].text == "north", "directions");
+    check(ask("//nonsense x").list.empty(), "nothing for an unknown command");
     printf(g_failed ? "%d FAILED\n" : "all good\n", g_failed);
     return g_failed ? 1 : 0;
 }

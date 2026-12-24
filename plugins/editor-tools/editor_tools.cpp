@@ -34,6 +34,8 @@ void execute(const std::string& line, bool toast) {
         tools::state().occupied = tools::Occupied((int(tools::state().occupied) + 1) % 3);
         return;
     }
+    if (line == "follow") { tools::state().follow = !tools::state().follow; return; }
+    if (line == "frame") { tools::showSelection(app(), true); return; }
     const tools::Reply r = tools::command(app(), line);
     if (r.text.empty()) return;
     sheet::note(r.ok, r.text);
@@ -90,6 +92,9 @@ void drawSheet() {
     v.occupied = int(st.occupied);
     for (int k = 0; k < sheet::kKeyCount; k++) v.keys[k] = g_host->hotkey_text(g_host->plugin, g_keys[k]);
     v.names = &tools::knownNames();
+    v.actions = &tools::commandList();
+    v.follow = st.follow;
+    if (i.moved) queue("frame");
     v.text = style && style->font_body ? static_cast<ImFont*>(style->font_body) : ImGui::GetFont();
     v.small = HORIZON_STYLE_HAS(style, font_small) && style->font_small ? static_cast<ImFont*>(style->font_small) : v.text;
     v.scale = style && style->scale > 0 ? style->scale : 1.0f;
@@ -103,7 +108,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.3.0", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.4.0", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 

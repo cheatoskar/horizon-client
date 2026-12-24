@@ -23,7 +23,9 @@ struct Clipboard {
     int w = 0, h = 0, d = 0;
 };
 
-State g_state = {{}, {}, Occupied::Replace, false};
+State g_state = {{}, {}, Occupied::Replace, true, false};
+bool g_used = false;   // the area was worked on: the next block the player places starts a new one
+bool g_resync = true;  // the newest blocks are not the player's
 Clipboard g_clip;
 std::vector<std::string> g_names;
 Random g_random = {0x9e3779b9};
@@ -47,9 +49,10 @@ struct Job {
     // ---- selection
     bool inMap(Coord c) const { return c.x < s.size.x && c.y < s.size.y && c.z < s.size.z; }
     bool selection(Box* out) {
-        if (!g_state.set[0] || !g_state.set[1]) { reply = bad("Set both positions first"); return false; }
+        if (!g_state.set[0] || !g_state.set[1]) { reply = bad(g_state.set[0] ? "Second corner: place a block there or press Pos 2" : "Place a block in two corners first"); return false; }
         if (!inMap(g_state.pos[0]) || !inMap(g_state.pos[1])) { g_state.set[0] = g_state.set[1] = false; reply = bad("Set both positions first"); return false; }
         *out = Box(g_state.pos[0], g_state.pos[1]);
+        g_used = true;
         return true;
     }
     void select(const Box& b) { g_state.pos[0] = b.lo; g_state.pos[1] = b.hi; }
@@ -119,6 +122,7 @@ struct Job {
         if (removed) t += (t.empty() ? "" : ", ") + str(int64_t(removed)) + " removed";
         if (refused) t += (t.empty() ? "" : ", ") + str(int64_t(refused)) + " did not fit";
         if (t.empty()) t = "Nothing to do";
+        if (refused && !s.why.empty()) t += "\n" + s.why;
         reply = {placed || removed || !refused, t + extra};
     }
 
@@ -130,21 +134,53 @@ struct Job {
         const size_t n = cells.count();
         if (n > kMaxCells) { reply = bad("Too large: " + str(int64_t(n)) + " cells, at most " + str(kMaxCells)); return; }
         const bool onlyAir = std::all_of(choices.begin(), choices.end(), [](const Choice& c) { return !c.info; });
-        if (g_state.occupied == Occupied::Replace || onlyAir) removeAll(touching(cells));
+        if (onlyAir) { removeAll(touching(cells)); done(); return; }
+        Coord lo = s.size, hi = {0, 0, 0};
+        cells.each([&](Coord c) {
+            lo = {(std::min)(lo.x, c.x), (std::min)(lo.y, c.y), (std::min)(lo.z, c.z)};
+            hi = {(std::max)(hi.x, c.x), (std::max)(hi.y, c.y), (std::max)(hi.z, c.z)};
+        });
+        // First where everything goes, then the map changes: nothing is removed when nothing can take its place.
+        struct Target { void* info; Coord at; uint32_t dir; };
+        std::vector<Target> targets;
+        size_t tooLarge = 0;
+        bool someAir = false;
         Cells taken(s.size);
         std::vector<Coord> u;
         cells.each([&](Coord c) {
             if (taken.has(c)) return;
             const Choice& choice = choices[pick(mix, g_random.next())];
-            if (!choice.info) return;
+            if (!choice.info) { someAir = true; return; }
             const uint32_t dir = direction(choice.dir, s.dir);
-            // larger blocks tile the area and stay inside it
+            // larger blocks tile the area and stay inside it, only where the area is too narrow for one they reach out
             s.units(choice.info, c, dir, &u);
-            for (Coord x : u)
-                if (!cells.has(x) || taken.has(x)) return;
-            if (!put(choice.info, nullptr, c, dir, 0)) return;
+            Coord a = c, b = c;
+            for (Coord x : u) { a = Box(a, x).lo; b = Box(b, x).hi; }
+            const bool wideX = b.x - a.x > hi.x - lo.x, wideY = b.y - a.y > hi.y - lo.y, wideZ = b.z - a.z > hi.z - lo.z;
+            for (Coord x : u) {
+                if (!inMap(x)) { tooLarge++; return; }
+                if (taken.has(x)) return;
+                if (cells.has(x)) continue;
+                const bool out = x.x < lo.x || x.x > hi.x ? wideX : x.y < lo.y || x.y > hi.y ? wideY : x.z < lo.z || x.z > hi.z ? wideZ : false;
+                if (!out) return;
+            }
             for (Coord x : u) taken.add(int(x.x), int(x.y), int(x.z));
+            targets.push_back({choice.info, c, dir});
         });
+        if (targets.empty() && !someAir) { reply = bad(tooLarge ? "The block is too large for this place" : "The block does not fit into the area"); return; }
+        std::vector<Block> before;
+        if (g_state.occupied == Occupied::Replace) {
+            cells.each([&](Coord c) { if (someAir) taken.add(int(c.x), int(c.y), int(c.z)); });
+            before = touching(taken);
+            for (const Block& b : before) s.keep(b.skin);
+            removeAll(before);
+        }
+        for (const Target& t : targets) put(t.info, nullptr, t.at, t.dir, 0);
+        if (!placed && removed && !targets.empty()) { // the game refused every one: what was there comes back
+            for (const Block& b : before) s.placeInto(b.info, b.skin, b.at, b.dir, b.flags);
+            reply = bad("The game refuses this block here" + (s.why.empty() ? std::string() : "\n" + s.why));
+            return;
+        }
         done();
     }
 
@@ -228,6 +264,7 @@ void Job::run() {
         const int i = c.back() == '1' ? 0 : 1;
         g_state.pos[i] = at;
         g_state.set[i] = true;
+        g_used = false;
         reply = good("Position " + str(i + 1) + ": " + str(at));
     } else if (c == "desel" || c == "deselect" || c == "sel") {
         g_state.set[0] = g_state.set[1] = false;
@@ -366,18 +403,43 @@ void action(Session& s, void* user) {
 State& state() { return g_state; }
 const std::vector<std::string>& knownNames() { return g_names; }
 
-const std::vector<std::string>& helpLines() {
-    static const std::vector<std::string> lines = {
-        "//pos1, //pos2 [x,y,z]", "//desel  //size  //count [name]  //distr",
-        "//expand, //contract, //shift [n] [dir]", "//set, //walls, //outline, //line <block>",
-        "//replace [old] <new>", "//sphere, //hsphere <block> <radius>",
-        "//cyl, //hcyl <block> <radius> [height]", "//pyramid, //hpyramid <block> <size>",
-        "//copy  //cut  //paste  //rotate [90]", "//move, //stack [n] [dir]",
-        "//undo, //redo [n]", "//blocks [name]  //hand",
-        "Block: RoadMain, hand, air or 70%RoadMain,30%air", "Direction of a block: RoadMain:n (n e s w, r = random)",
-        "dir: n e s w up down",
+// The order is the one of the suggestions: what is used most comes first.
+const std::vector<editor::CommandInfo>& commandList() {
+    static const std::vector<editor::CommandInfo> list = {
+        {"set", "<block>", "fills the area"},
+        {"replace", "[old] <new>", "swaps blocks"},
+        {"clear", "", "empties the area"},
+        {"copy", "", "remembers the area"},
+        {"paste", "", "copy at the cursor"},
+        {"undo", "[n]", "back"},
+        {"redo", "[n]", "forward"},
+        {"cut", "", "copy and clear"},
+        {"rotate", "[90]", "turns the copy"},
+        {"walls", "<block>", "four sides"},
+        {"outline", "<block>", "all six sides"},
+        {"line", "<block>", "pos 1 to pos 2"},
+        {"move", "[n] [dir]", "moves the blocks"},
+        {"stack", "[n] [dir]", "repeats the blocks"},
+        {"sphere", "<block> <radius>", "at the cursor"},
+        {"hsphere", "<block> <radius>", "hollow"},
+        {"cyl", "<block> <radius> [height]", "at the cursor"},
+        {"hcyl", "<block> <radius> [height]", "hollow"},
+        {"pyramid", "<block> <size>", "at the cursor"},
+        {"hpyramid", "<block> <size>", "hollow"},
+        {"pos1", "[x,y,z]", "first corner"},
+        {"pos2", "[x,y,z]", "other corner"},
+        {"desel", "", "forgets the area"},
+        {"expand", "[n] [dir]", "larger area"},
+        {"contract", "[n] [dir]", "smaller area"},
+        {"shift", "[n] [dir]", "moves the area only"},
+        {"size", "", "of the area"},
+        {"count", "[block]", "in the area"},
+        {"distr", "", "blocks in percent"},
+        {"blocks", "[word]", "finds names"},
+        {"hand", "", "the chosen block"},
+        {"help", "", "all commands"},
     };
-    return lines;
+    return list;
 }
 
 Reply command(void* app, const std::string& line) {
@@ -388,7 +450,8 @@ Reply command(void* app, const std::string& line) {
     std::pair<const Command*, Reply> io(&cmd, good(""));
     if (cmd.name == "help") {
         std::string t = "Commands";
-        for (const std::string& l : helpLines()) t += "\n" + l;
+        for (const editor::CommandInfo& i : commandList()) t += std::string("\n//") + i.name + (*i.args ? " " : "") + i.args + "   " + i.what;
+        t += "\nMix: 70%RoadMain,30%air   Direction: RoadMain:n";
         return good(t);
     }
     if (cmd.name == "undo" || cmd.name == "redo") {
@@ -401,11 +464,39 @@ Reply command(void* app, const std::string& line) {
     }
     if (r == Result::Failed) g_state.broken = true;
     if (r != Result::Ok) return bad(text(r));
+    g_resync = true;
     showSelection(app, true);
     return io.second;
 }
 
 namespace {
+// A block the player placed becomes a position: the last two are the area.
+void follow(Session& s, Info* out) {
+    static void* challenge = nullptr;
+    static void* last = nullptr;
+    static uint32_t total = 0;
+    const uint32_t now = s.blockCount();
+    void* newest = s.newest();
+    Block b = {};
+    if (g_state.follow && !g_resync && challenge == s.challenge && now >= total && newest != last && s.placedAfter(last, &b)) {
+        if (g_used || !g_state.set[0]) {
+            g_state.pos[0] = b.at;
+            g_state.set[0] = true;
+            g_state.set[1] = false;
+        } else {
+            if (g_state.set[1]) g_state.pos[0] = g_state.pos[1];
+            g_state.pos[1] = b.at;
+            g_state.set[1] = true;
+        }
+        g_used = false;
+        out->moved = true;
+    }
+    g_resync = false;
+    challenge = s.challenge;
+    last = newest;
+    total = now;
+}
+
 // The blocks of the selection are only counted again when the selection or the number of blocks changed.
 void lookAt(Session& s, void* user) {
     static Coord pos[2] = {};
@@ -416,6 +507,7 @@ void lookAt(Session& s, void* user) {
     out->block = s.name(s.chosen);
     out->blockFits = s.chosen && placeable(s.type(s.chosen));
     if (g_names.empty()) g_names = s.names();
+    follow(s, out);
     const bool both = g_state.set[0] && g_state.set[1];
     if (!both) { set[0] = false; return; }
     const uint32_t now = s.blockCount();
@@ -445,6 +537,8 @@ Info info(void* app) {
 }
 
 void newMap() {
+    g_resync = true;
+    g_used = false;
     g_state.set[0] = g_state.set[1] = false;
     g_names.clear();
 }
@@ -452,13 +546,14 @@ void newMap() {
 void showSelection(void* app, bool on) {
     static bool works = true; // only the frame is missing without it
     if (!works || g_state.broken) return;
-    if (!on || !g_state.set[0] || !g_state.set[1]) {
+    if (!on || (!g_state.set[0] && !g_state.set[1])) {
         works = outline(app, nullptr);
         return;
     }
     const Coord size = mapSize(app);
     if (!size.x) return;
-    const Cells cells = boxCells(size, Box(g_state.pos[0], g_state.pos[1]), Shape::Box);
+    const Coord a = g_state.pos[g_state.set[0] ? 0 : 1], b = g_state.pos[g_state.set[1] ? 1 : 0]; // one corner: its cell
+    const Cells cells = boxCells(size, Box(a, b), Shape::Box);
     works = outline(app, &cells);
 }
 

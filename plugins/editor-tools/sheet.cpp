@@ -14,7 +14,7 @@ constexpr ImU32 kInk = IM_COL32(205, 207, 207, 255), kWhite = IM_COL32(255, 255,
                 kOff = IM_COL32(122, 122, 122, 255), kLineCol = IM_COL32(120, 120, 120, 255), kBad = IM_COL32(255, 140, 110, 255),
                 kDim = IM_COL32(170, 172, 172, 255);
 
-enum class Icon { Corner1, Corner2, Mode, Fill, Swap, Clear, Shapes, Copy, Cut, Paste, Turn, Move, Undo, Redo };
+enum class Icon { Corner1, Corner2, Follow, Mode, Fill, Swap, Clear, Shapes, Copy, Cut, Paste, Turn, Move, Undo, Redo };
 
 struct Line { bool ok; std::string text; double at; };
 std::deque<Line> g_log;
@@ -22,9 +22,15 @@ std::vector<std::string> g_history;
 int g_historyAt = -1;
 char g_input[256] = "";
 bool g_focus = false, g_scroll = false, g_folded = false, g_typing = false;
+bool g_toEnd = false;      // the line was changed from outside: cursor behind it, nothing marked
+int g_cursor = 0;          // in the line, from the last frame
+editor::Suggestions g_tab; // Tab again takes the next one as long as the line stays as Tab left it
+size_t g_tabAt = 0;
+std::string g_tabLine;
 bool g_shapes = false, g_move = false, g_moveBlocks = true;
 int g_radius = 5, g_steps = 1;
 const std::vector<std::string>* g_names = nullptr;
+const std::vector<editor::CommandInfo>* g_actions = nullptr;
 
 // r is square; the drawings use a grid from 0 to 1.
 void icon(ImDrawList* d, Icon which, ImVec2 o, float w, ImU32 ink) {
@@ -51,6 +57,11 @@ void icon(ImDrawList* d, Icon which, ImVec2 o, float w, ImU32 ink) {
         else solid(0.62f, 0.02f, 0.98f, 0.38f);
         break;
     }
+    case Icon::Follow: // two blocks and the way between them
+        solid(0.03f, 0.67f, 0.33f, 0.97f);
+        solid(0.67f, 0.03f, 0.97f, 0.33f);
+        for (int i = 0; i < 3; i++) { const float a = 0.40f + 0.09f * i; line(a, 1 - a, a + 0.045f, 0.955f - a); }
+        break;
     case Icon::Mode:
         frame(0.05f, 0.05f, 0.65f, 0.65f);
         frame(0.35f, 0.35f, 0.95f, 0.95f);
@@ -169,32 +180,47 @@ int words(const View& v, const char* const* names, int n, float wide, bool enabl
     return clicked;
 }
 
-// Up and down: earlier commands. Tab: the block name being typed.
+// The line with one suggestion in it. A single one goes on to the next word right away.
+std::string filled(const std::string& line, const editor::Suggestions& s, size_t which, size_t* cursor) {
+    std::string t = s.list[which].text;
+    if (s.list.size() == 1 && s.more) t += ' ';
+    *cursor = s.from + t.size();
+    return line.substr(0, s.from) + t + line.substr(s.to);
+}
+
+// Up and down: earlier commands. Tab: the suggestions, one after the other.
 int onEdit(ImGuiInputTextCallbackData* d) {
-    if (d->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
+    if (d->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
+        if (g_toEnd) { d->CursorPos = d->BufTextLen; d->ClearSelection(); }
+        g_toEnd = false;
+        g_cursor = d->CursorPos;
+    } else if (d->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
         const int n = int(g_history.size());
         if (!n) return 0;
         if (d->EventKey == ImGuiKey_UpArrow) g_historyAt = g_historyAt < 0 ? n - 1 : g_historyAt > 0 ? g_historyAt - 1 : 0;
         else if (g_historyAt >= 0 && ++g_historyAt >= n) g_historyAt = -1;
         d->DeleteChars(0, d->BufTextLen);
         if (g_historyAt >= 0) d->InsertChars(0, g_history[size_t(g_historyAt)].c_str());
-    } else if (d->EventFlag == ImGuiInputTextFlags_CallbackCompletion && g_names) {
-        int from = d->CursorPos;
-        while (from > 0 && !strchr(" ,%", d->Buf[from - 1])) from--;
-        const std::string word(d->Buf + from, d->Buf + d->CursorPos);
-        if (word.empty() || word[0] == '/') return 0;
-        std::vector<std::string> hits;
-        for (const std::string& n : *g_names)
-            if (editor::contains(n, word)) hits.push_back(n);
-        if (hits.size() == 1) {
-            d->DeleteChars(from, d->CursorPos - from);
-            d->InsertChars(d->CursorPos, hits[0].c_str());
-        } else if (!hits.empty()) {
-            std::string t;
-            for (size_t i = 0; i < hits.size() && i < 12; i++) t += (i ? "\n" : "") + hits[i];
-            if (hits.size() > 12) t += "\n...";
-            note(true, t);
+    } else if (d->EventFlag == ImGuiInputTextFlags_CallbackCompletion && g_names && g_actions) {
+        const std::string line(d->Buf, size_t(d->BufTextLen));
+        size_t cursor = 0;
+        std::string t;
+        if (!g_tabLine.empty() && line == g_tabLine && g_tab.list.size() > 1) {
+            g_tabAt = (g_tabAt + 1) % g_tab.list.size();
+            const std::string base = line.substr(0, g_tab.from);
+            t = base + g_tab.list[g_tabAt].text;
+            cursor = t.size();
+        } else {
+            g_tab = editor::suggest(line, size_t(d->CursorPos), *g_actions, *g_names);
+            g_tabAt = 0;
+            if (g_tab.list.empty()) return 0;
+            t = filled(line, g_tab, 0, &cursor);
         }
+        if (t.size() >= size_t(d->BufSize)) return 0;
+        d->DeleteChars(0, d->BufTextLen);
+        d->InsertChars(0, t.c_str());
+        d->CursorPos = int(cursor);
+        g_tabLine = t;
     }
     return 0;
 }
@@ -205,10 +231,53 @@ void colored(ImU32 c, const char* text) {
     ImGui::PopStyleColor();
 }
 
+// What fits the line so far, above it. A click takes it.
+void suggestions(const View& v, float wide) {
+    const std::string line = g_input;
+    const bool tabbing = !g_tabLine.empty() && line == g_tabLine && g_tab.list.size() > 1;
+    const editor::Suggestions s = tabbing ? g_tab : editor::suggest(line, size_t((std::max)(0, g_cursor)), *v.actions, *v.names);
+    if (s.command && *s.command->args) colored(kOn, (std::string("//") + s.command->name + " " + s.command->args).c_str());
+    if (s.list.empty()) return;
+    constexpr size_t kRows = 7;
+    const size_t first = tabbing && g_tabAt >= kRows ? g_tabAt - kRows + 1 : 0, last = (std::min)(s.list.size(), first + kRows);
+    const float high = ImGui::GetTextLineHeight() + 4 * v.scale;
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    for (size_t i = first; i < last; i++) {
+        ImGui::PushID(int(i));
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("take", ImVec2(wide, high));
+        const bool hover = ImGui::IsItemHovered(), on = tabbing && i == g_tabAt;
+        d->AddRectFilled(p, ImVec2(p.x + wide, p.y + high), hover || on ? IM_COL32(255, 255, 255, 40) : IM_COL32(0, 0, 0, 70));
+        const float fs = v.small->FontSize, y = p.y + 2 * v.scale;
+        d->PushClipRect(p, ImVec2(p.x + wide, p.y + high), true);
+        d->AddText(v.small, fs, ImVec2(p.x + 6 * v.scale, y), on ? kOn : kWhite, s.list[i].text.c_str());
+        const float w = v.small->CalcTextSizeA(fs, FLT_MAX, 0, s.list[i].text.c_str()).x;
+        d->AddText(v.small, fs, ImVec2(p.x + w + 14 * v.scale, y), kDim, s.list[i].what.c_str());
+        d->PopClipRect();
+        if (hover && ImGui::IsMouseClicked(0)) { // at the press: the line loses the keyboard with it
+            size_t cursor = 0;
+            std::string t = filled(line, s, i, &cursor);
+            if (s.list.size() > 1 && t.back() != ' ') t += ' ';
+            strncpy_s(g_input, t.c_str(), _TRUNCATE);
+            g_cursor = int(strlen(g_input));
+            g_tabLine.clear();
+            g_focus = g_toEnd = true;
+        }
+        ImGui::PopID();
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + high));
+    }
+    ImGui::Dummy(ImVec2(wide, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+    if (s.list.size() > last) ImGui::Text("Tab: next    %d more", int(s.list.size() - last));
+    else ImGui::TextUnformatted("Tab: next");
+    ImGui::PopStyleColor();
+}
+
 void commandLine(const View& v, float wide, std::vector<std::string>* out) {
-    // answers stay for a while, or as long as the line is in use
     const double now = ImGui::GetTime();
-    if (!g_log.empty() && (g_typing || now - g_log.back().at < 12.0)) {
+    if (g_typing && (g_input[0] || g_log.empty() || now - g_log.back().at > 6.0)) {
+        suggestions(v, wide);
+    } else if (!g_log.empty() && now - g_log.back().at < 12.0) { // answers stay for a while
         const float lineHigh = ImGui::GetTextLineHeightWithSpacing();
         float need = 0;
         for (const Line& l : g_log) need += ImGui::CalcTextSize(l.text.c_str(), nullptr, false, wide - 12 * v.scale).y + ImGui::GetStyle().ItemSpacing.y;
@@ -223,8 +292,10 @@ void commandLine(const View& v, float wide, std::vector<std::string>* out) {
     if (g_focus) ImGui::SetKeyboardFocusHere();
     g_focus = false;
     ImGui::SetNextItemWidth(wide);
-    if (ImGui::InputTextWithHint("##command", "//set hand    //help", g_input, sizeof(g_input),
-                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackCompletion, onEdit)) {
+    const std::string hint = std::string("Command (") + v.keys[kLine] + ")";
+    if (ImGui::InputTextWithHint("##command", hint.c_str(), g_input, sizeof(g_input),
+                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackCompletion |
+                                     ImGuiInputTextFlags_CallbackAlways, onEdit)) {
         if (g_input[0]) {
             note(true, std::string("> ") + g_input);
             if (g_history.empty() || g_history.back() != g_input) g_history.push_back(g_input);
@@ -233,9 +304,19 @@ void commandLine(const View& v, float wide, std::vector<std::string>* out) {
         }
         g_historyAt = -1;
         g_input[0] = 0;
+        g_cursor = 0;
+        g_tabLine.clear();
     }
-    g_typing = ImGui::IsItemActive();
-    if (ImGui::IsItemHovered() && !g_typing) ImGui::SetTooltip("Command line (%s). Tab completes block names, Esc leaves.", v.keys[kLine]);
+    g_typing = ImGui::IsItemActive() || g_focus;
+}
+
+// The next step, in one line.
+const char* nextStep(const View& v) {
+    if (!v.ready) return "Go back to placing blocks.";
+    if (!v.set[0] && !v.set[1]) return v.follow ? "1. Place a block in one corner." : "1. Cursor on a corner, then Pos 1.";
+    if (!v.set[0] || !v.set[1]) return v.follow ? "2. Place a block in the other corner." : "2. Cursor on the other corner, then the other Pos.";
+    if (v.copied) return "3. Fill the area, or Paste at the cursor.";
+    return v.hasBlocks ? "3. Fill, Copy or Clear the area." : "3. Fill the area.";
 }
 
 } // namespace
@@ -259,6 +340,7 @@ void toggle() { g_folded = !g_folded; g_typing = false; }
 void draw(const View& v, std::vector<std::string>* out) {
     const float s = v.scale, wide = 264 * s;
     g_names = v.names;
+    g_actions = v.actions;
     ImGui::SetNextWindowPos(ImVec2(8 * s, 30 * s), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * s);
@@ -293,6 +375,7 @@ void draw(const View& v, std::vector<std::string>* out) {
             const Tool first[] = {
                 {Icon::Corner1, "Pos 1", v.keys[kPos1], "One corner of the area, at the editor's cursor.", v.ready, v.set[0], "pos1"},
                 {Icon::Corner2, "Pos 2", v.keys[kPos2], "The other corner.", v.ready, v.set[1], "pos2"},
+                {Icon::Follow, "Auto", "", "The last two blocks you placed are the two corners.", true, v.follow, "follow"},
                 {Icon::Mode, kModes[mode], "", kModeText[mode], true, mode == 2, "mode"},
             };
             const Tool second[] = {
@@ -319,8 +402,9 @@ void draw(const View& v, std::vector<std::string>* out) {
             colored(kDim, "Block");
             ImGui::PopFont();
             colored(fits ? kOn : kBad, v.block.empty() ? "Choose a block below" : v.blockFits ? v.block.c_str() : (v.block + " (terrain)").c_str());
+            if (!v.ready || (!v.block.empty() && v.blockFits)) colored(kWhite, nextStep(v)); // the red line says it already
             rule(v, wide);
-            act(first, row(v, first, 3, wide));
+            act(first, row(v, first, 4, wide));
             rule(v, wide);
             if (act(second, row(v, second, 4, wide)) == 3) { g_shapes = !g_shapes; g_move = false; }
             if (g_shapes) {
@@ -360,8 +444,6 @@ void draw(const View& v, std::vector<std::string>* out) {
             if (v.set[0] || v.set[1]) {
                 colored(kWhite, ((v.set[0] ? "1: " + v.pos[0] : std::string("1: -")) + "    " + (v.set[1] ? "2: " + v.pos[1] : std::string("2: -"))).c_str());
                 if (!v.area.empty()) colored(kWhite, v.area.c_str());
-            } else {
-                colored(kWhite, "Put the cursor on a corner, then Pos 1");
             }
             if (v.copied) colored(kWhite, ("Copied: " + std::to_string(v.copied)).c_str());
             commandLine(v, wide, out);

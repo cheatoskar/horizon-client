@@ -316,15 +316,45 @@ uint32_t Session::type(void* i) { return field<uint32_t>(i, g_at->infoType); }
 
 uint32_t Session::blockCount() { return field<uint32_t>(challenge, g_at->challengeBlocks); }
 
+namespace {
+bool read(void* b, Block* out) {
+    void* bi = b ? field<void*>(b, kBlockInfo) : nullptr;
+    if (!bi || !placeable(field<uint32_t>(bi, g_at->infoType)) || (field<uint32_t>(b, g_at->blockFlags) & kFlagPillar)) return false;
+    *out = {b, bi, field<void*>(b, kBlockSkin), field<Coord>(b, g_at->blockCoord), field<uint32_t>(b, g_at->blockDir) & 3, field<uint32_t>(b, g_at->blockFlags)};
+    return true;
+}
+} // namespace
+
+void* Session::newest() {
+    const uint32_t n = blockCount();
+    return n ? field<void**>(challenge, g_at->challengeBlocks + 4)[n - 1] : nullptr;
+}
+
+bool Session::placedAfter(void* since, Block* out) {
+    const uint32_t n = blockCount();
+    void** list = field<void**>(challenge, g_at->challengeBlocks + 4);
+    Block best = {}, b = {};
+    bool any = false, known = false;
+    for (uint32_t i = n; i-- > 0 && n - i <= 64;) {
+        if (list[i] == since) { known = true; break; }
+        if (!read(list[i], &b)) continue;
+        // a block at the cursor is the one, others came with it
+        const bool here = same(b.at, cursor);
+        if (here && b.info == chosen) { *out = b; return true; }
+        if (!any) best = b;
+        any = true;
+    }
+    if (any && known) *out = best;
+    return any && known; // "since" is gone when it was replaced: then only the cursor tells
+}
+
 std::vector<Block> Session::blocks() {
     std::vector<Block> out;
     const uint32_t n = field<uint32_t>(challenge, g_at->challengeBlocks);
     void** list = field<void**>(challenge, g_at->challengeBlocks + 4);
     for (uint32_t i = 0; i < n; i++) {
-        void* b = list[i];
-        void* bi = b ? field<void*>(b, kBlockInfo) : nullptr;
-        if (!bi || !placeable(type(bi)) || (field<uint32_t>(b, g_at->blockFlags) & kFlagPillar)) continue;
-        out.push_back({b, bi, field<void*>(b, kBlockSkin), field<Coord>(b, g_at->blockCoord), field<uint32_t>(b, g_at->blockDir) & 3, field<uint32_t>(b, g_at->blockFlags)});
+        Block b = {};
+        if (read(list[i], &b)) out.push_back(b);
     }
     return out;
 }
@@ -352,9 +382,14 @@ void* Session::blockAt(Coord c) { return valid(c) ? game<GetBlockFn>(g_exe->getB
 
 bool Session::place(void* i, void* skin, Coord c, uint32_t d) {
     if (!valid(c)) return false;
-    FastStringInt why = {0, *game<wchar_t**>(g_exe->emptyChars)};
-    const int can = method<CanPlaceFn>(editor, g_at->canPlace)(editor, i, c, d, &why);
-    game<StringFreeFn>(g_exe->stringFree)(&why);
+    FastStringInt text = {0, *game<wchar_t**>(g_exe->emptyChars)};
+    const int can = method<CanPlaceFn>(editor, g_at->canPlace)(editor, i, c, d, &text);
+    if (!can && text.length && text.length < 200) {
+        char utf8[512] = "";
+        WideCharToMultiByte(CP_UTF8, 0, text.chars, int(text.length), utf8, sizeof(utf8) - 1, nullptr, nullptr);
+        why = utf8;
+    }
+    game<StringFreeFn>(g_exe->stringFree)(&text);
     if (!can) return false;
     return method<PlaceFn>(editor, g_at->place)(editor, i, skin, c, d, 0, 0) != nullptr;
 }

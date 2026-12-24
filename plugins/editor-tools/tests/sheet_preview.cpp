@@ -64,9 +64,10 @@ int main(int argc, char** argv) {
     ImGui_ImplWin32_Init(wnd);
     ImGui_ImplDX9_Init(dev);
     const std::vector<std::string> names = {"StadiumPlatformRoad", "StadiumRoadMain", "StadiumCircuitBase", "StadiumDirtHill"};
+    const std::vector<editor::CommandInfo> actions = {{"set", "<block>", "fills the area"}, {"replace", "[old] <new>", "swaps blocks"}, {"clear", "", "empties the area"}, {"copy", "", "remembers the area"}, {"paste", "", "copy at the cursor"}, {"undo", "[n]", "back"}, {"redo", "[n]", "forward"}, {"cut", "", "copy and clear"}, {"sphere", "<block> <radius>", "at the cursor"}, {"size", "", "of the area"}};
     static const char* const keys[sheet::kKeyCount] = {"Ctrl+F7", "Ctrl+F8", "Ctrl+F10", "Ctrl+F5", "Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+T", "Ctrl+E"};
     std::copy(keys, keys + sheet::kKeyCount, v.keys);
-    v.ready = true; v.occupied = 1; v.names = &names; v.scale = scale;
+    v.ready = true; v.occupied = 1; v.names = &names; v.actions = &actions; v.follow = true; v.scale = scale;
     v.block = "StadiumPlatformRoad"; v.blockFits = true;
     if (strcmp(scene, "empty") == 0) v.block = "";
     else {
@@ -90,9 +91,14 @@ int main(int argc, char** argv) {
                 if (step == 8) io.AddMousePosEvent(-1, -1);
             } else {
                 if (step == 0) sheet::typeCommand();
-                if (step == 4) io.AddInputCharactersUTF8(argv[arg]);
-                if (step == 6) { io.AddKeyEvent(ImGuiKey_Enter, true); }
-                if (step == 7) io.AddKeyEvent(ImGuiKey_Enter, false);
+                // a trailing # presses Tab, a trailing ! Enter
+                std::string t = argv[arg];
+                const char last = t.back();
+                if (last == '#' || last == '!') t.pop_back();
+                const ImGuiKey key = last == '#' ? ImGuiKey_Tab : ImGuiKey_Enter;
+                if (step == 4) io.AddInputCharactersUTF8(t.c_str());
+                if (step == 6 && last != t.back()) io.AddKeyEvent(key, true);
+                if (step == 7 && last != t.back()) io.AddKeyEvent(key, false);
             }
             if (++step == 12) { step = 0; arg++; }
         }

@@ -46,12 +46,16 @@ public:
     std::string name(void* info);
     uint32_t type(void* info);
     uint32_t blockCount();                     // all of them, terrain included
+    void* newest();                            // the block placed last, whatever it is; null without blocks
+    // What the player placed after "since" (the newest then). False: nothing, or not to tell.
+    bool placedAfter(void* since, Block* out);
     std::vector<Block> blocks();               // what the player placed: no terrain, clips or pillars
     // The cells a block takes at origin (the game's own rotation).
     void units(void* info, Coord origin, uint32_t dir, std::vector<Coord>* out);
     void* blockAt(Coord c);                    // the block the game keeps for this cell, terrain included
     // Like a click in the editor: only where the game allows it, roads join, pillars come by themselves.
     bool place(void* info, void* skin, Coord at, uint32_t dir);
+    std::string why;                           // what the game said when it refused, in the player's language
     // Without the game's check, into other blocks too: they stay. flags = Block::flags of the original, or 0.
     bool placeInto(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags);
     bool remove(void* node);

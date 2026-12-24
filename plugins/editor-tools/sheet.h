@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "complete.h"
 #include "imgui.h"
 
 namespace sheet {
@@ -19,15 +20,17 @@ struct View {
     std::string block;    // chosen in the editor, "" = none
     bool blockFits;       // not terrain
     size_t copied;        // blocks on the clipboard
+    bool follow;          // the positions are the last two blocks placed
     int occupied;         // 0 keep, 1 replace, 2 overlap
     const char* keys[kKeyCount];
-    const std::vector<std::string>* names; // for Tab
+    const std::vector<std::string>* names;           // for the suggestions
+    const std::vector<editor::CommandInfo>* actions;
     ImFont* text;
     ImFont* small;
     float scale;
 };
 
-// Draws it. What was clicked or typed comes back as commands ("copy", "//set hand", "mode").
+// Draws it. What was clicked or typed comes back as commands ("copy", "//set hand", "mode", "follow").
 void draw(const View& v, std::vector<std::string>* commands);
 
 void note(bool ok, const std::string& text); // an answer for the lines above the command line
