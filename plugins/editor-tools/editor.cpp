@@ -19,6 +19,9 @@ constexpr uintptr_t kIsValidCoord = 0x5aae30;     // CGameCtnChallenge::IsValidC
 constexpr uintptr_t kGetBlock = 0x5ab210;         // CGameCtnChallenge::GetBlockFromPlayField(GmNat3)
 constexpr uintptr_t kPlaceBlockSimple = 0x4aaa70; // CTrackManiaEditor::PlaceBlockSimple(GmNat3, ECardinalDir)
 constexpr uintptr_t kRemoveBlock = 0x4acb80;      // CTrackManiaEditor::RemoveBlock(CGameCtnBlock*, int)
+constexpr uintptr_t kIsOnGround = 0x5ad0a0;       // CGameCtnChallenge::IsBlockOnGround(info, GmNat3, ECardinalDir)
+constexpr uintptr_t kUnitCount = 0x6618e0;        // CGameCtnBlockInfo::GetNbBlockUnitInfos(ground)
+constexpr uintptr_t kUnitOffset = 0x661b30;       // CGameCtnBlockInfo::GetRotatedOffset(unit, ECardinalDir, ground)
 constexpr uintptr_t kEmptyChars = 0xbbf7dc;       // CFastStringBase<wchar_t>::s_EmptyChars
 constexpr uintptr_t kStringFree = 0x5f4320;       // destructor of a wide string
 
@@ -36,12 +39,17 @@ constexpr size_t kEditorBlocked = 0x47c; // not 0: ButtonUndoOnClick only shows 
 constexpr size_t kChallengeBlockInfo = 0x94;
 constexpr size_t kCursorCoord = 0x14;
 constexpr size_t kCursorDir = 0x3c;
+constexpr size_t kBlockFlags = 0x60;
+constexpr uint32_t kFlagPillar = 0x4000; // RemoveBlock takes the block on top instead
 
 struct FastStringInt { uint32_t length; wchar_t* chars; };
 
 using AutoSaveFn = void(__thiscall*)(void* app);
 using IsValidCoordFn = int(__thiscall*)(void* challenge, Coord at);
 using GetBlockFn = void*(__thiscall*)(void* challenge, Coord at);
+using IsOnGroundFn = int(__thiscall*)(void* challenge, void* info, Coord at, uint32_t dir);
+using UnitCountFn = uint32_t(__thiscall*)(void* info, int ground);
+using UnitOffsetFn = Coord*(__thiscall*)(void* info, Coord* out, uint32_t unit, uint32_t dir, int ground);
 using CanPlaceFn = int(__thiscall*)(void* editor, void* info, Coord at, uint32_t dir, FastStringInt* why);
 using PlaceFn = void(__thiscall*)(void* editor, Coord at, uint32_t dir);
 using RemoveFn = int(__thiscall*)(void* editor, void* block, int flag);
@@ -73,45 +81,61 @@ Result look(void* app, View* v) {
 
 bool valid(const View& v, Coord c) { return reinterpret_cast<IsValidCoordFn>(at(kIsValidCoord))(v.challenge, c) != 0; }
 
-Result placeRow(void* app, int count, int* placed) {
+// Where the block's cells are when it stands at origin (the game's own rotation).
+void unitsAt(const View& v, void* info, Coord origin, std::vector<Coord>& out) {
+    const int ground = reinterpret_cast<IsOnGroundFn>(at(kIsOnGround))(v.challenge, info, origin, v.dir);
+    const uint32_t n = reinterpret_cast<UnitCountFn>(at(kUnitCount))(info, ground);
+    for (uint32_t i = 0; i < n; i++) {
+        Coord o = {};
+        reinterpret_cast<UnitOffsetFn>(at(kUnitOffset))(info, &o, i, v.dir, ground);
+        out.push_back({origin.x + o.x, origin.y + o.y, origin.z + o.z});
+    }
+}
+
+bool placeAt(const View& v, void* info, Coord c) {
+    if (!valid(v, c)) return false;
+    FastStringInt why = {0, *reinterpret_cast<wchar_t**>(at(kEmptyChars))};
+    const int can = method<CanPlaceFn>(v.editor, kSlotCanPlace)(v.editor, info, c, v.dir, &why);
+    reinterpret_cast<StringFreeFn>(at(kStringFree))(&why);
+    if (!can) return false;
+    method<PlaceFn>(v.editor, kSlotPlace)(v.editor, c, v.dir);
+    return true;
+}
+
+void undoStep(void* app, const View& v) {
+    reinterpret_cast<AutoSaveFn>(at(kAutoSave))(app);
+    method<ModifiedFn>(v.editor, kSlotModified)(v.editor);
+}
+
+Result fillArea(void* app, const Box& box, int* placed) {
     View v;
     const Result r = look(app, &v);
     if (r != Result::Ok) return r;
     void* info = field<void*>(v.challenge, kChallengeBlockInfo);
     if (!info) return Result::NoBlockChosen;
-    if (!valid(v, v.at)) return Result::OutsideMap;
-    for (int i = 0; i < count; i++) {
-        Coord c = v.at;
-        c.x += static_cast<uint32_t>(i);
-        if (!valid(v, c)) break;
-        FastStringInt why = {0, *reinterpret_cast<wchar_t**>(at(kEmptyChars))};
-        const int can = method<CanPlaceFn>(v.editor, kSlotCanPlace)(v.editor, info, c, v.dir, &why);
-        reinterpret_cast<StringFreeFn>(at(kStringFree))(&why);
-        if (!can) continue;
-        method<PlaceFn>(v.editor, kSlotPlace)(v.editor, c, v.dir);
-        ++*placed;
-    }
+    if (!valid(v, box.lo) || !valid(v, box.hi)) return Result::OutsideMap;
+    if (box.cells() > kMaxCells) return Result::TooLarge;
+    *placed = fillBox(
+        box, [&](Coord c, std::vector<Coord>& out) { unitsAt(v, info, c, out); }, [&](Coord c) { return placeAt(v, info, c); });
     if (!*placed) return Result::CantPlace;
-    reinterpret_cast<AutoSaveFn>(at(kAutoSave))(app);
-    method<ModifiedFn>(v.editor, kSlotModified)(v.editor);
+    undoStep(app, v);
     return Result::Ok;
 }
 
-Result removeRow(void* app, int count, int* removed) {
+Result clearArea(void* app, const Box& box, int* removed) {
     View v;
     const Result r = look(app, &v);
     if (r != Result::Ok) return r;
-    if (!valid(v, v.at)) return Result::OutsideMap;
-    for (int i = 0; i < count; i++) {
-        Coord c = v.at;
-        c.x += static_cast<uint32_t>(i);
-        if (!valid(v, c)) break;
+    if (!valid(v, box.lo) || !valid(v, box.hi)) return Result::OutsideMap;
+    if (box.cells() > kMaxCells) return Result::TooLarge;
+    // Each cell is asked again: removing one block can take others with it.
+    forEach(box, [&](Coord c) {
         void* block = reinterpret_cast<GetBlockFn>(at(kGetBlock))(v.challenge, c);
-        if (block && method<RemoveFn>(v.editor, kSlotRemove)(v.editor, block, 1)) ++*removed;
-    }
+        if (!block || (field<uint32_t>(block, kBlockFlags) & kFlagPillar)) return;
+        if (method<RemoveFn>(v.editor, kSlotRemove)(v.editor, block, 1)) ++*removed;
+    });
     if (!*removed) return Result::NothingThere;
-    reinterpret_cast<AutoSaveFn>(at(kAutoSave))(app);
-    method<ModifiedFn>(v.editor, kSlotModified)(v.editor);
+    undoStep(app, v);
     return Result::Ok;
 }
 
@@ -122,6 +146,9 @@ constexpr Site kSites[] = {
     {kGetBlock, {0x53, 0x8b, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x8b}},
     {kPlaceBlockSimple, {0x53, 0x8b, 0x5c, 0x24, 0x0c, 0x55, 0x8b, 0x6c}},
     {kRemoveBlock, {0x6a, 0xff, 0x68, 0x26, 0xba, 0xa8, 0x00, 0x64}},
+    {kIsOnGround, {0x83, 0xec, 0x20, 0x53, 0x8b, 0x5c, 0x24, 0x28}},
+    {kUnitCount, {0x83, 0x7c, 0x24, 0x04, 0x00, 0x74, 0x0e, 0x81}},
+    {kUnitOffset, {0x8b, 0x44, 0x24, 0x08, 0x83, 0xec, 0x0c, 0x53}},
     {kStringFree, {0x56, 0x8b, 0xf1, 0x8b, 0x46, 0x04, 0x3b, 0x05}},
 };
 
@@ -134,7 +161,8 @@ const char* text(Result r) {
     case Result::NotInEditor: return "Open the track editor first";
     case Result::Busy: return "Leave the current editor mode first";
     case Result::NoBlockChosen: return "Choose a block first";
-    case Result::OutsideMap: return "The cursor is outside the map";
+    case Result::OutsideMap: return "The area is outside the map";
+    case Result::TooLarge: return "The area is too large";
     case Result::CantPlace: return "No room here";
     case Result::NothingThere: return "Nothing to remove here";
     default: return "The game refused";
@@ -162,14 +190,14 @@ Result cursor(void* app, Coord* where, uint32_t* dir) {
 }
 
 // After an exception in the game's code the map may be half changed: the caller stops for the session.
-Result place(void* app, int count, int* placed) {
+Result fill(void* app, const Box& box, int* placed) {
     *placed = 0;
-    __try { return placeRow(app, count, placed); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return fillArea(app, box, placed); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
 }
 
-Result remove(void* app, int count, int* removed) {
+Result clear(void* app, const Box& box, int* removed) {
     *removed = 0;
-    __try { return removeRow(app, count, removed); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return clearArea(app, box, removed); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
 }
 
 } // namespace editor

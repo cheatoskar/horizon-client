@@ -1,13 +1,13 @@
 {
   "id": "editor-tools",
   "name": "Editor Tools",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "dll": "editor-tools.dll",
   "games": [
     "tmnf"
   ],
   "online": "solo-only",
   "abi": 1,
-  "description": "Test: places and removes rows of blocks in the track editor.",
+  "description": "Test: fills and clears areas in the track editor.",
   "author": "cheatoskar"
 }

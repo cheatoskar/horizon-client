@@ -3,9 +3,9 @@
 #pragma once
 #include <stdint.h>
 
-namespace editor {
+#include "area.h"
 
-struct Coord { uint32_t x, y, z; }; // GmNat3, in blocks
+namespace editor {
 
 enum class Result {
     Ok,
@@ -14,6 +14,7 @@ enum class Result {
     Busy,          // the editor is in a mode where its own Undo button is blocked too
     NoBlockChosen,
     OutsideMap,
+    TooLarge,      // more than kMaxCells
     CantPlace,     // the game's own check said no for every block
     NothingThere,
     Failed,        // the game's code raised an exception
@@ -27,10 +28,10 @@ bool init(uintptr_t exeBase, uint32_t exeTimestamp);
 // Where the editor's cursor is. app = the game's CTrackMania object.
 Result cursor(void* app, Coord* at, uint32_t* dir);
 
-// count blocks from the cursor along x, the chosen block, the cursor's direction. One undo step.
-Result place(void* app, int count, int* placed);
+// Fills the area with the chosen block in the cursor's direction. One undo step.
+Result fill(void* app, const Box& box, int* placed);
 
-// The same places, emptied. One undo step.
-Result remove(void* app, int count, int* removed);
+// Removes the blocks in the area. One undo step. Pillars go with the block they carry, so nothing outside the area falls.
+Result clear(void* app, const Box& box, int* removed);
 
 } // namespace editor
