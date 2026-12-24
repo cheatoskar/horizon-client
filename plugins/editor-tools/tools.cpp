@@ -405,6 +405,45 @@ Reply command(void* app, const std::string& line) {
     return io.second;
 }
 
+namespace {
+// The blocks of the selection are only counted again when the selection or the number of blocks changed.
+void lookAt(Session& s, void* user) {
+    static Coord pos[2] = {};
+    static bool set[2] = {};
+    static uint32_t total = 0;
+    static size_t count = 0;
+    Info* out = static_cast<Info*>(user);
+    out->block = s.name(s.chosen);
+    out->blockFits = s.chosen && placeable(s.type(s.chosen));
+    if (g_names.empty()) g_names = s.names();
+    const bool both = g_state.set[0] && g_state.set[1];
+    if (!both) { set[0] = false; return; }
+    const uint32_t now = s.blockCount();
+    if (!set[0] || !same(pos[0], g_state.pos[0]) || !same(pos[1], g_state.pos[1]) || now != total) {
+        const Command none;
+        Job j{s, none, bad("")};
+        count = j.touching(boxCells(s.size, Box(g_state.pos[0], g_state.pos[1]), Shape::Box)).size();
+        pos[0] = g_state.pos[0]; pos[1] = g_state.pos[1];
+        set[0] = true;
+        total = now;
+    }
+    const Box b(g_state.pos[0], g_state.pos[1]);
+    out->blocks = count;
+    out->area = str(b.hi.x - b.lo.x + 1) + " x " + str(b.hi.y - b.lo.y + 1) + " x " + str(b.hi.z - b.lo.z + 1) + " cells, " + plural(count, "block");
+}
+} // namespace
+
+Info info(void* app) {
+    Info i = {};
+    if (g_state.broken) return i;
+    const Result r = run(app, lookAt, &i);
+    i.ready = r == Result::Ok;
+    i.open = r == Result::Ok || r == Result::Busy;
+    i.copied = g_clip.pieces.size();
+    if (r == Result::Failed) g_state.broken = true;
+    return i;
+}
+
 void newMap() {
     g_state.set[0] = g_state.set[1] = false;
     g_names.clear();

@@ -1,7 +1,7 @@
 {
   "id": "editor-tools",
   "name": "Editor Tools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "dll": "editor-tools.dll",
   "games": [
     "tmnf",
@@ -11,5 +11,5 @@
   "abi": 1,
   "description": "Test: select, fill, copy and move blocks in the track editor.",
   "author": "cheatoskar",
-  "ui": { "min_w": 360, "min_h": 360, "pref_w": 460, "pref_h": 620 }
+  "ui": { "min_w": 360, "min_h": 240, "pref_w": 420, "pref_h": 420 }
 }

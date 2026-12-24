@@ -45,6 +45,7 @@ public:
     void* info(size_t nameIndex);              // loads it when needed, may be null
     std::string name(void* info);
     uint32_t type(void* info);
+    uint32_t blockCount();                     // all of them, terrain included
     std::vector<Block> blocks();               // what the player placed: no terrain, clips or pillars
     // The cells a block takes at origin (the game's own rotation).
     void units(void* info, Coord origin, uint32_t dir, std::vector<Coord>* out);

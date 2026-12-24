@@ -276,6 +276,8 @@ std::string Session::name(void* i) {
 
 uint32_t Session::type(void* i) { return field<uint32_t>(i, kInfoType); }
 
+uint32_t Session::blockCount() { return field<uint32_t>(challenge, kChallengeBlocks); }
+
 std::vector<Block> Session::blocks() {
     std::vector<Block> out;
     const uint32_t n = field<uint32_t>(challenge, kChallengeBlocks);
