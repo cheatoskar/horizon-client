@@ -1,4 +1,4 @@
-// The map editor of TMNF, TMLoader and TMUF, as far as this plugin needs it.
+// The map editor of TMNF, TMUF, Nations ESWC, Sunrise and Original, as far as this plugin needs it.
 // Everything here is read from the exes themselves, nothing taken from other mods.
 #pragma once
 #include <stdint.h>

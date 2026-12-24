@@ -103,7 +103,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.2.0", HORIZON_GAME_FOREVER, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.3.0", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 

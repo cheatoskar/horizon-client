@@ -14,8 +14,41 @@ namespace {
 
 constexpr uintptr_t kLinkBase = 0x400000;
 
-// One row per exe, link addresses. The members and vtable slots below are the same in both.
+// Where things are in the game's objects. The older games were built by another compiler: other places, and undo is one
+// function of the app instead of two buttons of the editor. Everything else works the same way in all five games.
+struct Layout {
+    bool old;
+    // vtable slots, in bytes
+    size_t modified;    // editor: PlayfieldModified()
+    size_t canPlace;    // editor: CanPlaceBlock(info, GmNat3, dir, CFastStringInt&)
+    size_t place;       // editor: PlaceBlock(info, skin, GmNat3, dir, variant, flag)
+    size_t remove;      // editor: RemoveBlock(block, 1)
+    size_t showBlocks;  // app: UpdateBlockMobils()
+    size_t treeUpdate;  // the frame's tree, called with 0 after UpdateBox
+    size_t mobilShow, mobilHide; // the frame's mobil
+    // members
+    size_t appEditor;
+    size_t editorChallenge, editorCursor;
+    size_t editorFrame, editorFrameMobil; // CGameOutlineBox, colour at +0x30
+    size_t editorBlocked;   // Forever: not 0: ButtonUndoOnClick only shows a hint. Old: the mode, undo works in 4 and 5
+    size_t challengeBlocks; // {count, blocks}
+    size_t challengeCollection, challengeBlockInfo, challengeSize;
+    size_t collectionArticles; // {count, articles}
+    size_t infoType;
+    size_t blockCoord, blockDir;
+    size_t blockFlags;      // 0..5 variant, 12 on the ground, 13 the flag, 14 pillar
+    size_t mobilItem, itemTree, treeRoot; // CSceneMobil::GetTree
+};
+constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
+                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64};
+constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64};
+constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68}; // Original too
+
+// One row per exe, link addresses.
 struct Exe {
+    const Layout* layout;
     uint32_t timestamp;
     // The two editors a player builds maps in. Catalog (what TMLoader's exe opens) derives from Free, same slots.
     // Puzzle, Simple and Terrain place blocks by other rules: left alone.
@@ -28,56 +61,40 @@ struct Exe {
     uintptr_t isOnGround;   // CGameCtnChallenge::IsBlockOnGround(info, GmNat3, ECardinalDir)
     uintptr_t unitCount;    // CGameCtnBlockInfo::GetNbBlockUnitInfos(ground)
     uintptr_t unitOffset;   // CGameCtnBlockInfo::GetRotatedOffset(unit, ECardinalDir, ground)
-    uintptr_t getInfo;      // CGameCtnCollection::GetBlockInfo(index)
+    uintptr_t getInfo;      // CGameCtnCollection::GetBlockInfo(index); old: CGameCtnArticle::GetNod(0)
     uintptr_t idString;     // CMwId::GetString()
-    uintptr_t undo, redo;   // CTrackManiaEditor::ButtonUndoOnClick(), ButtonRedoOnClick()
+    uintptr_t undo, redo;   // CTrackManiaEditor::ButtonUndoOnClick(), ButtonRedoOnClick(); old: the app's undo(int), 0
     uintptr_t updateBox;    // CGameOutlineBox::UpdateBox(CFastBuffer<ulong>&, GmNat3&)
     uintptr_t stringFree;   // destructor of a wide string
     uintptr_t emptyChars;   // CFastStringBase<wchar_t>::s_EmptyChars
     uint32_t autoSaveHandler, removeHandler, createHandler; // the address these functions push first
+    uint32_t oldHash;       // old: FNV-1a over the first 20 bytes of every function of the row, instead of the handlers
 };
 constexpr Exe kExes[] = {
     // TMNF 2.11.26 and TMLoader 2.12.0
-    {0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
-     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3},
+    {&kForever, 0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
+     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0},
     // TMUF 2.11.26
-    {0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
-     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3},
+    {&kForever, 0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
+     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0},
+    // Nations ESWC, Sunrise, Original (the 4 GB flag doesn't matter). RemoveBlock is called through the vtable.
+    {&kEswc, 0x5ce7272f, 0xaf1560, 0xaefb20, 0x732e60, 0x733b80, 0x733da0, 0x6f9df0, 0x75cab0, 0x735a70, 0x6e4f50, 0x6e50a0, 0x7ac4a0, 0x4940b0,
+     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0x4689811d},
+    {&kSunrise, 0x5cc8f0cf, 0xa4c5c8, 0xa4aaf8, 0x827890, 0x82cb30, 0x82cd50, 0x810fd0, 0x8507c0, 0x82e970, 0x7facd0, 0x7fae20, 0x89aaa0, 0x43e6d0,
+     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0xe0104dca},
+    {&kSunrise, 0x5d337477, 0xa482c8, 0xa467f8, 0x825d60, 0x82aeb0, 0x82b0d0, 0x80f4d0, 0x84eb90, 0x82ccf0, 0x7f9220, 0x7f9370, 0x898ea0, 0x43e8b0,
+     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xa3b8c38a},
 };
 
-// vtable slots
-constexpr size_t kSlotModified = 0xb4 / 4;    // editor: PlayfieldModified()
-constexpr size_t kSlotCanPlace = 0xe8 / 4;    // editor: CanPlaceBlock(info, GmNat3, dir, CFastStringInt&)
-constexpr size_t kSlotPlace = 0x10c / 4;      // editor: PlaceBlock(info, skin, GmNat3, dir, variant, flag)
-constexpr size_t kSlotRemove = 0x114 / 4;     // editor: RemoveBlock(block, 1)
-constexpr size_t kSlotShowBlocks = 0x98 / 4;  // app: UpdateBlockMobils()
-constexpr size_t kSlotTreeUpdate = 0xbc / 4;  // the frame's tree, called with 0 after UpdateBox
-constexpr size_t kSlotMobilShow = 0x100 / 4;  // the frame's mobil
-constexpr size_t kSlotMobilHide = 0x104 / 4;
-
-// members
-constexpr size_t kAppEditor = 0x414;
-constexpr size_t kEditorChallenge = 0x20;
-constexpr size_t kEditorCursor = 0xbc;
-constexpr size_t kEditorFrame = 0x3fc;       // CGameOutlineBox, colour at +0x30
-constexpr size_t kEditorFrameMobil = 0x400;
-constexpr size_t kEditorBlocked = 0x47c;     // not 0: ButtonUndoOnClick only shows a hint
-constexpr size_t kChallengeBlocks = 0x54;    // {count, blocks}
-constexpr size_t kChallengeCollection = 0x90;
-constexpr size_t kChallengeBlockInfo = 0x94;
-constexpr size_t kChallengeSize = 0xa8;
-constexpr size_t kCollectionArticles = 0x50; // {count, articles}
+// the same everywhere
 constexpr size_t kArticleId = 0x18;
 constexpr size_t kInfoId = 0x24;
-constexpr size_t kInfoType = 0x7c;
 constexpr size_t kCursorCoord = 0x14;
 constexpr size_t kCursorDir = 0x3c;
 constexpr size_t kBlockSkin = 0x20;
 constexpr size_t kBlockInfo = 0x24;
-constexpr size_t kBlockCoord = 0x48;
-constexpr size_t kBlockDir = 0x54;
-constexpr size_t kBlockFlags = 0x60;         // 0..5 variant, 12 on the ground, 13 the flag, 14 pillar
 constexpr uint32_t kFlagPillar = 0x4000;     // RemoveBlock takes the block on top instead
+constexpr size_t kOldEditorUndo = 0x94;      // what the older editors note before undo (1) and redo (0)
 
 struct FastStringInt { uint32_t length; wchar_t* chars; };
 struct FastBuffer { uint32_t count; void* data; uint32_t capacity; };
@@ -96,35 +113,38 @@ using PlaceFn = void*(__thiscall*)(void* editor, void* info, void* skin, Coord a
 using RemoveFn = int(__thiscall*)(void* editor, void* block, int flag);
 using StringFreeFn = void(__thiscall*)(FastStringInt* s);
 using UpdateBoxFn = void(__thiscall*)(void* frame, FastBuffer* cells, Coord* size);
-using WithZeroFn = void(__thiscall*)(void* self, int zero);
+using WithIntFn = void(__thiscall*)(void* self, int value);
+using GetNodFn = void*(__thiscall*)(void* article, int flag);
 
 uintptr_t g_base = 0;        // where the exe really is (TMLoader's moves)
 const Exe* g_exe = nullptr; // nullptr = not usable
+const Layout* g_at = &kForever;
 
 uintptr_t at(uintptr_t link) { return g_base + (link - kLinkBase); }
 template <class T> T game(uintptr_t link) { return reinterpret_cast<T>(at(link)); }
 template <class T> T& field(void* p, size_t off) { return *reinterpret_cast<T*>(static_cast<uint8_t*>(p) + off); }
-template <class T> T method(void* obj, size_t slot) { return reinterpret_cast<T>((*reinterpret_cast<uintptr_t**>(obj))[slot]); }
+template <class T> T method(void* obj, size_t slot) { return reinterpret_cast<T>((*reinterpret_cast<uintptr_t**>(obj))[slot / 4]); }
 
 Session g_look = {};
 
 Result look(void* app, Session* s) {
     if (!g_exe) return Result::WrongExe;
     if (!app) return Result::NotInEditor;
-    void* ed = field<void*>(app, kAppEditor);
+    void* ed = field<void*>(app, g_at->appEditor);
     if (!ed) return Result::NotInEditor;
     const uintptr_t vtable = field<uintptr_t>(ed, 0);
     if (vtable != at(g_exe->freeEditorVtable) && vtable != at(g_exe->catalogEditorVtable)) return Result::NotInEditor;
-    void* cursor = field<void*>(ed, kEditorCursor);
+    void* cursor = field<void*>(ed, g_at->editorCursor);
     s->app = app;
     s->editor = ed;
-    s->challenge = field<void*>(ed, kEditorChallenge);
+    s->challenge = field<void*>(ed, g_at->editorChallenge);
     if (!s->challenge || !cursor) return Result::NotInEditor;
     s->cursor = field<Coord>(cursor, kCursorCoord);
     s->dir = field<uint32_t>(cursor, kCursorDir) & 3;
-    s->size = field<Coord>(s->challenge, kChallengeSize);
-    s->chosen = field<void*>(s->challenge, kChallengeBlockInfo);
-    if (field<int>(ed, kEditorBlocked)) return Result::Busy;
+    s->size = field<Coord>(s->challenge, g_at->challengeSize);
+    s->chosen = field<void*>(s->challenge, g_at->challengeBlockInfo);
+    const int mode = field<int>(ed, g_at->editorBlocked);
+    if (g_at->old ? mode != 4 && mode != 5 : mode != 0) return Result::Busy;
     return s->size.x && s->size.x <= 255 && s->size.y && s->size.y <= 255 && s->size.z && s->size.z <= 255 ? Result::Ok : Result::Failed;
 }
 
@@ -135,10 +155,16 @@ Result runInside(void* app, Action action, void* user) {
     return r;
 }
 
-Result press(void* app, uintptr_t button) {
+Result press(void* app, bool back) {
     Session s = {};
     const Result r = look(app, &s);
-    if (r == Result::Ok) game<AppFn>(button)(s.editor);
+    if (r != Result::Ok) return r;
+    if (g_at->old) {
+        field<int>(s.editor, kOldEditorUndo) = back;
+        game<WithIntFn>(g_exe->undo)(app, back);
+    } else {
+        game<AppFn>(back ? g_exe->undo : g_exe->redo)(s.editor);
+    }
     return r;
 }
 
@@ -151,11 +177,11 @@ uintptr_t* g_original = nullptr;
 
 void hideFrame(void* mobil) {
     if (g_table && field<uintptr_t*>(mobil, 0) == g_table + 1) field<uintptr_t*>(mobil, 0) = g_original;
-    method<AppFn>(mobil, kSlotMobilHide)(mobil);
+    method<AppFn>(mobil, g_at->mobilHide)(mobil);
 }
 
 void keepFrame(void* mobil) {
-    method<AppFn>(mobil, kSlotMobilShow)(mobil);
+    method<AppFn>(mobil, g_at->mobilShow)(mobil);
     uintptr_t* table = field<uintptr_t*>(mobil, 0);
     if (!g_table) {
         auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
@@ -164,7 +190,7 @@ void keepFrame(void* mobil) {
         memcpy(t, table - 1, (kTableSlots + 1) * sizeof(uintptr_t));
         uint8_t* nothing = page + 2048;
         *nothing = 0xc3; // ret
-        t[1 + kSlotMobilHide] = reinterpret_cast<uintptr_t>(nothing);
+        t[1 + g_at->mobilHide / 4] = reinterpret_cast<uintptr_t>(nothing);
         DWORD old = 0;
         if (!VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &old)) return;
         g_original = table;
@@ -177,8 +203,8 @@ bool showFrame(void* app, const Cells* cells) {
     Session s = {};
     const Result r = look(app, &s);
     if (r != Result::Ok && !(r == Result::Busy && !cells)) return r != Result::Failed; // hiding also works while busy
-    void* frame = field<void*>(s.editor, kEditorFrame);
-    void* mobil = field<void*>(s.editor, kEditorFrameMobil);
+    void* frame = field<void*>(s.editor, g_at->editorFrame);
+    void* mobil = field<void*>(s.editor, g_at->editorFrameMobil);
     if (!frame || !mobil) return false;
     if (!cells || cells->size().x != s.size.x || cells->size().y != s.size.y || cells->size().z != s.size.z) {
         hideFrame(mobil);
@@ -195,8 +221,8 @@ bool showFrame(void* app, const Cells* cells) {
     memcpy(&field<float>(frame, 0x30), kColour, sizeof(kColour));
     game<UpdateBoxFn>(g_exe->updateBox)(frame, &b, &size);
     // CSceneMobil::GetTree, inlined
-    void* tree = field<void*>(field<void*>(field<void*>(mobil, 0x28), 0x14), 0x64);
-    method<WithZeroFn>(tree, kSlotTreeUpdate)(tree, 0);
+    void* tree = field<void*>(field<void*>(field<void*>(mobil, g_at->mobilItem), g_at->itemTree), g_at->treeRoot);
+    method<WithIntFn>(tree, g_at->treeUpdate)(tree, 0);
     keepFrame(mobil);
     return true;
 }
@@ -211,7 +237,17 @@ bool startsWithHandler(uintptr_t link, uint32_t handler) {
 
 bool startsWith(uintptr_t link, const uint8_t (&want)[8]) { return memcmp(reinterpret_cast<const void*>(at(link)), want, sizeof(want)) == 0; }
 
+bool matchesOld(const Exe& e) {
+    if (g_base != kLinkBase) return false; // these exes are never moved
+    uint32_t h = 0x811c9dc5;
+    for (uintptr_t f : {e.autoSave, e.undo, e.isValidCoord, e.getBlock, e.createBlock, e.removeBlock, e.isOnGround, e.unitCount, e.unitOffset, e.getInfo,
+                        e.idString, e.updateBox, e.stringFree})
+        for (int i = 0; i < 20; i++) h = (h ^ reinterpret_cast<const uint8_t*>(f)[i]) * 0x01000193;
+    return h == e.oldHash;
+}
+
 bool matches(const Exe& e) {
+    if (e.layout->old) return matchesOld(e);
     return startsWithHandler(e.autoSave, e.autoSaveHandler) && startsWithHandler(e.removeBlock, e.removeHandler) &&
            startsWithHandler(e.createBlock, e.createHandler) &&
            startsWith(e.isValidCoord, {0x8b, 0x44, 0x24, 0x04, 0x3b, 0x81, 0xa8, 0x00}) &&
@@ -245,17 +281,17 @@ bool init(uintptr_t exeBase, uint32_t exeTimestamp) {
     if (!exeBase) return false;
     __try {
         for (const Exe& e : kExes)
-            if (e.timestamp == exeTimestamp && matches(e)) g_exe = &e;
+            if (e.timestamp == exeTimestamp && matches(e)) { g_exe = &e; g_at = e.layout; }
     } __except (EXCEPTION_EXECUTE_HANDLER) { g_exe = nullptr; }
     return g_exe != nullptr;
 }
 
 std::vector<std::string> Session::names() {
     std::vector<std::string> out;
-    void* collection = field<void*>(challenge, kChallengeCollection);
+    void* collection = field<void*>(challenge, g_at->challengeCollection);
     if (!collection) return out;
-    const uint32_t n = field<uint32_t>(collection, kCollectionArticles);
-    void** articles = field<void**>(collection, kCollectionArticles + 4);
+    const uint32_t n = field<uint32_t>(collection, g_at->collectionArticles);
+    void** articles = field<void**>(collection, g_at->collectionArticles + 4);
     for (uint32_t i = 0; i < n; i++) { // an entry for each article: the index is the game's
         const char* s = articles[i] ? game<IdStringFn>(g_exe->idString)(&field<uint32_t>(articles[i], kArticleId)) : nullptr;
         out.push_back(s ? s : "");
@@ -264,9 +300,11 @@ std::vector<std::string> Session::names() {
 }
 
 void* Session::info(size_t nameIndex) {
-    void* collection = field<void*>(challenge, kChallengeCollection);
-    if (!collection || nameIndex >= field<uint32_t>(collection, kCollectionArticles)) return nullptr;
-    return game<GetInfoFn>(g_exe->getInfo)(collection, static_cast<uint32_t>(nameIndex));
+    void* collection = field<void*>(challenge, g_at->challengeCollection);
+    if (!collection || nameIndex >= field<uint32_t>(collection, g_at->collectionArticles)) return nullptr;
+    if (!g_at->old) return game<GetInfoFn>(g_exe->getInfo)(collection, static_cast<uint32_t>(nameIndex));
+    void* article = field<void**>(collection, g_at->collectionArticles + 4)[nameIndex];
+    return article ? game<GetNodFn>(g_exe->getInfo)(article, 0) : nullptr;
 }
 
 std::string Session::name(void* i) {
@@ -274,19 +312,19 @@ std::string Session::name(void* i) {
     return s ? s : "";
 }
 
-uint32_t Session::type(void* i) { return field<uint32_t>(i, kInfoType); }
+uint32_t Session::type(void* i) { return field<uint32_t>(i, g_at->infoType); }
 
-uint32_t Session::blockCount() { return field<uint32_t>(challenge, kChallengeBlocks); }
+uint32_t Session::blockCount() { return field<uint32_t>(challenge, g_at->challengeBlocks); }
 
 std::vector<Block> Session::blocks() {
     std::vector<Block> out;
-    const uint32_t n = field<uint32_t>(challenge, kChallengeBlocks);
-    void** list = field<void**>(challenge, kChallengeBlocks + 4);
+    const uint32_t n = field<uint32_t>(challenge, g_at->challengeBlocks);
+    void** list = field<void**>(challenge, g_at->challengeBlocks + 4);
     for (uint32_t i = 0; i < n; i++) {
         void* b = list[i];
         void* bi = b ? field<void*>(b, kBlockInfo) : nullptr;
-        if (!bi || !placeable(type(bi)) || (field<uint32_t>(b, kBlockFlags) & kFlagPillar)) continue;
-        out.push_back({b, bi, field<void*>(b, kBlockSkin), field<Coord>(b, kBlockCoord), field<uint32_t>(b, kBlockDir) & 3, field<uint32_t>(b, kBlockFlags)});
+        if (!bi || !placeable(type(bi)) || (field<uint32_t>(b, g_at->blockFlags) & kFlagPillar)) continue;
+        out.push_back({b, bi, field<void*>(b, kBlockSkin), field<Coord>(b, g_at->blockCoord), field<uint32_t>(b, g_at->blockDir) & 3, field<uint32_t>(b, g_at->blockFlags)});
     }
     return out;
 }
@@ -315,10 +353,10 @@ void* Session::blockAt(Coord c) { return valid(c) ? game<GetBlockFn>(g_exe->getB
 bool Session::place(void* i, void* skin, Coord c, uint32_t d) {
     if (!valid(c)) return false;
     FastStringInt why = {0, *game<wchar_t**>(g_exe->emptyChars)};
-    const int can = method<CanPlaceFn>(editor, kSlotCanPlace)(editor, i, c, d, &why);
+    const int can = method<CanPlaceFn>(editor, g_at->canPlace)(editor, i, c, d, &why);
     game<StringFreeFn>(g_exe->stringFree)(&why);
     if (!can) return false;
-    return method<PlaceFn>(editor, kSlotPlace)(editor, i, skin, c, d, 0, 0) != nullptr;
+    return method<PlaceFn>(editor, g_at->place)(editor, i, skin, c, d, 0, 0) != nullptr;
 }
 
 bool Session::placeInto(void* i, void* skin, Coord c, uint32_t d, uint32_t flags) {
@@ -331,24 +369,24 @@ bool Session::placeInto(void* i, void* skin, Coord c, uint32_t d, uint32_t flags
     return game<CreateBlockFn>(g_exe->createBlock)(challenge, i, c, d, flags & 0x3f, ground(i, c, d), (flags >> 13) & 1, skin) != nullptr;
 }
 
-bool Session::remove(void* node) { return method<RemoveFn>(editor, kSlotRemove)(editor, node, 1) != 0; }
+bool Session::remove(void* node) { return method<RemoveFn>(editor, g_at->remove)(editor, node, 1) != 0; }
 
 void Session::keep(void* skin) { if (skin) field<uint32_t>(skin, 4)++; } // CMwNod::MwAddRef
 
 void Session::finish() {
     game<AppFn>(g_exe->autoSave)(app);
-    method<AppFn>(editor, kSlotModified)(editor);
-    method<AppFn>(app, kSlotShowBlocks)(app);
+    method<AppFn>(editor, g_at->modified)(editor);
+    method<AppFn>(app, g_at->showBlocks)(app);
 }
 
 Result run(void* app, Action action, void* user) {
     __try { return runInside(app, action, user); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
 }
 Result undo(void* app) {
-    __try { return press(app, g_exe ? g_exe->undo : 0); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return press(app, true); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
 }
 Result redo(void* app) {
-    __try { return press(app, g_exe ? g_exe->redo : 0); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
+    __try { return press(app, false); } __except (EXCEPTION_EXECUTE_HANDLER) { return Result::Failed; }
 }
 bool outline(void* app, const Cells* cells) {
     __try { return showFrame(app, cells); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }

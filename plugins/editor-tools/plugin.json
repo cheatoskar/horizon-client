@@ -1,9 +1,12 @@
 {
   "id": "editor-tools",
   "name": "Editor Tools",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dll": "editor-tools.dll",
   "games": [
+    "eswc",
+    "sunrise",
+    "original",
     "tmnf",
     "tmuf"
   ],
