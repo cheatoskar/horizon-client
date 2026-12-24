@@ -1,48 +1,77 @@
-// Checks area.h without the game: a grid that refuses occupied cells plays the map.
-#include <stdio.h>
-
+// Tests for area.h without the game: shapes, mixes, names, commands, turning.
 #include "../area.h"
+
+#include <math.h>
+#include <stdio.h>
 
 using namespace editor;
 
-static int g_bad = 0;
+static int g_failed = 0;
 static void check(bool ok, const char* what) {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) g_bad++;
+    if (!ok) g_failed++;
 }
-
-// A w x h x d block. Returns blocks placed; count[] says how often each cell was used.
-static int run(Coord a, Coord b, uint32_t w, uint32_t h, uint32_t d, std::vector<int>& count, Coord refused = {99, 99, 99}) {
-    count.assign(32 * 32 * 32, 0);
-    auto units = [&](Coord o, std::vector<Coord>& out) {
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t z = 0; z < d; z++)
-                for (uint32_t x = 0; x < w; x++) out.push_back({o.x + x, o.y + y, o.z + z});
-    };
-    return fillBox(Box(a, b), units, [&](Coord o) {
-        if (same(o, refused)) return false;
-        std::vector<Coord> cells;
-        units(o, cells);
-        for (Coord c : cells) count[c.y * 1024 + c.z * 32 + c.x]++;
-        return true;
-    });
-}
-static int used(const std::vector<int>& c) { int n = 0; for (int v : c) n += v != 0; return n; }
-static int most(const std::vector<int>& c) { return *std::max_element(c.begin(), c.end()); }
+static const Coord kMap = {32, 32, 32};
 
 int main() {
-    std::vector<int> c;
-    check(run({5, 1, 5}, {5, 1, 5}, 1, 1, 1, c) == 1, "one cell");
-    check(run({9, 1, 7}, {5, 1, 3}, 1, 1, 1, c) == 25 && used(c) == 25 && most(c) == 1, "corners in any order: 5 x 5");
-    check(run({1, 1, 1}, {4, 3, 2}, 1, 1, 1, c) == 24, "several levels");
-    check(run({1, 1, 1}, {4, 1, 4}, 2, 1, 2, c) == 4 && used(c) == 16 && most(c) == 1, "2 x 2 block in 4 x 4: no overlap");
-    check(run({1, 1, 1}, {5, 1, 5}, 2, 1, 2, c) == 4 && used(c) == 16 && most(c) == 1, "2 x 2 block in 5 x 5: nothing sticks out");
-    check(run({1, 1, 1}, {1, 1, 1}, 2, 1, 1, c) == 0, "block wider than the area: nothing");
-    check(run({1, 1, 1}, {3, 1, 3}, 1, 4, 1, c) == 9 && most(c) == 1, "higher block on one level");
-    check(run({1, 1, 1}, {1, 6, 1}, 1, 2, 1, c) == 3 && most(c) == 1, "higher blocks stacked");
-    check(run({1, 1, 1}, {3, 1, 3}, 1, 1, 1, c, {2, 1, 2}) == 8, "one refused cell is left out");
-    check(Box({0, 0, 0}, {31, 31, 31}).cells() == 32768 && Box({0, 0, 0}, {31, 31, 31}).cells() > kMaxCells, "whole map is too large");
-    check(Box({0, 0, 0}, {0xffffffff, 0, 0}).cells() > kMaxCells, "no overflow in the size");
-    printf(g_bad ? "%d FAILED\n" : "all good\n", g_bad);
-    return g_bad != 0;
+    std::string why;
+    // areas
+    check(Box({4, 1, 9}, {0, 1, 5}).cells() == 25 && Box({0, 0, 0}, {0xffffffff, 0, 0}).cells() == 0x100000000ull, "size of a box, no overflow");
+    const Box b({2, 1, 2}, {6, 4, 6});
+    check(boxCells(kMap, b, Shape::Box).count() == 100, "box 5 x 4 x 5");
+    check(boxCells(kMap, b, Shape::Walls).count() == 64, "walls");
+    check(boxCells(kMap, b, Shape::Shell).count() == 82, "shell");
+    check(boxCells(kMap, Box({30, 0, 30}, {40, 0, 40}), Shape::Box).count() == 4, "cut off at the map's edge");
+    uint32_t level = 0;
+    bool rising = true;
+    boxCells(kMap, b, Shape::Box).each([&](Coord c) { rising &= c.y >= level; level = c.y; });
+    check(rising, "bottom level first");
+    // round shapes
+    const Coord m = {16, 10, 16};
+    check(roundCells(kMap, m, Shape::Sphere, 0, 1).count() == 1, "sphere of one cell");
+    check(roundCells(kMap, m, Shape::Sphere, 1, 1).count() == 19, "sphere, radius 1");
+    const Cells full = roundCells(kMap, m, Shape::Sphere, 5, 1), hollow = roundCells(kMap, m, Shape::HollowSphere, 5, 1);
+    check(full.has(m) && !hollow.has(m) && hollow.count() < full.count() && hollow.has({21, 10, 16}) && !full.has({22, 10, 16}), "hollow sphere");
+    check(roundCells(kMap, m, Shape::Cylinder, 2, 3).count() == 63, "cylinder");
+    check(roundCells(kMap, m, Shape::HollowCylinder, 2, 3).count() == 36, "tube");
+    check(roundCells(kMap, m, Shape::Pyramid, 3, 0).count() == 25 + 9 + 1, "pyramid");
+    check(roundCells(kMap, {0, 0, 0}, Shape::Sphere, 3, 1).count() > 0 && !roundCells(kMap, {0, 0, 0}, Shape::Sphere, 3, 1).has({31, 0, 0}), "sphere in the corner");
+    check(lineCells(kMap, {1, 1, 1}, {5, 1, 1}).count() == 5 && lineCells(kMap, {3, 3, 3}, {3, 3, 3}).count() == 1 && lineCells(kMap, {9, 1, 1}, {1, 9, 5}).has({9, 1, 1}), "line");
+    // directions
+    Offset o = {};
+    check(parseDirection("", 1, &o) && o.x == -1 && parseDirection("Up", 1, &o) && o.y == 1 && !parseDirection("x", 0, &o), "directions");
+    bool turns = true;
+    for (uint32_t d = 0; d < 4; d++) { // turning the direction's own step gives the next direction
+        const Offset s = step(d), t = {turn(s, 1).x, 0, turn(s, 1).z}, n = step(d + 1);
+        turns &= t.x == n.x && t.z == n.z;
+    }
+    check(turns, "turning goes north, east, south, west");
+    Offset c = {1, 2, 4};
+    int w = 3, d = 5;
+    for (int i = 0; i < 4; i++) { c = turn(c, d); std::swap(w, d); check(c.x >= 0 && c.x < w && c.z >= 0 && c.z < d, "a turned cell stays in the area"); }
+    check(c.x == 1 && c.y == 2 && c.z == 4, "four turns: back again");
+    // mixes
+    std::vector<MixItem> mix;
+    check(parseMix("70%RoadMain, 30%air", &mix, &why) && mix.size() == 2 && mix[0].weight == 70 && mix[1].name == "air", "mix with percentages");
+    check(parseMix("hand:r,Platform:e", &mix, &why) && mix[0].dir == kRandomDir && mix[1].dir == 1 && mix[0].weight == 1, "mix with directions");
+    check(!parseMix("", &mix, &why) && !parseMix("a,,b", &mix, &why) && !parseMix("x%a", &mix, &why) && !parseMix("0%a", &mix, &why) && !parseMix("a:q", &mix, &why) && !parseMix("nan%a", &mix, &why), "wrong mixes");
+    parseMix("70%A,30%B", &mix, &why);
+    Random r = {12345};
+    int first = 0;
+    for (int i = 0; i < 10000; i++) first += pick(mix, r.next()) == 0;
+    check(abs(first - 7000) < 200 && pick(mix, 0) == 0 && pick(mix, 0xffffffff) == 1, "percentages come out");
+    // names
+    const std::vector<std::string> names = {"StadiumRoadMain", "StadiumRoadMainTurbo", "StadiumPlatformRoad", "StadiumPool"};
+    check(findName(names, "stadiumroadmain", &why) == 0 && findName(names, "RoadMain", &why) == 0 && findName(names, "pool", &why) == 3, "names, short and whole");
+    check(findName(names, "road", &why) == -1 && why.find("3 blocks match") == 0 && findName(names, "nope", &why) == -1, "unclear names are not guessed");
+    // commands
+    Command cmd;
+    check(parseCommand("//SET 50%A, 50%B", &cmd) && cmd.name == "set" && cmd.args.size() == 1 && cmd.args[0] == "50%A,50%B", "command with a mix");
+    check(parseCommand("  sphere hand 5 ", &cmd) && cmd.name == "sphere" && cmd.args.size() == 2 && !parseCommand("//", &cmd) && !parseCommand("", &cmd), "command without slashes, empty ones");
+    int n = 0;
+    Coord at = {};
+    check(parseInt("-3", -5, 5, &n) && n == -3 && !parseInt("6", -5, 5, &n) && !parseInt("3x", 0, 9, &n) && !parseInt("", 0, 9, &n), "numbers");
+    check(parseCoord("12,1,20", &at) && at.x == 12 && at.z == 20 && !parseCoord("1,2", &at) && !parseCoord("1,2,3,4", &at) && !parseCoord("a,2,3", &at), "coordinates");
+    printf(g_failed ? "%d FAILED\n" : "all good\n", g_failed);
+    return g_failed ? 1 : 0;
 }
