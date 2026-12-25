@@ -81,6 +81,18 @@
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.5/Horizon-Client-0.4.5-TMLoader.zip",
           "hash_sha256": "d0155a94f0717d69a71bae6e171b6e9ed8132494ac282d0d409f09d61946d7f8",
           "changelog": "Horizon Client 0.4.5: player and map names with Greek, Cyrillic, Hebrew, Thai, kana and fancy letters no longer draw as ?, the search bar leaves with the list when a map loads, WR Hunter and Horizon Scripts know the map after being switched off and on, the first-start screen fits small windows, widgets no longer take the fullscreen menu's clicks. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.5"
+        },
+        "0.4.6": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.6/Horizon-Client-0.4.6-TMLoader.zip",
+          "hash_sha256": "32428480d62b8fb7a082bb9141e83c1f47bf1ffe5d3602f3a692b27dfdb3c90d",
+          "changelog": "Horizon Client 0.4.6: new plugin Editor Tools (mark, copy, move, mirror and fill blocks in the track editor; off until you switch it on), Input Display hidden while you build in the track editor, Horizon Performance needs less memory. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.6"
         }
       }
     }
