@@ -9,6 +9,8 @@
 
 #include "horizon_plugin.h"
 
+struct IDirect3DDevice9;
+
 namespace horizon {
 
 constexpr const char* kHostVersion = "0.4.5";
