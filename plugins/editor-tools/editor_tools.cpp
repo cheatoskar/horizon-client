@@ -76,7 +76,7 @@ void execute(const std::string& line, bool toast) {
     sheet::note(r.ok, r.text);
     std::string oneLine = r.text.substr(0, 300);
     std::replace(oneLine.begin(), oneLine.end(), '\n', ' ');
-    g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s -> %s", line.c_str(), oneLine.c_str());
+    g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s -> %s%s", line.c_str(), oneLine.c_str(), editor::rendererFound() ? "" : " (renderer not found)");
     if (!toast) return;
     HorizonToast t = {};
     t.size = sizeof(t);
