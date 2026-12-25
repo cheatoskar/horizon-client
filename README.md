@@ -24,10 +24,6 @@ Version 0.4.6. MIT licence. Built with [Claude Code](https://claude.com/claude-c
 
 *Legacy Randomizer: random map challenges with maps from TrackMania Exchange.*
 
-![The Input Display styles](docs/images/input-display.png)
-
-*Input Display: Bars, Arrows, Wheel, Minimal and Controller, on screen in a race (top) and with the menu open (bottom). Preview render on a stand-in picture, not a game capture.*
-
 ---
 
 ## TM Horizon family
