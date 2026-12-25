@@ -146,6 +146,7 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
     }
     // Forever: installed when the game's device exists (Competition Patch is known by then)
     if (adapter->directInputBlock() == GameAdapter::InputBlock::Full) dinputInstall();
+    diagInstall(s.game.game == HORIZON_GAME_ESWC || s.game.game == HORIZON_GAME_ORIGINAL || s.game.game == HORIZON_GAME_SUNRISE);
     overlayCreateContext();
     d3dInstall();
     bridgeStart();

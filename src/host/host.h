@@ -260,6 +260,10 @@ bool installInlineHook(InlineHook& h, void* detour);
 bool writePointer(void** slot, void* value);
 bool readPointer(const void* address, void** out);
 void describeAddress(const void* address, char* out, size_t size);
+// diag.cpp: what a report needs when memory runs out (log only)
+void diagInstall(bool oldGame);
+void diagDevice(IDirect3DDevice9* dev); // the game's device, once
+void diagFrame(IDirect3DDevice9* dev);  // its thread, every frame
 bool patchImport(HMODULE module, const char* dll, const char* function, void* replacement, void** originalOut);
 
 // ------------------------------------------------------------------ online fix, ESWC, Original, Sunrise (onlinefix.cpp)

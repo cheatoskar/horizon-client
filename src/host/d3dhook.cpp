@@ -91,6 +91,7 @@ HRESULT APIENTRY presentDetour(IDirect3DDevice9* dev, const RECT* src, const REC
     t_inPresent++;
     if (dev == g_game) {
         InterlockedIncrement(&g_presentsReached);
+        diagFrame(dev);
         // A plugin that throws is caught where it is called and switched off alone. An exception that
         // still gets here is the host's: close the menu, hand the input back, keep going. Three times:
         // the Horizon UI stays off until the next start (the game keeps running with its input).
@@ -183,6 +184,7 @@ HRESULT APIENTRY createDeviceDetour(IDirect3D9* self, UINT adapter, D3DDEVTYPE t
         g_game = *out;
         g_window = window ? window : params->hDeviceWindow;
         hookDevice(*out);
+        diagDevice(*out);
         overlayDeviceCreated(*out, g_window, params);
         pluginsDeviceCreated(*out, params);
         if (!first) HLOG("d3d: the game made a new device: hooks moved to it");
