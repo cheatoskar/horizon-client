@@ -44,6 +44,8 @@ LONG g_tableCount = 0;
 volatile LONG g_blockedKeys = 0;  // keyboard reads held back
 volatile LONG g_blockedMouse = 0; // mouse reads held back (never in keyboard-only mode)
 ClickGate g_clicks;               // the left button alone, while a plugin has it
+CtrlGate g_ctrlKeys;              // a plugin's Ctrl shortcuts, while its tools show
+bool ctrlDown() { return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0; }
 bool g_installed = false;
 volatile LONG g_holdDik = -1;
 
@@ -110,6 +112,7 @@ void handOver() {
     InterlockedExchange(&g_blockedKeys, 0);
     InterlockedExchange(&g_blockedMouse, 0);
     g_clicks.set(false);
+    g_ctrlKeys.clear();
     InterlockedExchange(&g_holdDik, -1);
     int restored = 0, kept = 0;
     for (LONG i = 0; i < g_tableCount; i++) {
@@ -139,6 +142,7 @@ HRESULT STDMETHODCALLTYPE getStateDetour(IDirectInputDevice8W* dev, DWORD size, 
     if (kind == 3) return hr;
     const bool blocked = (kind == 1 ? g_blockedKeys : g_blockedMouse) != 0;
     if (kind == 2) g_clicks.filterState(static_cast<BYTE*>(data), size);
+    else g_ctrlKeys.filterState(static_cast<BYTE*>(data), size, ctrlDown());
     if (!blocked && kind == 1 && g_holdDik >= 0 && size == 256) static_cast<BYTE*>(data)[g_holdDik] = 0;
     g_gate.filterState(kind == 1 ? InputGate::kKeyboard : InputGate::kMouse, blocked, static_cast<BYTE*>(data), size);
     return hr;
@@ -160,6 +164,7 @@ HRESULT STDMETHODCALLTYPE getDataDetour(IDirectInputDevice8W* dev, DWORD objSize
         return hr;
     }
     if (kind == 2) g_clicks.filter(data, objSize, inOut);
+    else g_ctrlKeys.filter(data, objSize, inOut, ctrlDown());
     if (blocked) {
         // read and dropped (nothing piles up for after the menu), except the key-up of a key the game holds:
         // without it the key stays down in the game (a car steering on after the menu closed)
@@ -266,12 +271,27 @@ void dinputSetBlocked(bool keyboard, bool mouse, bool clicks) {
 bool dinputBlocked() { return g_blockedKeys != 0 || g_blockedMouse != 0; }
 bool dinputMouseBlocked() { return g_blockedMouse != 0; }
 
+// The place of a key on this keyboard, -1 for none.
+static LONG dikOf(unsigned vk) {
+    const UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    if (!sc) return -1;
+    // without the prefix these are the keys of the number pad
+    const bool extended = (sc & 0xff00) != 0 || (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE;
+    return static_cast<LONG>((sc & 0xff) | (extended ? 0x80 : 0));
+}
+
 void dinputHoldUntilReleased(int vk) {
     if (g_cp.seen()) return;
-    const UINT sc = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC_EX);
-    if (!sc) return;
-    const LONG dik = static_cast<LONG>((sc & 0xff) | ((sc & 0xff00) ? 0x80 : 0));
-    InterlockedExchange(&g_holdDik, dik);
+    const LONG dik = dikOf(static_cast<unsigned>(vk));
+    if (dik >= 0) InterlockedExchange(&g_holdDik, dik);
+}
+
+void dinputSetCtrlKeys(const std::vector<unsigned>& vks) {
+    static std::vector<unsigned> last;
+    if (g_cp.seen() || vks == last) return;
+    last = vks;
+    g_ctrlKeys.clear();
+    for (const unsigned vk : vks) g_ctrlKeys.set(static_cast<int>(dikOf(vk)), true);
 }
 
 } // namespace horizon

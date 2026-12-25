@@ -363,13 +363,19 @@ void Job::run() {
         if (!selection(&b)) return;
         fill(lineCells(s.size, g_state.pos[0], g_state.pos[1]), arg(0));
     } else if (c == "sphere" || c == "hsphere" || c == "cyl" || c == "hcyl" || c == "pyramid" || c == "hpyramid") {
+        // around the block placed last: on the way to the sheet the mouse takes the cursor along
+        const bool atCursor = !g_hasLast || (!cmd.args.empty() && cmd.args.back() == "cursor");
+        const size_t words = cmd.args.size() - (!cmd.args.empty() && cmd.args.back() == "cursor");
         int height = 1;
-        if (!parseInt(arg(1), 1, 64, &n) || (cmd.args.size() > 2 && !parseInt(arg(2), 1, 255, &height))) {
-            reply = bad("//" + c + " <block> <radius>" + (c == "cyl" || c == "hcyl" ? " [height]" : ""));
+        if (words < 2 || !parseInt(arg(1), 1, 64, &n) || (words > 2 && !parseInt(arg(2), 1, 255, &height))) {
+            reply = bad("//" + c + " <block> <radius>" + (c == "cyl" || c == "hcyl" ? " [height]" : "") + " [cursor]");
             return;
         }
+        const Coord center = atCursor ? s.cursor : g_last;
+        if (!inMap(center)) { reply = bad("Outside the map"); return; }
         const Shape shape = c == "sphere" ? Shape::Sphere : c == "hsphere" ? Shape::HollowSphere : c == "cyl" ? Shape::Cylinder : c == "hcyl" ? Shape::HollowCylinder : c == "pyramid" ? Shape::Pyramid : Shape::HollowPyramid;
-        fill(roundCells(s.size, s.cursor, shape, n, height), arg(0));
+        fill(roundCells(s.size, center, shape, n, height), arg(0));
+        if (reply.ok) reply.text += (atCursor ? "\nAt the cursor: " : "\nAt your last block: ") + str(center);
     } else if (c == "replace") {
         if (!selection(&b)) return;
         std::vector<MixItem> mix;
@@ -527,12 +533,12 @@ const std::vector<editor::CommandInfo>& commandList() {
         {"line", "<block>", "pos 1 to pos 2"},
         {"move", "[n] [dir]", "moves the blocks"},
         {"stack", "[n] [dir]", "repeats the blocks"},
-        {"sphere", "<block> <radius>", "at the cursor"},
-        {"hsphere", "<block> <radius>", "hollow"},
-        {"cyl", "<block> <radius> [height]", "at the cursor"},
-        {"hcyl", "<block> <radius> [height]", "hollow"},
-        {"pyramid", "<block> <size>", "at the cursor"},
-        {"hpyramid", "<block> <size>", "hollow"},
+        {"sphere", "<block> <radius> [cursor]", "at your last block"},
+        {"hsphere", "<block> <radius> [cursor]", "hollow"},
+        {"cyl", "<block> <radius> [height] [cursor]", "at your last block"},
+        {"hcyl", "<block> <radius> [height] [cursor]", "hollow"},
+        {"pyramid", "<block> <size> [cursor]", "at your last block"},
+        {"hpyramid", "<block> <size> [cursor]", "hollow"},
         {"pos1", "[last]", "first corner"},
         {"pos2", "[last]", "other corner"},
         {"desel", "", "forgets the area"},
@@ -665,6 +671,7 @@ Info info(void* app) {
     i.ready = r == Result::Ok;
     i.open = r == Result::Ok || r == Result::Busy;
     i.copied = g_clip.pieces.size();
+    if (g_hasLast) i.last = str(g_last);
     if (g_state.mouse == Mouse::Paste) { i.fit = g_preview.fit; i.replace = g_preview.replace; i.out = g_preview.out; }
     if (r == Result::Failed) g_state.broken = true;
     return i;

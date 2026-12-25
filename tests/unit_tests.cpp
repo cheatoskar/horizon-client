@@ -1263,6 +1263,37 @@ static void testClickGate() {
     CHECK(read({{12, 0}}) == "12-");
 }
 
+// A plugin's Ctrl shortcut stays away from the game, the key alone does not.
+static void testCtrlGate() {
+    CtrlGate g;
+    const DWORD kX = 0x2D, kC = 0x2E;
+    g.set(int(kX), true);
+    auto read = [&](std::initializer_list<std::pair<DWORD, DWORD>> evs, bool ctrl) {
+        GateEvent e[8] = {};
+        DWORD n = 0;
+        for (const auto& v : evs) { e[n].dwOfs = v.first; e[n].dwData = v.second; n++; }
+        g.filter(e, sizeof(GateEvent), &n, ctrl);
+        std::string t;
+        for (DWORD i = 0; i < n; i++) t += std::to_string(e[i].dwOfs) + (e[i].dwData & 0x80 ? "+" : "-");
+        return t;
+    };
+    auto state = [&](bool x, bool c, bool ctrl) {
+        BYTE s[256] = {};
+        s[kX] = x ? 0x80 : 0;
+        s[kC] = c ? 0x80 : 0;
+        g.filterState(s, sizeof(s), ctrl);
+        return std::string(s[kX] ? "x" : "") + (s[kC] ? "c" : "");
+    };
+    CHECK(read({{kX, 0x80}, {kX, 0}}, false) == "45+45-");
+    CHECK(read({{kX, 0x80}, {kC, 0x80}}, true) == "46+");
+    CHECK(read({{kX, 0}, {kC, 0}}, false) == "46-"); // Ctrl was let go first: the release stays away with its press
+    CHECK(state(true, true, false) == "xc" && state(true, false, true) == "x"); // held before Ctrl: still held
+    CHECK(state(false, false, true).empty() && state(true, true, true) == "c");
+    CHECK(state(true, false, false).empty() && state(false, false, false).empty() && state(true, false, false) == "x");
+    g.clear();
+    CHECK(read({{kX, 0x80}}, true) == "45+");
+}
+
 static void testInputGate() {
     const int K = InputGate::kKeyboard, M = InputGate::kMouse;
     const DWORD kRight = 0xCD, kUp = 0xC8, kButton0 = InputGate::kMouseButton0;
@@ -3296,6 +3327,7 @@ int main() {
     testListTables();
     testGhostDecisions();
     testClickGate();
+    testCtrlGate();
     testInputGate();
     testCursorSlotCheck();
     testKeyMsgGate();

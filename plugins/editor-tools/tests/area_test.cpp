@@ -100,7 +100,7 @@ int main() {
     check(parseInt("-3", -5, 5, &n) && n == -3 && !parseInt("6", -5, 5, &n) && !parseInt("3x", 0, 9, &n) && !parseInt("", 0, 9, &n), "numbers");
     check(parseCoord("12,1,20", &at) && at.x == 12 && at.z == 20 && !parseCoord("1,2", &at) && !parseCoord("1,2,3,4", &at) && !parseCoord("a,2,3", &at), "coordinates");
     // suggestions
-    const std::vector<CommandInfo> cmds = {{"set", "<block>", "a"}, {"replace", "[old] <new>", "b"}, {"sphere", "<block> <radius>", "c"}, {"move", "[n] [dir]", "d"}, {"copy", "", "e"}};
+    const std::vector<CommandInfo> cmds = {{"set", "<block>", "a"}, {"replace", "[old] <new>", "b"}, {"sphere", "<block> <radius> [cursor]", "c"}, {"move", "[n] [dir]", "d"}, {"copy", "", "e"}};
     const std::vector<std::string> blocks = {"StadiumRoadMain", "StadiumRoadDirt", "StadiumPlatformRoad"};
     auto ask = [&](const char* line) { return suggest(line, std::string(line).size(), cmds, blocks); };
     Suggestions g = ask("//s");
@@ -116,6 +116,7 @@ int main() {
     check(ask("//sphere hand ").list.empty() && ask("//sphere hand ").command, "nothing for a number, but the command is known");
     g = ask("//replace RoadMain a");
     check(!g.list.empty() && g.list[0].text == "air" && g.from == 19 && !g.more, "second word of replace");
+    check(ask("//sphere hand 5 ").list.size() == 1 && ask("//sphere hand 5 c").list[0].text == "cursor", "the cursor instead of the last block");
     check(ask("//move 3 no").list.size() == 1 && ask("//move 3 no").list[0].text == "north", "directions");
     check(ask("//nonsense x").list.empty(), "nothing for an unknown command");
     printf(g_failed ? "%d FAILED\n" : "all good\n", g_failed);

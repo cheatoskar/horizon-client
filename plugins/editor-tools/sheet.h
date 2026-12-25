@@ -20,6 +20,7 @@ struct View {
     std::string block;    // chosen in the editor, "" = none
     bool blockFits;       // not terrain
     size_t copied;        // blocks on the clipboard
+    std::string last;     // where the last block was placed, "" = none yet
     int mouse;            // a click on the map: 0 the editor's, 1 first corner, 2 other corner, 3 sets the copy
     size_t fit, replace, out; // of the copy at the cursor, with mouse 3
     int occupied;         // 0 keep, 1 replace, 2 overlap

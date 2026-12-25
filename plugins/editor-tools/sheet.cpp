@@ -425,10 +425,13 @@ void draw(const View& v, std::vector<std::string>* out) {
                 static const char* const kRound[3] = {"Sphere", "Cylinder", "Pyramid"};
                 const int a = words(v, kArea, 2, wide, both && fits);
                 if (a >= 0) out->push_back(a ? "outline hand" : "walls hand");
-                const int r = words(v, kRound, 3, wide, v.ready && fits);
+                const int r = words(v, kRound, 3, wide, v.ready && fits && !v.last.empty());
                 const std::string size = std::to_string(g_radius);
                 if (r >= 0) out->push_back(r == 0 ? "sphere hand " + size : r == 1 ? "cyl hand " + size + " " + size : "pyramid hand " + size);
                 number(v, "Radius", &g_radius, 1, 16);
+                ImGui::PushFont(v.small);
+                colored(kDim, v.last.empty() ? "Round shapes: place a block in the middle first." : ("Round shapes: around your last block, " + v.last).c_str());
+                ImGui::PopFont();
             }
             rule(v, wide);
             if (act(third, row(v, third, 4, wide)) == 3) { g_move = !g_move; g_shapes = false; }

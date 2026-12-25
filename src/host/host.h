@@ -180,6 +180,7 @@ int hotkeyAdd(const std::string& owner, const std::string& ownerName, const std:
 std::string hotkeyText(int handle);
 bool hotkeyRebind(int handle, const std::string& text);
 void hotkeysPoll(bool foreground, bool typing, bool menuOpen); // fires callbacks
+std::vector<unsigned> hotkeysWithCtrl(); // the keys (virtual-key codes) of the plugins' Ctrl shortcuts
 void hotkeysRemoveOwner(const std::string& owner);
 struct HotkeyRow {
     int handle;
@@ -243,6 +244,7 @@ bool inputHandsOff();
 void dinputSetBlocked(bool keyboard, bool mouse, bool clicks = false); // clicks: only the left mouse button
 bool dinputBlocked();
 bool dinputMouseBlocked();
+void dinputSetCtrlKeys(const std::vector<unsigned>& vks); // the game doesn't get these while Ctrl is down; empty: gets all
 void dinputHoldUntilReleased(int vk); // keeps one key away from the game until it is released
 
 // ------------------------------------------------------------------ helpers (inlinehook.cpp)

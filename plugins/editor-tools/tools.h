@@ -40,6 +40,7 @@ struct Info {
     std::string area;     // "11 x 6 x 5 cells, 14 blocks"
     size_t blocks;        // in the selection
     size_t copied;
+    std::string last;     // where the player placed the last block, "" = none yet
     size_t fit, replace, out; // while pasting: blocks that go in, those of them that take the place of others, left out
     bool moved;           // the cursor went on while the mouse is taken: the frame has to follow (showSelection)
 };

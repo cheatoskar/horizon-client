@@ -68,6 +68,8 @@ Suggestions suggest(const std::string& line, size_t cursor, const std::vector<Co
             }
     } else if (kind == "last") {
         if (starts("last", line.substr(from, cursor - from))) s.list.push_back({"last", "the block placed last"});
+    } else if (kind == "cursor") {
+        if (starts("cursor", line.substr(from, cursor - from))) s.list.push_back({"cursor", "not the last block"});
     } else if (kind == "dir" || kind == "n") {
         static const char* const kDirections[][2] = {{"north", ""}, {"east", ""}, {"south", ""}, {"west", ""}, {"up", ""}, {"down", ""}};
         const std::string word = line.substr(from, cursor - from);

@@ -1281,6 +1281,7 @@ void overlayFrame(void* device) {
         // the UI is off after repeated errors; game work and plugin events above keep running
         g_uiLive = false;
         dinputSetBlocked(false, false);
+        dinputSetCtrlKeys({});
         setCursorHeld(false);
         return;
     }
@@ -1317,6 +1318,7 @@ void overlayFrame(void* device) {
     if (captureActive()) {
         g_uiLive = false;
         dinputSetBlocked(false, false);
+        dinputSetCtrlKeys({});
         setCursorHeld(false);
         g_barShown = false;
         g_panelsShown = false;
@@ -1339,6 +1341,7 @@ void overlayFrame(void* device) {
     const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts || searchBar;
     // a plugin's own window over the game (the track editor's tools): Horizon's pointer only while it is over it
     g_pluginInput = need && !pluginCapture && !g_menu && (hostFlagsAll() & HORIZON_HOST_FLAG_INPUT) != 0;
+    dinputSetCtrlKeys(g_pluginInput && game().directInputBlock() != GameAdapter::InputBlock::None ? hotkeysWithCtrl() : std::vector<unsigned>());
     g_pluginClicks = g_pluginInput && (hostFlagsAll() & HORIZON_HOST_FLAG_CLICKS) != 0;
     const bool toolHover = g_pluginInput && ImGui::GetIO().WantCaptureMouse;
     // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
@@ -1469,6 +1472,7 @@ void overlayAfterFault(bool giveUp) {
     g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = g_pluginInput = g_pluginClicks = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
+    dinputSetCtrlKeys({});
     setCursorHeld(false);
     if (giveUp) g_uiOff = true;
     if (g_ctx) {
