@@ -41,7 +41,7 @@ STANDALONE = os.path.join(DIST, "standalone")
 STANDALONE_NAMES = {"controller-hotplug": "Controller-Hotplug"}
 # the modules players get; anything else in the build folders stays out of the zips
 SHIP = ["eswc-autosave", "controller-hotplug", "game-settings", "input-display", "wr-hunter", "tmx-browser", "tmx-upload",
-        "performance", "scripts"]
+        "performance", "scripts", "editor-tools"]
 # developer tools: only with --dev (a dev build for my own tests, never in a release)
 DEV_ONLY = ["node-explorer"]
 # module groups and first-start defaults (packaging\modules.json + its icons), next to host.dll

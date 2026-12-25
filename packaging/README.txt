@@ -41,7 +41,7 @@ Safety
   - Maps are only started from the main menu, never online.
 
 Modules (switch them on and off in the menu; not every module runs on every game)
-  Autosave & Login-Fix, Controller hot-plug, Input Display, WR Hunter,
+  Autosave & Login-Fix, Controller hot-plug, Input Display, Editor Tools, WR Hunter,
   TMX Browser, TMX Upload, Horizon Performance, Horizon Scripts, Node Explorer
 
 Licences of the code Horizon uses: THIRD-PARTY.txt

@@ -107,7 +107,7 @@ struct Key { const char* id; const char* name; const char* key; const char* comm
 // In the order of sheet::KeyId. Ctrl+F6, Ctrl+F9 and Ctrl+F11 belong to TMVS and Horizon.
 constexpr Key kKeys[sheet::kKeyCount] = {
     {"corner-a", "Position 1", "Ctrl+F7", "pos1"}, {"corner-b", "Position 2", "Ctrl+F8", "pos2"},
-    {"fill", "Fill", "Ctrl+F10", "fill"},          {"clear", "Clear", "Ctrl+Del", "clear"},
+    {"fill", "Fill", "Ctrl+F", "fill"},            {"clear", "Clear", "Ctrl+Del", "clear"},
     {"undo", "Undo", "Ctrl+Z", "undo"},            {"redo", "Redo", "Ctrl+Y", "redo"},
     {"cut", "Cut", "Ctrl+X", "cut"},               {"copy", "Copy", "Ctrl+C", "copy"},
     {"paste", "Paste", "Ctrl+V", "hang-key"},
@@ -163,8 +163,8 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.6", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
-    "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.7", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    "cheatoskar", "Mark, copy, move, mirror and fill blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 
 HORIZON_EXPORT const HorizonPluginInfo* HORIZON_CALL HorizonPlugin_Info(void) { return &kInfo; }
