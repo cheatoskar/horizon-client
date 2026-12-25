@@ -60,7 +60,15 @@ void execute(const std::string& line, bool toast) {
     if (line == "frame") { tools::showSelection(app(), true); return; }
     using tools::Mouse;
     const Mouse mouse = tools::state().mouse;
-    if (line == "mark") { tools::mouse(app(), mouse == Mouse::First || mouse == Mouse::Second ? Mouse::Editor : Mouse::First); return; }
+    if (line == "mark") {
+        sheet::unfold(); // it says what to click
+        const tools::Info i = tools::info(app());
+        const char* why = i.ready ? nullptr : editor::text(i.open ? editor::Result::Busy : editor::Result::NotInEditor);
+        tools::mouse(app(), mouse == Mouse::First || mouse == Mouse::Second ? Mouse::Editor : Mouse::First);
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "mark -> %s%s%s", tools::state().mouse == Mouse::First ? "click two corners" : "off", why ? ", but: " : "", why ? why : "");
+        if (why) sheet::note(false, why);
+        return;
+    }
     // the button hangs the copy at the cursor and takes it off again, the key sets it the second time
     if (line == "hang" || (line == "hang-key" && mouse != Mouse::Paste)) { tools::mouse(app(), mouse == Mouse::Paste ? Mouse::Editor : Mouse::Paste); return; }
     const tools::Reply r = line == "hang-key" || line == "down" ? tools::click(app(), true) : line == "up" ? tools::click(app(), false) : tools::command(app(), line);
@@ -89,7 +97,11 @@ void queue(const std::string& line) {
 }
 
 void HORIZON_CALL onLine(void*) { if (g_host && allowed()) sheet::typeCommand(); }
-void HORIZON_CALL onShow(void*) { if (g_host && allowed()) sheet::toggle(); }
+void HORIZON_CALL onShow(void*) { if (g_host && allowed()) {
+        const bool open = sheet::toggle();
+        g_host->log(g_host->plugin, HORIZON_LOG_INFO, "tools %s with the key", open ? "opened" : "folded");
+    }
+}
 
 struct Key { const char* id; const char* name; const char* key; const char* command; };
 // In the order of sheet::KeyId. Ctrl+F6, Ctrl+F9 and Ctrl+F11 belong to TMVS and Horizon.
@@ -145,7 +157,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.3", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.4", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 
@@ -176,7 +188,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_SetEnabled(int32_t enabled) {
 // Not at MAP_LOADED: the game's undo loads the map again. Positions outside a smaller map are dropped when used.
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
     if (!e || !g_host) return;
-    if (e->type == HORIZON_EVENT_MENU_ENTERED) tools::newMap();
+    if (e->type == HORIZON_EVENT_MENU_ENTERED) { tools::newMap(); sheet::unfold(); }
     // no frame while the map is driven
     if (e->type == HORIZON_EVENT_GAME_STATE && g_supported) tools::showSelection(app(), g_host->get_game_state() == HORIZON_STATE_EDITOR);
 }

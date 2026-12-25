@@ -347,7 +347,8 @@ void note(bool ok, const std::string& text) {
 }
 
 void typeCommand() { g_folded = false; g_focus = true; }
-void toggle() { g_folded = !g_folded; g_typing = false; }
+bool toggle() { g_folded = !g_folded; g_typing = false; return !g_folded; }
+void unfold() { g_folded = false; }
 
 void draw(const View& v, std::vector<std::string>* out) {
     const float s = v.scale, wide = 264 * s;
@@ -374,11 +375,13 @@ void draw(const View& v, std::vector<std::string>* out) {
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing;
     if (ImGui::Begin("Editor Tools###hz-editor-tools", nullptr, flags)) {
         if (g_folded) {
-            if (ImGui::InvisibleButton("open", ImVec2(24 * s, 24 * s))) g_folded = false;
+            const float label = ImGui::CalcTextSize("Tools").x;
+            if (ImGui::InvisibleButton("open", ImVec2(30 * s + label, 24 * s))) g_folded = false;
             const bool hover = ImGui::IsItemHovered();
             if (hover) ImGui::SetTooltip("Editor Tools (%s)", v.keys[kShow]);
             const ImVec2 p = ImGui::GetItemRectMin();
             icon(ImGui::GetWindowDrawList(), Icon::Fill, ImVec2(p.x + 2 * s, p.y + 2 * s), 20 * s, hover ? kWhite : kInk);
+            ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 27 * s, p.y + (24 * s - ImGui::GetTextLineHeight()) / 2), kWhite, "Tools");
         } else {
             const bool both = v.ready && v.set[0] && v.set[1], blocks = both && v.hasBlocks, pasting = v.mouse == 3, fits = !v.block.empty() && v.blockFits;
             static const char* const kModes[3] = {"Keep", "Replace", "Overlap"};

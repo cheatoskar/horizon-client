@@ -37,6 +37,7 @@ void draw(const View& v, std::vector<std::string>* commands);
 
 void note(bool ok, const std::string& text); // an answer for the lines above the command line
 void typeCommand();                          // the command line gets the keyboard
-void toggle();                               // folded to a small tab and back
+bool toggle();                               // folded to a small tab and back; true: open now
+void unfold();
 
 } // namespace sheet
