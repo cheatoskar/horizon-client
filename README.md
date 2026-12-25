@@ -4,7 +4,7 @@
 
 One menu for all modules, a slim bar at the top screen edge, widgets you can move, hotkeys with conflict display, one log per start, and a small C plugin ABI so mods stop fighting over Direct3D and game hooks. It is the in-game part of the [TM Horizon](https://github.com/cheatoskar/tm-horizon) launcher, but it works on its own.
 
-Version 0.4.5. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
+Version 0.4.6. MIT licence. Built with [Claude Code](https://claude.com/claude-code).
 
 **[Download the latest release](https://github.com/cheatoskar/horizon-client/releases/latest)** · [Install](#install) · [Modules](#modules) · [Games](#features-per-game) · [Controls](#controls) · [Safety rules](#safety-rules) · [Compatibility](#compatibility) · [Known issues](#known-issues) · [Build](#how-it-is-built) · [TM Horizon family](#tm-horizon-family)
 
@@ -53,7 +53,7 @@ TMNF/TMUF = TrackMania Nations/United Forever, ESWC = TrackMania Nations ESWC, T
 
 ## Supported exes
 
-Only these exes. Any other exe: the host stays off and writes why into its log. No StarForce versions.
+Only these exes. ESWC, Sunrise and Original also with the large address flag set (4 GB of memory, one bit in the file header). Any other exe: the host stays off and writes why into its log. No StarForce versions.
 
 | Game | Exe | SHA-256 | Loaded by |
 |---|---|---|---|
@@ -110,6 +110,7 @@ A module is a plugin DLL with its own page in the menu, its own switch and its k
 | **TMX Upload** | Offers the replays you drive to an uploader on the same PC (TM Horizon or the browser extension of the 100% TMX mod), after you press Allow in the game. Sends nothing on its own. [docs](docs/plugins/tmx-upload.md) | all five | once paired with TM Horizon |
 | **WR Hunter** | Splits at every checkpoint against your PB and a target (TMX record, race ghost or a replay file), gold sectors, sum of best, history per map. Checkpoints blue (faster) and red (slower). [docs](docs/plugins/wr-hunter.md) | all five | no |
 | **Input Display** | Steering, gas, brake, speed, gear and RPM on screen, in five styles: Bars, Arrows, Wheel, Minimal, Controller. [docs](docs/plugins/input-display.md) | all five | no |
+| **Editor Tools** | For the track editor: mark an area with two clicks, then cut, copy, paste with a preview, move, turn, mirror or fill it, with undo. Shapes and a command line too. Only in the editor, never online. [docs](docs/plugins/editor-tools.md) | all five | no |
 | **Horizon Performance** | Frame times (game, Present, limiter), Direct3D 9 call counts, benchmark (`Ctrl+Shift+B`), frame limiter, hang log. Presets Smooth, Low latency, Custom. [docs](docs/performance.md) | all five | no |
 | **Horizon Scripts** | Runs AngelScript scripts from `horizon\scripts` with a read-only API. Comes with two widgets, Clock and Map Info. [docs](docs/scripting.md) | all five | no |
 

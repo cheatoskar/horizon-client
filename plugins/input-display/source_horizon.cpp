@@ -146,6 +146,25 @@ public:
         g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
         out->inRace = g_reader->run().race;
         out->car = g_reader->car();
+        // A solo race with a car stays under the track editor all the time: there only a test drive counts. The older
+        // games call it running (state 1) while I build. The race's own status decides (CGameRace::SetStatus: 0 the car
+        // drives, else finished, quit, reset or not started): race +0x50 in Forever, +0x14 in the older games.
+        const bool editor = g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_EDITOR;
+        static const HorizonGameInfo* info = g_host->game_info ? g_host->game_info() : nullptr;
+        const uint32_t game = info ? info->game : 0;
+        const int at = game & HORIZON_GAME_FOREVER ? 0x50 : game & HORIZON_GAME_LEGACY ? 0x14 : -1;
+        uint32_t status = 0;
+        if (editor && race && at >= 0) g_mem.get(reinterpret_cast<uintptr_t>(race) + at, &status);
+        const int state = g_reader->run().state;
+        const bool building = editor && (state != 1 || status != 0);
+        if (building) out->car = ck::Car();
+        static int logged = -1;
+        const int now = building ? 1 : editor ? 2 : 0;
+        if (logged != now) {
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s (race state %d, status %u)",
+                        building ? "track editor, no test drive: hidden" : editor ? "track editor, test drive: shown" : "shown while a car drives", state, status);
+            logged = now;
+        }
         // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
         // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
         out->fromReplay = false;

@@ -429,6 +429,14 @@ void hotkeysPoll(bool foreground, bool typing, bool menuIsOpen) {
     for (const auto& f : fire) f.cb(f.user); // outside the lock: callbacks may register or rebind
 }
 
+std::vector<unsigned> hotkeysWithCtrl() {
+    std::lock_guard<std::recursive_mutex> lock(g_keysMutex);
+    std::vector<unsigned> out;
+    for (const auto& e : g_keys.entries())
+        if (!e.key.empty() && e.key.ctrl && !e.key.alt && e.key.vk < 256) out.push_back(e.key.vk);
+    return out;
+}
+
 void hotkeysKeyMessage(UINT msg, WPARAM vk, LPARAM lparam) {
     if (vk >= 256 || !navKey(static_cast<unsigned>(vk))) return;
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) g_fromPad[vk] = (lparam & (1 << 24)) == 0; // not extended = number pad

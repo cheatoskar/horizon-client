@@ -24,6 +24,7 @@ const G = {
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
   gauge: '<path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>',
   code: '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>',
+  area: '<path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M12 7.2l4.4 2.4v4.8L12 16.8l-4.4-2.4V9.6z"/><path d="M7.6 9.6L12 12l4.4-2.4"/><path d="M12 12v4.8"/>',
   tree: '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V9"/><path d="M12 12v3"/>',
 };
 const ICONS = [
@@ -36,6 +37,7 @@ const ICONS = [
   { id: 'tmx-upload', g: 'upload', c: { main: '#14b8a6', base: '#0c6b62', ink: '#ffffff' } },
   { id: 'performance', g: 'gauge', c: { main: '#8b5cf6', base: '#4c1d95', ink: '#ffffff' } },
   { id: 'scripts', g: 'code', c: { main: '#6366f1', base: '#312e81', ink: '#ffffff' } },
+  { id: 'editor-tools', g: 'area', c: { main: '#84cc16', base: '#4d7c0f', ink: '#1a2e05' } },
   { id: 'node-explorer', g: 'tree', c: { main: '#64748b', base: '#334155', ink: '#ffffff' } },
 ];
 

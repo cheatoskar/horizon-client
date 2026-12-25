@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.6 (2026-12-25)
+
+- **New plugin: Editor Tools 0.5.7 (all games).** Tools at the left edge of the track editor: mark an area with two clicks (also in the air, up to the block under the pointer), then cut, copy, paste with a preview, move, turn, mirror, fill or clear it. Shapes and all other commands in a command line with suggestions. Undo is the game's own. Move is all or nothing, and a refused block is named with the game's reason. Off by default, only in the editor and never online or with Competition Patch. Tested in my game on all five; Original least. [docs](docs/plugins/editor-tools.md)
+- **Horizon Performance 0.2.1: fewer crashes when the game is short of memory (all games).** Every 30 s the plugin copied up to 30 s of frame data in one piece (about 1.4 MB at 230 fps) for its statistics line. A 32-bit game that has used up its memory may not have that left, and the plugin was switched off with an error (a report from TrackMania Original, most likely this). The numbers are now worked out in place.
+- **4 GB of memory for ESWC, Sunrise and Original.** The client accepts these exes with the large address flag set, which TM Horizon 0.5.10 can switch on for a game. Without it Windows gives a 32-bit game 2 GB. Tested in Original; in ESWC and Sunrise not yet.
+- **Reports say why a plugin crashed.** The log gets a second line with the exception, the place in the code, the memory in use and the largest free block, for example "out of memory". Below 200 MB of free address space the log warns once, because the game may then lose textures (black areas).
+- **The log shows a game running out of memory.** Once a minute: address space, largest free block, graphics memory. In ESWC, Sunrise and Original also every texture or buffer the graphics driver refused, and in all games an access violation in the game itself with its place and the memory at that moment.
+- **Input Display 0.3.5: hidden in the track editor until a test drive starts (all games).** The games keep a solo race with a car under their editor. Not tried in TMUF yet.
+
 ## 0.4.5 (2026-12-22)
 
 - **Plugins for OpenTMF.** Input Display 0.3.2, WR Hunter 0.2.4, TMX Browser 0.3.1 and Horizon Scripts 0.2.3 also run in OpenTMF 0.4.0 (Windows, Linux, Android), from the same source. Their packages, `<plugin>-<version>-<platform>.zip`, are on the same release page; OpenTMF installs and updates them itself. TMX Upload is not among them. What differs there: `sdk/opentmf/README.md`.

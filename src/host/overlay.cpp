@@ -69,6 +69,8 @@ bool g_swallowed[3] = {};
 bool g_panelsShown = false; // a detached panel window was drawn in the last frame
 bool g_pluginWinShown = false; // a free plugin window (bar, left click) was drawn in the last frame
 bool g_searchBarShown = false; // the search bar over the game's replay list was drawn in the last frame (browsersearch.cpp)
+bool g_pluginInput = false; // a plugin's own window takes clicks and typing (HORIZON_HOST_FLAG_INPUT)
+bool g_pluginClicks = false; // the left mouse button is a plugin's everywhere (HORIZON_HOST_FLAG_CLICKS)
 // layout mode ("Edit layout")
 bool g_layout = false;
 int g_layoutHotkey = 0;
@@ -202,10 +204,11 @@ bool pickTheme() {
 bool isKeyMsg(UINT m) { return KeyMsgGate::isKeyMsg(m); }
 
 // Horizon has the keyboard: the menu or layout mode is on, or a text field of a free plugin window (menu closed)
-// is focused. Then no key press reaches the game, neither as a window message nor through DirectInput (Enter and
-// Backspace typed into a field would restart or respawn the car). The ImGui context must be current.
+// or of a plugin's own window (HORIZON_HOST_FLAG_INPUT) is focused. Then no key press reaches the game, neither as a
+// window message nor through DirectInput (Enter and Backspace typed into a field would restart or respawn the car).
+// The ImGui context must be current.
 bool keyboardCaptured() {
-    return g_menu || g_layout || ((g_pluginWinShown || g_searchBarShown) && ImGui::GetIO().WantTextInput);
+    return g_menu || g_layout || ((g_pluginWinShown || g_searchBarShown || g_pluginInput) && ImGui::GetIO().WantTextInput);
 }
 
 KeyMsgGate g_keyGate; // the game's view of the window key messages (input_gate.h)
@@ -275,6 +278,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             take = true; // over Horizon's bar or a window drawn at the last frame (no frame: nothing of Horizon to click)
         } else if (msg == WM_MOUSEMOVE && InterlockedCompareExchange(&g_mouseMovesHeld, 0, 0)) {
             take = true; // Horizon's pointer moved (ImGui has it above), the game's stays where it was
+        } else if (g_pluginClicks && g_uiLive && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && !inputHandsOff()) {
+            take = true; // its release below
         }
         bool up = false;
         const int b = buttonOf(msg, up);
@@ -1276,6 +1281,7 @@ void overlayFrame(void* device) {
         // the UI is off after repeated errors; game work and plugin events above keep running
         g_uiLive = false;
         dinputSetBlocked(false, false);
+        dinputSetCtrlKeys({});
         setCursorHeld(false);
         return;
     }
@@ -1312,11 +1318,13 @@ void overlayFrame(void* device) {
     if (captureActive()) {
         g_uiLive = false;
         dinputSetBlocked(false, false);
+        dinputSetCtrlKeys({});
         setCursorHeld(false);
         g_barShown = false;
         g_panelsShown = false;
         g_pluginWinShown = false;
         g_searchBarShown = false;
+        g_pluginInput = g_pluginClicks = false;
         hostConfigSave(false);
         pluginsSaveSettings(false);
         return;
@@ -1331,6 +1339,11 @@ void overlayFrame(void* device) {
     const bool searchBar = !pluginCapture && !g_menu && !g_layout && browserSearchBarWanted();
     const bool barHover = searchBar && browserSearchBarHovered();
     const bool need = g_menu || g_layout || g_barShown || top || anyOverlay || toasts || searchBar;
+    // a plugin's own window over the game (the track editor's tools): Horizon's pointer only while it is over it
+    g_pluginInput = need && !pluginCapture && !g_menu && (hostFlagsAll() & HORIZON_HOST_FLAG_INPUT) != 0;
+    dinputSetCtrlKeys(g_pluginInput && game().directInputBlock() != GameAdapter::InputBlock::None ? hotkeysWithCtrl() : std::vector<unsigned>());
+    g_pluginClicks = g_pluginInput && (hostFlagsAll() & HORIZON_HOST_FLAG_CLICKS) != 0;
+    const bool toolHover = g_pluginInput && ImGui::GetIO().WantCaptureMouse;
     // the game's DirectInput (nothing with Competition Patch): the keyboard while Horizon has it, the mouse while
     // the pointer is Horizon's: the menu, layout mode, the bar from the frame the pointer touches the top edge (the
     // bar slides in from then on), the pointer over a module window. TMNF/TMUF draw their own pointer from the
@@ -1338,11 +1351,12 @@ void overlayFrame(void* device) {
     const GameAdapter::InputBlock block = game().directInputBlock();
     if (!need) g_pluginWinShown = false; // no window drawn this frame: none of them has the keyboard
     if (!searchBar) g_searchBarShown = false;
-    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || barHover || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
-    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs);
+    const bool pointerOurs = need && (g_menu || g_layout || g_barShown || top || barHover || toolHover || (g_pluginWinShown && ImGui::GetIO().WantCaptureMouse));
+    dinputSetBlocked(block != GameAdapter::InputBlock::None && keyboardCaptured(), block != GameAdapter::InputBlock::None && pointerOurs,
+                     block != GameAdapter::InputBlock::None && g_pluginClicks);
     // nobody else moves the Windows pointer while Horizon's is drawn (MouseDrawCursor below); the game also gets no
     // WM_MOUSEMOVE while the pointer is Horizon's (every game whose input is held, see g_mouseMovesHeld)
-    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown || barHover),
+    setCursorHeld(need && (g_menu || g_layout || g_barShown || top || g_pluginWinShown || barHover || toolHover),
                   block != GameAdapter::InputBlock::None && pointerOurs);
     if (!need) {
         // no ImGui frame: what the window procedure handed it meanwhile would pile up and play back when the next
@@ -1360,7 +1374,7 @@ void overlayFrame(void* device) {
     ImGui_ImplDX9_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
-    ImGui::GetIO().MouseDrawCursor = g_menu || g_layout || g_barShown || g_pluginWinShown || barHover;
+    ImGui::GetIO().MouseDrawCursor = g_menu || g_layout || g_barShown || g_pluginWinShown || barHover || toolHover;
     {
         // ABI 1.9: the menu's glass for plugins (read every frame)
         float bw = 0.0f, bh = 0.0f;
@@ -1455,9 +1469,10 @@ void overlayAfterFault(bool giveUp) {
     // first the input: the game must never stay frozen behind a menu that is no longer drawn
     g_menu = false;
     g_layout = false;
-    g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = false;
+    g_barShown = g_panelsShown = g_pluginWinShown = g_searchBarShown = g_pluginInput = g_pluginClicks = false;
     for (bool& s : g_swallowed) s = false;
     dinputSetBlocked(false, false);
+    dinputSetCtrlKeys({});
     setCursorHeld(false);
     if (giveUp) g_uiOff = true;
     if (g_ctx) {

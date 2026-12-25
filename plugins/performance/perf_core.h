@@ -94,6 +94,9 @@ struct Summary {
 double percentileSorted(const std::vector<double>& sorted, double p);
 // Frames with (skip & skipMask) != 0 are left out (counted in Summary::skipped).
 Summary summarize(const std::vector<FrameSample>& frames, uint8_t skipMask = kSkipStats);
+// The last n frames of the ring, read in place. A copy of 30 s is over 1 MB in one piece, and a 32-bit game
+// that is short of memory may not have that left (TM Original, report of 2026-12-24).
+Summary summarizeLast(const FrameRing& ring, size_t n, uint8_t skipMask = kSkipStats);
 bool isStutter(double frameMs, double medianMs);
 
 // ------------------------------------------------------------------ frame limiter maths

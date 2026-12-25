@@ -63,7 +63,7 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
         HERR("host stays OFF: %s. Nothing was hooked; the game runs as without the host.", s.game.why.c_str());
         return 0;
     }
-    HLOG("game: %s %s", s.game.name.c_str(), s.game.version.c_str());
+    HLOG("game: %s %s%s", s.game.name.c_str(), s.game.version.c_str(), s.game.largeAddress ? ", exe with the 4 GB flag" : "");
     s.active = true;
 
     // An earlier dinput8.dll chained by the Legacy Loader (renamed to dinput8.chain.dll on install)
@@ -146,6 +146,7 @@ int start(LoaderKind loader, bool safeMode, const char* safeWhy) {
     }
     // Forever: installed when the game's device exists (Competition Patch is known by then)
     if (adapter->directInputBlock() == GameAdapter::InputBlock::Full) dinputInstall();
+    diagInstall(s.game.game == HORIZON_GAME_ESWC || s.game.game == HORIZON_GAME_ORIGINAL || s.game.game == HORIZON_GAME_SUNRISE);
     overlayCreateContext();
     d3dInstall();
     bridgeStart();

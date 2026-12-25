@@ -1,5 +1,6 @@
 // Horizon's hooks for horizon-ui-core's panels: its Plugin objects as panel owners, host.json, the log, the game
 // state and the SEH-guarded call into a plugin's draw function. Plus the test program's exports.
+#include "host/crashnote.h"
 #include "host/panels.h"
 
 #include <windows.h>
@@ -42,7 +43,7 @@ bool sehPanel(void* c) {
     __try {
         pc->fn(pc->user);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }

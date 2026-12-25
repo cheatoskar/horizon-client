@@ -28,6 +28,85 @@ struct GateEvent {
     UINT_PTR uAppData;
 };
 
+// Keeps the left mouse button from the game while a plugin has it (HORIZON_HOST_FLAG_CLICKS); movement, wheel and the
+// other buttons go on. A press that was kept stays kept until its release, also when the plugin gives the button back in
+// between: the game never sees half a click. Buffered and full-state reads are followed on their own.
+class ClickGate {
+public:
+    void set(bool on) { on_ = on; }
+
+    void filterState(BYTE* state, DWORD size) {
+        if (!state || size < 16) return;
+        BYTE& button = state[12]; // DIMOFS_BUTTON0
+        const bool down = (button & 0x80) != 0;
+        if (!down) keptState_ = false;
+        else if (on_) keptState_ = true;
+        if (keptState_) button = 0;
+    }
+
+    void filter(void* data, DWORD objSize, DWORD* count) {
+        if (!data || !count || objSize < sizeof(GateEvent)) return;
+        BYTE* base = static_cast<BYTE*>(data);
+        DWORD kept = 0;
+        for (DWORD i = 0; i < *count; i++) {
+            const GateEvent* e = reinterpret_cast<const GateEvent*>(base + i * objSize);
+            if (e->dwOfs == 12) {
+                const bool down = (e->dwData & 0x80) != 0;
+                if (down && on_) { keptData_ = true; continue; }
+                if (!down && keptData_) { keptData_ = false; continue; }
+            }
+            if (kept != i) memmove(base + kept * objSize, e, objSize);
+            kept++;
+        }
+        *count = kept;
+    }
+
+private:
+    volatile bool on_ = false;
+    bool keptState_ = false, keptData_ = false;
+};
+
+// Keeps keys from the game that are a plugin's shortcut together with Ctrl, while Ctrl is down and the plugin's tools
+// show (HORIZON_HOST_FLAG_INPUT): in the track editor X alone is the eraser and Delete removes the block at the cursor,
+// so Ctrl+X and Ctrl+Delete would do both. Like ClickGate: a press that was kept stays kept until its release.
+class CtrlGate {
+public:
+    void set(int dik, bool on) { if (dik >= 0 && dik < 256) mine_[dik] = on; }
+    void clear() { memset(const_cast<bool*>(mine_), 0, sizeof(mine_)); }
+
+    void filterState(BYTE* state, DWORD size, bool ctrl) {
+        if (!state || size < 256) return;
+        for (int k = 0; k < 256; k++) {
+            const bool down = (state[k] & 0x80) != 0;
+            if (!down) keptState_[k] = false;
+            else if (mine_[k] && ctrl && !seen_[k]) keptState_[k] = true;
+            if (keptState_[k]) state[k] = 0;
+            seen_[k] = down && !keptState_[k];
+        }
+    }
+
+    void filter(void* data, DWORD objSize, DWORD* count, bool ctrl) {
+        if (!data || !count || objSize < sizeof(GateEvent)) return;
+        BYTE* base = static_cast<BYTE*>(data);
+        DWORD kept = 0;
+        for (DWORD i = 0; i < *count; i++) {
+            const GateEvent* e = reinterpret_cast<const GateEvent*>(base + i * objSize);
+            if (e->dwOfs < 256) {
+                const bool down = (e->dwData & 0x80) != 0;
+                if (down && mine_[e->dwOfs] && ctrl) { keptData_[e->dwOfs] = true; continue; }
+                if (!down && keptData_[e->dwOfs]) { keptData_[e->dwOfs] = false; continue; }
+            }
+            if (kept != i) memmove(base + kept * objSize, e, objSize);
+            kept++;
+        }
+        *count = kept;
+    }
+
+private:
+    volatile bool mine_[256] = {};
+    bool keptState_[256] = {}, keptData_[256] = {}, seen_[256] = {};
+};
+
 class InputGate {
 public:
     enum Kind { kKeyboard = 0, kMouse = 1 };

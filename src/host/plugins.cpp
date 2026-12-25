@@ -2,6 +2,7 @@
 // every call into a plugin (each one SEH-guarded: a plugin that crashes is switched off, the game goes on).
 #include "host/plugins.h"
 #include "host/bridge.h"
+#include "host/crashnote.h"
 #include "host/panels.h"
 #include "host/toasts.h"
 
@@ -44,7 +45,7 @@ bool sehInfo(HorizonPlugin_InfoFn fn, const HorizonPluginInfo** out) {
     __try {
         *out = fn();
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -52,7 +53,7 @@ bool sehInit(HorizonPlugin_InitFn fn, const HorizonHostApi* api, int32_t* out) {
     __try {
         *out = fn(api);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -60,7 +61,7 @@ bool sehVoid(void(HORIZON_CALL* fn)(void)) {
     __try {
         fn();
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -68,7 +69,7 @@ bool sehEvent(HorizonPlugin_OnEventFn fn, const HorizonEvent* e) {
     __try {
         fn(e);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -76,7 +77,7 @@ bool sehInt(HorizonPlugin_SetEnabledFn fn, int32_t v) {
     __try {
         fn(v);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -84,7 +85,7 @@ bool sehCallback(HorizonCallback fn, void* user) {
     __try {
         fn(user);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -92,7 +93,7 @@ bool sehDev2(void(HORIZON_CALL* fn)(void*, void*), void* a, void* b) {
     __try {
         fn(a, b);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -100,7 +101,7 @@ bool sehDev3(void(HORIZON_CALL* fn)(void*, void*, void*), void* a, void* b, void
     __try {
         fn(a, b, c);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -108,7 +109,7 @@ bool sehDevHr(void(HORIZON_CALL* fn)(void*, void*, int32_t), void* a, void* b, i
     __try {
         fn(a, b, c);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (noteCrash(GetExceptionInformation())) {
         return false;
     }
 }
@@ -118,6 +119,9 @@ void crashed(Plugin* p, const char* where) {
     p->status = ui::PluginStatus::Failed;
     p->statusText = std::string("crashed in ") + where + ": switched off until the next start";
     logLine(HORIZON_LOG_ERROR, p->id.c_str(), "crashed in %s: switched off until the next start", where);
+    char note[512];
+    takeCrashNote(note, sizeof(note));
+    if (note[0]) logLine(HORIZON_LOG_ERROR, p->id.c_str(), "%s", note);
     // its set_host_flag bits (input capture, photo) end with it: hostFlagsAll only reads running plugins
     const std::string title = (p->name.empty() ? p->id : p->name) + " stopped after an error";
     HorizonToast t = {};
@@ -946,6 +950,11 @@ void pluginsSaveSettings(bool force) {
     const DWORD now = GetTickCount();
     if (!force && now - last < 1000) return;
     last = now;
+    if (memoryRunsLow()) {
+        char mem[96];
+        describeMemory(mem, sizeof(mem));
+        logLine(HORIZON_LOG_WARN, "host", "memory: %s. The game may lose textures (black areas) or crash", mem);
+    }
     for (auto& up : g_plugins)
         if (up->settings.dirty() && !up->settings.saveIfDirty())
             logLine(HORIZON_LOG_WARN, up->id.c_str(), "settings could not be written");

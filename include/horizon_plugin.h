@@ -220,6 +220,13 @@ typedef struct HorizonPanelDef {
                                            while its menu is closed (the menu still opens). Set it together with
                                            HORIZON_HOST_FLAG_CAPTURE: older hosts then hide what they hid before.
                                            Plugins that draw their own HUD can read it in host_flags(). */
+#define HORIZON_HOST_FLAG_INPUT 0x04u   /* host 0.4.6+: the plugin draws windows in DrawOverlay that are clicked and typed
+                                           in while the Horizon menu is closed (tools in the track editor). The mouse
+                                           over them and the keyboard of a text field stay away from the game. Set it
+                                           only while such a window is shown. Older hosts ignore it. */
+#define HORIZON_HOST_FLAG_CLICKS 0x08u  /* host 0.4.6+: together with HORIZON_HOST_FLAG_INPUT: the left mouse button is
+                                           the plugin's everywhere (marking cells in the track editor). The game keeps
+                                           the pointer, the wheel and the other buttons. Older hosts ignore it. */
 #define HORIZON_HOST_FLAG_COMPETITION_PATCH 0x200u /* read only, set by the host (ABI minor 10): the Competition Patch
                                            is loaded (Forever). With it, actions_allowed() is 0 while a run goes: a
                                            plugin can tell the player why ("Paused: Competition Patch") instead of

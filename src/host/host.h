@@ -9,10 +9,12 @@
 
 #include "horizon_plugin.h"
 
+struct IDirect3DDevice9;
+
 namespace horizon {
 
-constexpr const char* kHostVersion = "0.4.5";
-constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 5u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
+constexpr const char* kHostVersion = "0.4.6";
+constexpr unsigned kHostVersionNum = (0u << 16) | (4u << 8) | 6u; // HorizonHost_Version: (major<<16)|(minor<<8)|patch
 
 enum class LoaderKind : uint32_t { Legacy = 1, TMLoader = 2, Test = 3 };
 
@@ -38,7 +40,8 @@ struct GameIdentity {
     uint32_t game = 0;            // HORIZON_GAME_* bit
     std::string name;             // "TrackMania Nations ESWC"
     std::string version;          // "0.1.7.9 (unofficial 1.80)"
-    std::string sha256;
+    std::string sha256;        // of the untouched exe, also when the running one has the 4 GB flag
+    bool largeAddress = false; // the exe file has the large address flag set (exe_known.h)
     uint32_t timestamp = 0;
     uintptr_t base = 0;
     std::wstring exePath, exeFolder;
@@ -179,6 +182,7 @@ int hotkeyAdd(const std::string& owner, const std::string& ownerName, const std:
 std::string hotkeyText(int handle);
 bool hotkeyRebind(int handle, const std::string& text);
 void hotkeysPoll(bool foreground, bool typing, bool menuOpen); // fires callbacks
+std::vector<unsigned> hotkeysWithCtrl(); // the keys (virtual-key codes) of the plugins' Ctrl shortcuts
 void hotkeysRemoveOwner(const std::string& owner);
 struct HotkeyRow {
     int handle;
@@ -239,9 +243,10 @@ void dinputInstall(); // once
 // window key message held back or made). The first true call logs it and unhooks. Any thread, cheap.
 bool inputHandsOff();
 // While set, the game's DirectInput keyboard / mouse reads return nothing (releases of held keys still pass).
-void dinputSetBlocked(bool keyboard, bool mouse);
+void dinputSetBlocked(bool keyboard, bool mouse, bool clicks = false); // clicks: only the left mouse button
 bool dinputBlocked();
 bool dinputMouseBlocked();
+void dinputSetCtrlKeys(const std::vector<unsigned>& vks); // the game doesn't get these while Ctrl is down; empty: gets all
 void dinputHoldUntilReleased(int vk); // keeps one key away from the game until it is released
 
 // ------------------------------------------------------------------ helpers (inlinehook.cpp)
@@ -257,6 +262,10 @@ bool installInlineHook(InlineHook& h, void* detour);
 bool writePointer(void** slot, void* value);
 bool readPointer(const void* address, void** out);
 void describeAddress(const void* address, char* out, size_t size);
+// diag.cpp: what a report needs when memory runs out (log only)
+void diagInstall(bool oldGame);
+void diagDevice(IDirect3DDevice9* dev); // the game's device, once
+void diagFrame(IDirect3DDevice9* dev);  // its thread, every frame
 bool patchImport(HMODULE module, const char* dll, const char* function, void* replacement, void** originalOut);
 
 // ------------------------------------------------------------------ online fix, ESWC, Original, Sunrise (onlinefix.cpp)

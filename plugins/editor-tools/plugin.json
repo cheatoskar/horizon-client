@@ -1,0 +1,20 @@
+{
+  "id": "editor-tools",
+  "name": "Editor Tools",
+  "version": "0.5.7",
+  "dll": "editor-tools.dll",
+  "games": [
+    "eswc",
+    "sunrise",
+    "original",
+    "tmnf",
+    "tmuf"
+  ],
+  "online": "solo-only",
+  "abi": 1,
+  "description": "Mark, copy, move, mirror and fill blocks in the track editor.",
+  "author": "cheatoskar",
+  "icon": "icon.png",
+  "enabled_by_default": false,
+  "ui": { "min_w": 360, "min_h": 240, "pref_w": 420, "pref_h": 420 }
+}
