@@ -55,6 +55,7 @@ struct Job {
     Reply reply;
     bool changed = false;
     size_t placed = 0, removed = 0, refused = 0;
+    std::string first; // the first block the game refused, and where
 
     const std::string& arg(size_t i) const { static const std::string none; return i < cmd.args.size() ? cmd.args[i] : none; }
 
@@ -124,6 +125,7 @@ struct Job {
     bool put(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags) {
         const bool ok = g_state.occupied == Occupied::Overlap ? s.placeInto(info, skin, at, dir, flags) : s.place(info, skin, at, dir);
         (ok ? placed : refused)++;
+        if (!ok && first.empty()) first = s.name(info) + " at " + str(at) + (s.why.empty() ? "" : ": " + s.why);
         changed |= ok;
         return ok;
     }
@@ -133,7 +135,7 @@ struct Job {
         if (removed) t += (t.empty() ? "" : ", ") + str(int64_t(removed)) + " removed";
         if (refused) t += (t.empty() ? "" : ", ") + str(int64_t(refused)) + " did not fit";
         if (t.empty()) t = "Nothing to do";
-        if (refused && !s.why.empty()) t += "\n" + s.why;
+        if (!first.empty()) t += "\n" + first;
         reply = {placed || removed || !refused, t + extra};
     }
 
@@ -324,7 +326,7 @@ struct Job {
         if (!fits) restore(before);
         for (const Block& x : before) s.drop(x.skin);
         if (!fits) {
-            reply = bad("The blocks do not fit there" + (s.why.empty() ? std::string() : "\n" + s.why));
+            reply = bad(first.empty() ? "The blocks would leave the map" : "The blocks do not fit there\n" + first);
             return;
         }
         select(to);
