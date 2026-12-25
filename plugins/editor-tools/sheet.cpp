@@ -317,7 +317,7 @@ void commandLine(const View& v, float wide, std::vector<std::string>* out) {
 // The next step, in one line.
 std::string nextStep(const View& v) {
     if (!v.ready) return "Go back to placing blocks.";
-    if (v.mouse == 1) return "Click one corner on the map.";
+    if (v.mouse == 1) return "Click a block or cell for one corner.";
     if (v.mouse == 2) return "Click the other corner.";
     if (v.mouse == 3) {
         std::string t = "Click to set the copy. " + std::to_string(v.fit) + (v.fit == 1 ? " block fits" : " blocks fit");
@@ -385,7 +385,7 @@ void draw(const View& v, std::vector<std::string>* out) {
             static const char* const kModeText[3] = {"Blocks in the way stay, nothing is put there.", "Blocks in the way are replaced.", "Blocks may stand in each other."};
             const int mode = v.occupied < 0 || v.occupied > 2 ? 1 : v.occupied;
             const Tool first[] = {
-                {Icon::Mark, "Mark", v.keys[kMark], "Marks an area: click two corners on the map.", v.ready, v.mouse == 1 || v.mouse == 2, "mark"},
+                {Icon::Mark, "Mark", v.keys[kMark], "Marks an area: click two corners. A block in the air counts too.", v.ready, v.mouse == 1 || v.mouse == 2, "mark"},
                 {Icon::Corner1, "Pos 1", v.keys[kPos1], "One corner: the block you placed last. The key takes the cursor.", v.ready, v.set[0], "pos1 last"},
                 {Icon::Corner2, "Pos 2", v.keys[kPos2], "The other corner: the block you placed last. The key takes the cursor.", v.ready, v.set[1], "pos2 last"},
                 {Icon::Mode, kModes[mode], "", kModeText[mode], true, mode == 2, "mode"},

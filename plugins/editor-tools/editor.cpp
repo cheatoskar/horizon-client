@@ -39,13 +39,15 @@ struct Layout {
     size_t blockCoord, blockDir;
     size_t blockFlags;      // 0..5 variant, 12 on the ground, 13 the flag, 14 pillar
     size_t mobilItem, itemTree, treeRoot; // CSceneMobil::GetTree
+    size_t pick[4];         // editor: the way to what the mouse points at, followed every frame
+    size_t pickValid, pickPoint; // there: not 0 with something under the mouse; the point in the world
 };
 constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
-                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64};
+                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68};
 constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64};
+                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54};
 constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68}; // Original too
+                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54}; // Original too
 
 // One row per exe, link addresses.
 struct Exe {
@@ -57,6 +59,7 @@ struct Exe {
     uintptr_t autoSave;     // CTrackMania::AutoSave()
     uintptr_t isValidCoord; // CGameCtnChallenge::IsValidCoord(GmNat3)
     uintptr_t getBlock;     // CGameCtnChallenge::GetBlockFromPlayField(GmNat3)
+    uintptr_t blockAtPoint; // CGameCtnChallenge::GetBlockFromLocation(const GmIso4&)
     uintptr_t createBlock;  // CGameCtnChallenge::CreateBlock(info, GmNat3, dir, variant, ground, flag, skin)
     uintptr_t removeBlock;  // CTrackManiaEditor::RemoveBlock(CGameCtnBlock*, int)
     uintptr_t isOnGround;   // CGameCtnChallenge::IsBlockOnGround(info, GmNat3, ECardinalDir)
@@ -73,18 +76,18 @@ struct Exe {
 };
 constexpr Exe kExes[] = {
     // TMNF 2.11.26 and TMLoader 2.12.0
-    {&kForever, 0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
+    {&kForever, 0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5ab4a0, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
      0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0},
     // TMUF 2.11.26
-    {&kForever, 0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
+    {&kForever, 0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5ab630, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
      0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0},
     // Nations ESWC, Sunrise, Original (the 4 GB flag doesn't matter). RemoveBlock is called through the vtable.
-    {&kEswc, 0x5ce7272f, 0xaf1560, 0xaefb20, 0x732e60, 0x733b80, 0x733da0, 0x6f9df0, 0x75cab0, 0x735a70, 0x6e4f50, 0x6e50a0, 0x7ac4a0, 0x4940b0,
-     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0x4689811d},
-    {&kSunrise, 0x5cc8f0cf, 0xa4c5c8, 0xa4aaf8, 0x827890, 0x82cb30, 0x82cd50, 0x810fd0, 0x8507c0, 0x82e970, 0x7facd0, 0x7fae20, 0x89aaa0, 0x43e6d0,
-     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0xe0104dca},
-    {&kSunrise, 0x5d337477, 0xa482c8, 0xa467f8, 0x825d60, 0x82aeb0, 0x82b0d0, 0x80f4d0, 0x84eb90, 0x82ccf0, 0x7f9220, 0x7f9370, 0x898ea0, 0x43e8b0,
-     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xa3b8c38a},
+    {&kEswc, 0x5ce7272f, 0xaf1560, 0xaefb20, 0x732e60, 0x733b80, 0x733da0, 0x733fd0, 0x6f9df0, 0x75cab0, 0x735a70, 0x6e4f50, 0x6e50a0, 0x7ac4a0, 0x4940b0,
+     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0xce255318},
+    {&kSunrise, 0x5cc8f0cf, 0xa4c5c8, 0xa4aaf8, 0x827890, 0x82cb30, 0x82cd50, 0x82cf60, 0x810fd0, 0x8507c0, 0x82e970, 0x7facd0, 0x7fae20, 0x89aaa0, 0x43e6d0,
+     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0x0c896da3},
+    {&kSunrise, 0x5d337477, 0xa482c8, 0xa467f8, 0x825d60, 0x82aeb0, 0x82b0d0, 0x82b2e0, 0x80f4d0, 0x84eb90, 0x82ccf0, 0x7f9220, 0x7f9370, 0x898ea0, 0x43e8b0,
+     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xad7792e3},
 };
 
 // the same everywhere
@@ -103,6 +106,7 @@ struct FastBuffer { uint32_t count; void* data; uint32_t capacity; };
 using AppFn = void(__thiscall*)(void* self);
 using IsValidCoordFn = int(__thiscall*)(void* challenge, Coord at);
 using GetBlockFn = void*(__thiscall*)(void* challenge, Coord at);
+using BlockAtPointFn = void*(__thiscall*)(void* challenge, const float* iso);
 using CreateBlockFn = void*(__thiscall*)(void* challenge, void* info, Coord at, uint32_t dir, uint32_t variant, int ground, int flag, void* skin);
 using IsOnGroundFn = int(__thiscall*)(void* challenge, void* info, Coord at, uint32_t dir);
 using UnitCountFn = uint32_t(__thiscall*)(void* info, int ground);
@@ -242,7 +246,7 @@ bool matchesOld(const Exe& e) {
     if (g_base != kLinkBase) return false; // these exes are never moved
     uint32_t h = 0x811c9dc5;
     for (uintptr_t f : {e.autoSave, e.undo, e.isValidCoord, e.getBlock, e.createBlock, e.removeBlock, e.isOnGround, e.unitCount, e.unitOffset, e.getInfo,
-                        e.idString, e.updateBox, e.stringFree})
+                        e.idString, e.updateBox, e.stringFree, e.blockAtPoint})
         for (int i = 0; i < 20; i++) h = (h ^ reinterpret_cast<const uint8_t*>(f)[i]) * 0x01000193;
     return h == e.oldHash;
 }
@@ -253,6 +257,7 @@ bool matches(const Exe& e) {
            startsWithHandler(e.createBlock, e.createHandler) &&
            startsWith(e.isValidCoord, {0x8b, 0x44, 0x24, 0x04, 0x3b, 0x81, 0xa8, 0x00}) &&
            startsWith(e.getBlock, {0x53, 0x8b, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x8b}) &&
+           startsWith(e.blockAtPoint, {0x83, 0xec, 0x20, 0x53, 0x55, 0x56, 0x57, 0x8b}) &&
            startsWith(e.isOnGround, {0x83, 0xec, 0x20, 0x53, 0x8b, 0x5c, 0x24, 0x28}) &&
            startsWith(e.unitCount, {0x83, 0x7c, 0x24, 0x04, 0x00, 0x74, 0x0e, 0x81}) &&
            startsWith(e.unitOffset, {0x8b, 0x44, 0x24, 0x08, 0x83, 0xec, 0x0c, 0x53}) &&
@@ -377,6 +382,17 @@ void Session::units(void* i, Coord origin, uint32_t d, std::vector<Coord>* out) 
         game<UnitOffsetFn>(g_exe->unitOffset)(i, &o, u, d, g);
         out->push_back({origin.x + o.x, origin.y + o.y, origin.z + o.z});
     }
+}
+
+bool Session::underMouse(Block* out) {
+    void* p = editor;
+    for (size_t step : g_at->pick)
+        if (!(p = field<void*>(p, step))) return false;
+    if (!field<uint32_t>(p, g_at->pickValid)) return false;
+    const float* point = &field<float>(p, g_at->pickPoint);
+    const float iso[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, point[0], point[1], point[2]};
+    void* b = game<BlockAtPointFn>(g_exe->blockAtPoint)(challenge, iso);
+    return b && read(b, out);
 }
 
 void* Session::blockAt(Coord c) { return valid(c) ? game<GetBlockFn>(g_exe->getBlock)(challenge, c) : nullptr; }

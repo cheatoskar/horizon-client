@@ -32,6 +32,11 @@ bool g_hasLast = false;
 bool g_resync = true;  // the newest blocks are not the player's
 Coord g_cursor = {};   // the editor's, from the last frame
 uint32_t g_dir = 0;
+// Marking by mouse: what a click would take now, a whole block or the cell of the cursor.
+Coord g_aim[2] = {};
+Coord g_first[2] = {};   // what the first click took
+uint32_t g_level = 0;    // the cursor's height when this step began: once the player changes it, the cursor counts
+DWORD g_downAt = 0;
 bool g_dragging = false; // the button that set the first corner is still down
 Clipboard g_clip;
 std::vector<std::string> g_names;
@@ -645,6 +650,19 @@ void lookAt(Session& s, void* user) {
     if (g_names.empty()) g_names = s.names();
     follow(s);
     out->moved = g_state.mouse != Mouse::Editor && (!same(g_cursor, s.cursor) || g_dir != s.dir);
+    if (g_state.mouse == Mouse::First || g_state.mouse == Mouse::Second) {
+        Coord aim[2] = {s.cursor, s.cursor};
+        Block b = {};
+        if (s.cursor.y == g_level && s.underMouse(&b)) {
+            std::vector<Coord> u;
+            s.units(b.info, b.at, b.dir, &u);
+            aim[0] = aim[1] = b.at;
+            for (Coord v : u) { aim[0] = Box(aim[0], v).lo; aim[1] = Box(aim[1], v).hi; }
+        }
+        out->moved |= !same(aim[0], g_aim[0]) || !same(aim[1], g_aim[1]);
+        g_aim[0] = aim[0];
+        g_aim[1] = aim[1];
+    }
     g_cursor = s.cursor;
     g_dir = s.dir;
     const bool both = g_state.set[0] && g_state.set[1];
@@ -681,6 +699,8 @@ void mouse(void* app, Mouse to) {
     if (g_state.broken || (to == Mouse::Paste && g_clip.pieces.empty())) return;
     g_state.mouse = to;
     g_dragging = false;
+    g_level = g_cursor.y;
+    g_aim[0] = g_aim[1] = g_cursor;
     showSelection(app, true);
 }
 
@@ -692,19 +712,24 @@ Reply click(void* app, bool down) {
         return command(app, "paste");
     }
     if (now == Mouse::First && down) {
-        const Reply r = command(app, "pos1");
-        if (!r.ok) return r;
-        g_state.set[1] = false;
+        g_first[0] = g_aim[0];
+        g_first[1] = g_aim[1];
         g_state.mouse = Mouse::Second;
+        g_level = g_cursor.y;
         g_dragging = true;
-        return r;
+        g_downAt = GetTickCount();
+        showSelection(app, true);
+        return good("Corner 1: " + str(g_first[0]));
     }
     // the second corner: another click, or letting go after a drag
-    const bool dragged = !down && g_dragging && !same(g_cursor, g_state.pos[0]);
+    const bool dragged = !down && g_dragging && GetTickCount() - g_downAt > 250 && (!same(g_aim[0], g_first[0]) || !same(g_aim[1], g_first[1]));
     if (!down) g_dragging = false;
     if (now != Mouse::Second || (!down && !dragged)) return good("");
     g_state.mouse = Mouse::Editor;
-    return command(app, "pos2");
+    g_state.pos[0] = Box(g_first[0], g_aim[0]).lo; // blocks are in the area as a whole
+    g_state.pos[1] = Box(g_first[1], g_aim[1]).hi;
+    g_state.set[0] = g_state.set[1] = true;
+    return command(app, "size");
 }
 
 void newMap() {
@@ -726,8 +751,9 @@ void showSelection(void* app, bool on) {
         works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour);
         return;
     }
-    if (on && g_state.mouse == Mouse::Second && mapSize(app).x) {
-        const Cells cells = boxCells(mapSize(app), Box(g_state.pos[0], g_cursor), Shape::Box);
+    if (on && (g_state.mouse == Mouse::First || g_state.mouse == Mouse::Second) && mapSize(app).x) {
+        const bool second = g_state.mouse == Mouse::Second;
+        const Cells cells = boxCells(mapSize(app), Box(second ? Box(g_first[0], g_aim[0]).lo : g_aim[0], second ? Box(g_first[1], g_aim[1]).hi : g_aim[1]), Shape::Box);
         works = outline(app, &cells);
         return;
     }

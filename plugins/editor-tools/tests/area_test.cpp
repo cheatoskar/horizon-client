@@ -77,6 +77,19 @@ int main() {
     check(mirrorImage(pairs, 3, "Left", true, 1, Across::X, &partner, &to) && partner == "Right" && to == 3, "left becomes right");
     check(!mirrorImage(pairs, 3, "Left", false, 0, Across::X, &partner, &to) && !mirrorImage(pairs, 3, "Other", true, 0, Across::X, &partner, &to), "unknown ones are not guessed");
     check(mirrorImage("Road", true, true, 1, Across::X, &partner, &to) && partner == "Road" && to == 3, "roads are their own image");
+    // the list of mirror images: every one mirrored again is the block itself
+    static const MirrorPair kList[] = {
+#include "../mirror_pairs.inc"
+    };
+    size_t odd = 0;
+    for (const MirrorPair& q : kList) {
+        std::string back;
+        uint32_t turned = 9;
+        const bool found = mirrorImage(q.name, q.ground, false, 0, Across::X, &partner, &to) && mirrorImage(partner, q.ground, false, to, Across::X, &back, &turned);
+        if (!found || back != q.name || turned != 0) { odd++; if (odd <= 12) printf("     not the same way back: %s %d -> %s %u -> %s %u\n", q.name, q.ground, partner.c_str(), to, back.c_str(), turned); }
+    }
+    printf("     %u of %u pairs do not lead back\n", unsigned(odd), unsigned(mirrorPairs()));
+    check(mirrorPairs() > 1000 && odd == 0, "the mirror list leads back");
     // mixes
     std::vector<MixItem> mix;
     check(parseMix("70%RoadMain, 30%air", &mix, &why) && mix.size() == 2 && mix[0].weight == 70 && mix[1].name == "air", "mix with percentages");

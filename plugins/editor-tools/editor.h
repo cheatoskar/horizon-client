@@ -54,6 +54,8 @@ public:
     std::vector<Block> blocks();               // what the player placed: no terrain, clips or pillars
     // The cells a block takes at origin (the game's own rotation).
     void units(void* info, Coord origin, uint32_t dir, std::vector<Coord>* out);
+    // The player's block under the mouse, wherever it stands. False: the mouse is on terrain, a pillar or the sky.
+    bool underMouse(Block* out);
     void* blockAt(Coord c);                    // the block the game keeps for this cell, terrain included
     // Like a click in the editor: only where the game allows it, roads join, pillars come by themselves.
     bool place(void* info, void* skin, Coord at, uint32_t dir);
