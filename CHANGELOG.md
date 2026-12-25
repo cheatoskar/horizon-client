@@ -6,7 +6,7 @@
 - **4 GB of memory for ESWC, Sunrise and Original.** The client accepts these exes with the large address flag set, which the next TM Horizon can switch on for a game. Without it Windows gives a 32-bit game 2 GB. Not tried in a game yet.
 - **Reports say why a plugin crashed.** The log gets a second line with the exception, the place in the code, the memory in use and the largest free block, for example "out of memory". Below 200 MB of free address space the log warns once, because the game may then lose textures (black areas).
 - **The log shows a game running out of memory.** Once a minute: address space, largest free block, graphics memory. In ESWC, Sunrise and Original also every texture or buffer the graphics driver refused, and in all games an access violation in the game itself with its place and the memory at that moment.
-- **Input Display 0.3.3: hidden in the track editor until a test drive starts (Original).** The game keeps a solo race with a car under its editor.
+- **Input Display 0.3.4: hidden in the track editor until a test drive starts (ESWC, Original).** The games keep a solo race with a car under their editor.
 
 ## 0.4.5 (2026-12-22)
 

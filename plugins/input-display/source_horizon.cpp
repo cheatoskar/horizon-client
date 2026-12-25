@@ -146,13 +146,22 @@ public:
         g_reader->poll(g_mem, reinterpret_cast<uintptr_t>(race));
         out->inRace = g_reader->run().race;
         out->car = g_reader->car();
-        // Original keeps a solo race with a car under the track editor all the time: there only a test drive counts.
-        const bool building = g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_EDITOR && g_reader->run().state != 1;
+        // These games keep a solo race with a car under the track editor all the time: there only a test drive counts.
+        // ESWC calls that race running (state 1) while I build. Its race has a field that is 1 until the car is
+        // handed to the player and 0 while it drives (race +0x14, read in the game 2026-12-25).
+        const bool editor = g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_EDITOR;
+        static const HorizonGameInfo* gi = g_host->game_info ? g_host->game_info() : nullptr;
+        uint32_t waits = 0;
+        if (editor && race) g_mem.get(reinterpret_cast<uintptr_t>(race) + 0x14, &waits);
+        const int state = g_reader->run().state;
+        const bool building = editor && (state != 1 || (gi && gi->game == HORIZON_GAME_ESWC && waits == 1));
         if (building) out->car = ck::Car();
         static int logged = -1;
-        if (logged != int(building)) {
-            g_host->log(g_host->plugin, HORIZON_LOG_INFO, building ? "track editor, no test drive: hidden (race state %d)" : "shown while a car drives (race state %d)", g_reader->run().state);
-            logged = int(building);
+        const int now = building ? 1 : editor ? 2 : 0;
+        if (logged != now) {
+            g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s (race state %d, field %u)",
+                        building ? "track editor, no test drive: hidden" : editor ? "track editor, test drive: shown" : "shown while a car drives", state, waits);
+            logged = now;
         }
         // A replay that plays (watched, end of race, replay editor; ESWC/Sunrise/Original: legacyreplay.h). Its ghost's inputs are shown unless a run
         // of my own is going (my car read, race not finished): the end-of-race replay plays over the finished race.
