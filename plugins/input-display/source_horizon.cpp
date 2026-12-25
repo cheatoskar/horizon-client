@@ -148,7 +148,7 @@ public:
         out->car = g_reader->car();
         // These games keep a solo race with a car under the track editor all the time: there only a test drive counts.
         // ESWC and Sunrise call that race running (state 1) while I build. The race has a field that is 1 until the
-        // car is handed to the player and 0 while it drives (race +0x14, read in both games 2026-12-25).
+        // car is handed to the player and 0 while it drives (race +0x14; both values seen in ESWC, in Sunrise only the 1, 2026-12-25).
         const bool editor = g_host->get_game_state && g_host->get_game_state() == HORIZON_STATE_EDITOR;
         static const HorizonGameInfo* info = g_host->game_info ? g_host->game_info() : nullptr;
         const bool old = info && (info->game == HORIZON_GAME_ESWC || info->game == HORIZON_GAME_SUNRISE || info->game == HORIZON_GAME_ORIGINAL);
