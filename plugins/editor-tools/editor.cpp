@@ -47,7 +47,7 @@ constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100,
 constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
                           0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54};
 constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54}; // Original too
+                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54}; // Original too
 
 // One row per exe, link addresses.
 struct Exe {
@@ -384,14 +384,28 @@ void Session::units(void* i, Coord origin, uint32_t d, std::vector<Coord>* out) 
     }
 }
 
-bool Session::underMouse(Block* out) {
+namespace {
+int noteFault(EXCEPTION_POINTERS* e);
+bool g_noPick = false; // it failed once: marking goes on with the cursor's cell
+
+void* pick(void* editor, void* challenge) {
     void* p = editor;
     for (size_t step : g_at->pick)
-        if (!(p = field<void*>(p, step))) return false;
-    if (!field<uint32_t>(p, g_at->pickValid)) return false;
+        if (!(p = field<void*>(p, step))) return nullptr;
+    if (!field<uint32_t>(p, g_at->pickValid)) return nullptr;
     const float* point = &field<float>(p, g_at->pickPoint);
     const float iso[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, point[0], point[1], point[2]};
-    void* b = game<BlockAtPointFn>(g_exe->blockAtPoint)(challenge, iso);
+    return game<BlockAtPointFn>(g_exe->blockAtPoint)(challenge, iso);
+}
+// Only reads: a failure here must not stop the tools.
+void* pickSafe(void* editor, void* challenge) {
+    if (g_noPick) return nullptr;
+    __try { return pick(editor, challenge); } __except (noteFault(GetExceptionInformation())) { g_noPick = true; return nullptr; }
+}
+} // namespace
+
+bool Session::underMouse(Block* out) {
+    void* b = pickSafe(editor, challenge);
     return b && read(b, out);
 }
 

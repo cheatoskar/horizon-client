@@ -30,6 +30,25 @@ bool allowed() {
            g_host->actions_allowed(g_host->plugin) && !(g_host->host_flags() & HORIZON_HOST_FLAG_COMPETITION_PATCH);
 }
 
+// Every fault once in the log, wherever it came from. A player whose tools stopped gets told what helps.
+void reportFault() {
+    static std::string logged;
+    static bool told = false;
+    const std::string fault = editor::lastFault();
+    if (fault != logged) g_host->log(g_host->plugin, HORIZON_LOG_WARN, "%s", fault.c_str());
+    logged = fault;
+    const bool broken = tools::state().broken;
+    if (broken && !told) {
+        HorizonToast t = {};
+        t.size = sizeof(t);
+        t.kind = HORIZON_TOAST_WARN;
+        t.title = "Editor Tools stopped. Go to the main menu and open the map again.";
+        t.duration_ms = 6000;
+        g_host->notify(g_host->plugin, &t);
+    }
+    told = broken;
+}
+
 // Game thread, at the end of a frame. Hotkeys answer with a toast, the window with its log.
 void execute(const std::string& line, bool toast) {
     if (!g_host || !allowed()) return;
@@ -50,10 +69,6 @@ void execute(const std::string& line, bool toast) {
     std::string oneLine = r.text.substr(0, 300);
     std::replace(oneLine.begin(), oneLine.end(), '\n', ' ');
     g_host->log(g_host->plugin, HORIZON_LOG_INFO, "%s -> %s", line.c_str(), oneLine.c_str());
-    static std::string logged;
-    const std::string fault = editor::lastFault();
-    if (fault != logged) g_host->log(g_host->plugin, HORIZON_LOG_WARN, "%s", fault.c_str());
-    logged = fault;
     if (!toast) return;
     HorizonToast t = {};
     t.size = sizeof(t);
@@ -130,7 +145,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.2", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.3", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 
@@ -170,6 +185,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_OnEvent(const HorizonEvent* e) {
 // (HORIZON_HOST_FLAG_INPUT).
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
     if (!g_imgui || !g_host) return;
+    reportFault();
     const bool show = allowed() && !tools::state().broken && !g_host->menu_open();
     static bool flagged = false;
     if (show != flagged) g_host->set_host_flag(g_host->plugin, HORIZON_HOST_FLAG_INPUT, show);
@@ -184,7 +200,7 @@ HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawOverlay(void) {
 HORIZON_EXPORT void HORIZON_CALL HorizonPlugin_DrawMenu(void) {
     if (!g_imgui || !g_host) return;
     if (!g_supported) { ImGui::TextUnformatted(editor::text(editor::Result::WrongExe)); return; }
-    if (tools::state().broken) { ImGui::TextUnformatted("Stopped after an error. Restart the game."); return; }
+    if (tools::state().broken) { ImGui::TextUnformatted("Stopped after an error. Go to the main menu and open the map again."); return; }
     ImGui::TextUnformatted("The tools are at the left edge of the track editor.");
     ImGui::Spacing();
     if (!ImGui::BeginTable("##keys", 2, ImGuiTableFlags_SizingFixedFit)) return;

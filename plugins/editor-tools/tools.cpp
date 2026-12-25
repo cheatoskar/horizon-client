@@ -737,6 +737,7 @@ void newMap() {
     g_resync = true;
     g_state.mouse = Mouse::Editor;
     g_state.set[0] = g_state.set[1] = false;
+    g_state.broken = false; // the next map is a fresh one
     g_names.clear();
 }
 
