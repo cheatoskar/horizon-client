@@ -254,3 +254,11 @@ tests\run_perf_tests.cmd
 ## Licence
 
 MIT ([LICENSE](LICENSE)).
+
+---
+
+## How my projects fit together
+
+[![How my TrackMania projects fit together: games, loaders, mods, OpenTMF and the launcher](https://raw.githubusercontent.com/cheatoskar/tm-horizon/main/docs/images/ecosystem.png)](https://github.com/cheatoskar/tm-horizon/blob/main/docs/ecosystem.md)
+
+What runs where, and what runs together: [overview](https://github.com/cheatoskar/tm-horizon/blob/main/docs/ecosystem.md).
