@@ -41,13 +41,14 @@ struct Layout {
     size_t mobilItem, itemTree, treeRoot; // CSceneMobil::GetTree
     size_t pick[4];         // editor: the way to what the mouse points at, followed every frame
     size_t pickValid, pickPoint; // there: not 0 with something under the mouse; the point in the world
+    size_t inFrame;         // renderer: 1 while it draws a frame, until after Present
 };
 constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
-                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68};
+                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68, 0x348};
 constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54};
+                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54, 0x2f8};
 constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54}; // Original too
+                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54, 0x318}; // Original too
 
 // One row per exe, link addresses.
 struct Exe {
@@ -73,21 +74,23 @@ struct Exe {
     uintptr_t emptyChars;   // CFastStringBase<wchar_t>::s_EmptyChars
     uint32_t autoSaveHandler, removeHandler, createHandler; // the address these functions push first
     uint32_t oldHash;       // old: FNV-1a over the first 20 bytes of every function of the row, instead of the handlers
+    uintptr_t dirtyCall;    // global: the callback "a visual changed" {table, renderer, visualDirty}
+    uintptr_t visualDirty;  // CVisionViewport::VisualOnPlugDirty(CPlugVisual*)
 };
 constexpr Exe kExes[] = {
     // TMNF 2.11.26 and TMLoader 2.12.0
     {&kForever, 0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5ab4a0, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
-     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0},
+     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0, 0xd6eb04, 0x956ba0},
     // TMUF 2.11.26
     {&kForever, 0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5ab630, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
-     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0},
+     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0, 0xd70164, 0x956ae0},
     // Nations ESWC, Sunrise, Original (the 4 GB flag doesn't matter). RemoveBlock is called through the vtable.
     {&kEswc, 0x5ce7272f, 0xaf1560, 0xaefb20, 0x732e60, 0x733b80, 0x733da0, 0x733fd0, 0x6f9df0, 0x75cab0, 0x735a70, 0x6e4f50, 0x6e50a0, 0x7ac4a0, 0x4940b0,
-     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0xce255318},
+     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0xce255318, 0xca9248, 0x7eb200},
     {&kSunrise, 0x5cc8f0cf, 0xa4c5c8, 0xa4aaf8, 0x827890, 0x82cb30, 0x82cd50, 0x82cf60, 0x810fd0, 0x8507c0, 0x82e970, 0x7facd0, 0x7fae20, 0x89aaa0, 0x43e6d0,
-     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0x0c896da3},
+     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0x0c896da3, 0xb8e0cc, 0x6d5c10},
     {&kSunrise, 0x5d337477, 0xa482c8, 0xa467f8, 0x825d60, 0x82aeb0, 0x82b0d0, 0x82b2e0, 0x80f4d0, 0x84eb90, 0x82ccf0, 0x7f9220, 0x7f9370, 0x898ea0, 0x43e8b0,
-     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xad7792e3},
+     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xad7792e3, 0xb89324, 0x6d4f80},
 };
 
 // the same everywhere
@@ -124,6 +127,7 @@ using GetNodFn = void*(__thiscall*)(void* article, int flag);
 uintptr_t g_base = 0;        // where the exe really is (TMLoader's moves)
 const Exe* g_exe = nullptr; // nullptr = not usable
 const Layout* g_at = &kForever;
+bool g_renderer = false;     // found at the last action
 
 uintptr_t at(uintptr_t link) { return g_base + (link - kLinkBase); }
 template <class T> T game(uintptr_t link) { return reinterpret_cast<T>(at(link)); }
@@ -498,17 +502,51 @@ std::string lastFault() {
     return t;
 }
 
-Result run(void* app, Action action, void* user) {
-    __try { return runInside(app, action, user); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
+// The tools work during Present, and there the renderer still counts as drawing: every change of a model is then
+// uploaded at once. The game empties a model's vertices halfway through placing a block and uploads later; at once means
+// a vertex buffer of 0 bytes and a crash (Sunrise 2026-12-25). Its own editor builds between two frames, where changes
+// wait for the next one. So the renderer is told that no frame is being drawn while the tools work on the map.
+uint32_t* leaveFrame() {
+    __try {
+        void* call = *game<void**>(g_exe->dirtyCall);
+        g_renderer = call && field<uintptr_t>(call, 8) == at(g_exe->visualDirty);
+        if (!g_renderer) return nullptr;
+        uint32_t* in = &field<uint32_t>(field<void*>(call, 4), g_at->inFrame);
+        if (*in != 1) return nullptr;
+        *in = 0;
+        return in;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_renderer = false; return nullptr; }
 }
+void enterFrame(uint32_t* in) { if (in) *in = 1; }
+
+Result run(void* app, Action action, void* user) {
+    uint32_t* frame = leaveFrame();
+    Result r;
+    __try { r = runInside(app, action, user); } __except (noteFault(GetExceptionInformation())) { r = Result::Failed; }
+    enterFrame(frame);
+    return r;
+}
+bool rendererFound() { return g_renderer; }
 Result undo(void* app) {
-    __try { return press(app, true); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
+    uint32_t* frame = leaveFrame();
+    Result r;
+    __try { r = press(app, true); } __except (noteFault(GetExceptionInformation())) { r = Result::Failed; }
+    enterFrame(frame);
+    return r;
 }
 Result redo(void* app) {
-    __try { return press(app, false); } __except (noteFault(GetExceptionInformation())) { return Result::Failed; }
+    uint32_t* frame = leaveFrame();
+    Result r;
+    __try { r = press(app, false); } __except (noteFault(GetExceptionInformation())) { r = Result::Failed; }
+    enterFrame(frame);
+    return r;
 }
 bool outline(void* app, const Cells* cells, Colour colour) {
-    __try { return showFrame(app, cells, colour); } __except (noteFault(GetExceptionInformation())) { return false; }
+    uint32_t* frame = leaveFrame();
+    bool ok;
+    __try { ok = showFrame(app, cells, colour); } __except (noteFault(GetExceptionInformation())) { ok = false; }
+    enterFrame(frame);
+    return ok;
 }
 Coord mapSize(void* app) {
     __try {

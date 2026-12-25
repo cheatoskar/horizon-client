@@ -35,7 +35,7 @@ void reportFault() {
     static std::string logged;
     static bool told = false;
     const std::string fault = editor::lastFault();
-    if (fault != logged) g_host->log(g_host->plugin, HORIZON_LOG_WARN, "%s", fault.c_str());
+    if (fault != logged) g_host->log(g_host->plugin, HORIZON_LOG_WARN, "%s, renderer %s", fault.c_str(), editor::rendererFound() ? "found" : "not found");
     logged = fault;
     const bool broken = tools::state().broken;
     if (broken && !told) {
@@ -163,7 +163,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.5", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.6", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Test: select, fill, copy and move blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 

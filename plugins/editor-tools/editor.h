@@ -20,6 +20,7 @@ enum class Result {
 const char* text(Result r);
 // Where the game's code raised the exception behind Result::Failed, for the log. "" without one.
 std::string lastFault();
+bool rendererFound(); // at the last action: the switch that keeps the game from uploading half-built models
 
 // Once at start: compares the first bytes of every function that gets called.
 bool init(uintptr_t exeBase, uint32_t exeTimestamp);
