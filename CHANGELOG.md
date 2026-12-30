@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.7 (2026-12-30)
 
 - **Editor Tools 0.5.8: roads stay roads (all games).** Paste, Move, Turn, Mirror, Stack and Replace placed every road cell on its own, so a road came out as single squares (reported by a player for a garage road in Desert). They are now joined as they were. Fill and `//line` join a road too when the area is one cell wide.
 - **Editor Tools 0.5.8: turning stays in place.** An area turns around its middle and no longer around a corner. While pasting, the copy hangs at the cursor by its middle, and the game's own key for turning a block turns the copy.
