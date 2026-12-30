@@ -1,6 +1,7 @@
 // How the game itself does it (CTrackManiaEditorFree::TreatInput 0x477a50, a click with a block and with the eraser):
 //   place:  CanPlaceBlock, PlaceBlockSimple (= PlaceBlock with the chosen block) at the cursor, CTrackMania::AutoSave
 //   remove: GetBlockFromPlayField, RemoveBlock, AutoSave
+//   roads:  each cell is placed alone (shape 0), then AutoLinkRoads joins it with the one drawn before (PlaceRoadBlocks)
 //   both:   PlayfieldModified, then CGameCtnApp::UpdateBlockMobils and UpdateIconsStyle
 // AutoSave stores the whole map as one undo step, so many blocks followed by one AutoSave are one step.
 // UpdateBlockMobils moves new blocks from the map's waiting list into the scene: without it they exist unseen.
@@ -24,6 +25,8 @@ struct Layout {
     size_t canPlace;    // editor: CanPlaceBlock(info, GmNat3, dir, CFastStringInt&)
     size_t place;       // editor: PlaceBlock(info, skin, GmNat3, dir, variant, flag)
     size_t remove;      // editor: RemoveBlock(block, 1)
+    size_t linkRoads;   // editor: AutoLinkRoads(GmNat3, GmNat3)
+    size_t updateCursor; // editor: UpdateCursor(1), the cursor takes on the chosen block
     size_t showBlocks;  // app: UpdateBlockMobils()
     size_t treeUpdate;  // the frame's tree, called with 0 after UpdateBox
     size_t mobilShow, mobilHide; // the frame's mobil
@@ -42,13 +45,20 @@ struct Layout {
     size_t pick[4];         // editor: the way to what the mouse points at, followed every frame
     size_t pickValid, pickPoint; // there: not 0 with something under the mouse; the point in the world
     size_t inFrame;         // renderer: 1 while it draws a frame, until after Present
+    // models (CPlugTree)
+    size_t treeCount, treeChild, treeAdd, treeDelete; // slots: GetNbChild(), GetChild(i), AddChild(tree), DeleteChild(i)
+    size_t treeLocation, treeFlags;  // GmIso4; its use is kUsesLocation
+    size_t infoGroundSize, infoAirSize; // GmNat3 of the block's two versions
 };
-constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
-                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68, 0x348};
-constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54, 0x2f8};
-constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
-                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54, 0x318}; // Original too
+constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x124, 0xd4, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
+                             0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68, 0x348,
+                             0x7c, 0x80, 0x88, 0x9c, 0x5c, 0x9c, 0x58, 0x64};
+constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xdc, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+                          0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54, 0x2f8,
+                          0x8c, 0x90, 0x98, 0xac, 0x5c, 0x9c, 0x54, 0x60};
+constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xdc, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+                             0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54, 0x318,
+                             0x8c, 0x90, 0x98, 0xac, 0x60, 0xa0, 0x50, 0x5c}; // Original too
 
 // One row per exe, link addresses.
 struct Exe {
@@ -76,21 +86,31 @@ struct Exe {
     uint32_t oldHash;       // old: FNV-1a over the first 20 bytes of every function of the row, instead of the handlers
     uintptr_t dirtyCall;    // global: the callback "a visual changed" {table, renderer, visualDirty}
     uintptr_t visualDirty;  // CVisionViewport::VisualOnPlugDirty(CPlugVisual*)
+    // models at the cursor, as CGameCtnCursor::AddClipBlocksToCursor makes them
+    uintptr_t getMobil;     // CGameCtnBlockInfo::GetMobil(ground, variant, 0)
+    uintptr_t duplicate;    // CPlugTree::DuplicateRecursive()
+    uintptr_t mobilLoc;     // static CGameCtnBlock::GetMobilLoc(GmIso4&, const GmNat3& at, dir, const GmNat3& size)
+    uintptr_t pickDisable;  // CHmsItem::PickDisable()
 };
 constexpr Exe kExes[] = {
     // TMNF 2.11.26 and TMLoader 2.12.0
     {&kForever, 0x4d431494, 0xb3cd94, 0xb38734, 0x4bc7a0, 0x5aae30, 0x5ab210, 0x5ab4a0, 0x5a9e50, 0x4acb80, 0x5ad0a0, 0x6618e0, 0x661b30, 0x60cfa0, 0x935400,
-     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0, 0xd6eb04, 0x956ba0},
+     0x4a3e10, 0x4a3e60, 0x65b160, 0x5f4320, 0xbbf7dc, 0xa8c55e, 0xa8ba26, 0xa9d2c3, 0, 0xd6eb04, 0x956ba0,
+     0x662190, 0x849860, 0x60acb0, 0x53bb20},
     // TMUF 2.11.26
     {&kForever, 0x4b9e8add, 0xb3cd8c, 0xb3872c, 0x4bc420, 0x5aaf80, 0x5ab3a0, 0x5ab630, 0x5a9fa0, 0x4ac910, 0x5ad230, 0x661810, 0x661a60, 0x60d0c0, 0x935290,
-     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0, 0xd70164, 0x956ae0},
+     0x4a3ba0, 0x4a3bf0, 0x65b080, 0x4f1030, 0xbbf7bc, 0xa8bf5e, 0xa8b426, 0xa9ccc3, 0, 0xd70164, 0x956ae0,
+     0x6620c0, 0x8499c0, 0x60ae10, 0x53b950},
     // Nations ESWC, Sunrise, Original (the 4 GB flag doesn't matter). RemoveBlock is called through the vtable.
     {&kEswc, 0x5ce7272f, 0xaf1560, 0xaefb20, 0x732e60, 0x733b80, 0x733da0, 0x733fd0, 0x6f9df0, 0x75cab0, 0x735a70, 0x6e4f50, 0x6e50a0, 0x7ac4a0, 0x4940b0,
-     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0xce255318, 0xca9248, 0x7eb200},
+     0x733130, 0, 0x7a6230, 0x402530, 0xbb45d4, 0, 0, 0, 0xce255318, 0xca9248, 0x7eb200,
+     0x6e4b70, 0x4ec450, 0x6e27e0, 0x441350},
     {&kSunrise, 0x5cc8f0cf, 0xa4c5c8, 0xa4aaf8, 0x827890, 0x82cb30, 0x82cd50, 0x82cf60, 0x810fd0, 0x8507c0, 0x82e970, 0x7facd0, 0x7fae20, 0x89aaa0, 0x43e6d0,
-     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0x0c896da3, 0xb8e0cc, 0x6d5c10},
+     0x827b60, 0, 0x894660, 0x401280, 0xabc0e8, 0, 0, 0, 0x0c896da3, 0xb8e0cc, 0x6d5c10,
+     0x7fa8b0, 0x449700, 0x7f8510, 0x4bcc50},
     {&kSunrise, 0x5d337477, 0xa482c8, 0xa467f8, 0x825d60, 0x82aeb0, 0x82b0d0, 0x82b2e0, 0x80f4d0, 0x84eb90, 0x82ccf0, 0x7f9220, 0x7f9370, 0x898ea0, 0x43e8b0,
-     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xad7792e3, 0xb89324, 0x6d4f80},
+     0x826030, 0, 0x892a60, 0x401280, 0xab80e8, 0, 0, 0, 0xad7792e3, 0xb89324, 0x6d4f80,
+     0x7f8e00, 0x4498f0, 0x7f6a60, 0x4bcba0},
 };
 
 // the same everywhere
@@ -101,6 +121,7 @@ constexpr size_t kCursorDir = 0x3c;
 constexpr size_t kBlockSkin = 0x20;
 constexpr size_t kBlockInfo = 0x24;
 constexpr uint32_t kFlagPillar = 0x4000;     // RemoveBlock takes the block on top instead
+constexpr uint32_t kUsesLocation = 4, kLocationSet = 0x10000; // of a tree
 constexpr size_t kOldEditorUndo = 0x94;      // what the older editors note before undo (1) and redo (0)
 
 struct FastStringInt { uint32_t length; wchar_t* chars; };
@@ -118,11 +139,19 @@ using GetInfoFn = void*(__thiscall*)(void* collection, uint32_t index);
 using IdStringFn = const char*(__thiscall*)(const void* id);
 using CanPlaceFn = int(__thiscall*)(void* editor, void* info, Coord at, uint32_t dir, FastStringInt* why);
 using PlaceFn = void*(__thiscall*)(void* editor, void* info, void* skin, Coord at, uint32_t dir, uint32_t variant, int flag);
+using LinkRoadsFn = int(__thiscall*)(void* editor, Coord a, Coord b);
 using RemoveFn = int(__thiscall*)(void* editor, void* block, int flag);
 using StringFreeFn = void(__thiscall*)(FastStringInt* s);
 using UpdateBoxFn = void(__thiscall*)(void* frame, FastBuffer* cells, Coord* size);
 using WithIntFn = void(__thiscall*)(void* self, int value);
 using GetNodFn = void*(__thiscall*)(void* article, int flag);
+using GetMobilFn = void*(__thiscall*)(void* info, int ground, uint32_t variant, uint32_t sub);
+using DuplicateFn = void*(__thiscall*)(void* tree);
+using MobilLocFn = void(__cdecl*)(float* iso, const Coord* at, uint32_t dir, const Coord* size);
+using CountFn = uint32_t(__thiscall*)(void* tree);
+using ChildFn = void*(__thiscall*)(void* tree, uint32_t index);
+using DeleteChildFn = void(__thiscall*)(void* tree, uint32_t index);
+using AddChildFn = void(__thiscall*)(void* tree, void* child);
 
 uintptr_t g_base = 0;        // where the exe really is (TMLoader's moves)
 const Exe* g_exe = nullptr; // nullptr = not usable
@@ -135,6 +164,7 @@ template <class T> T& field(void* p, size_t off) { return *reinterpret_cast<T*>(
 template <class T> T method(void* obj, size_t slot) { return reinterpret_cast<T>((*reinterpret_cast<uintptr_t**>(obj))[slot / 4]); }
 
 Session g_look = {};
+struct { void* challenge; void* collection; void* info; } g_held = {}; // the chosen block while the cursor is bare, with the map's reference on it
 
 Result look(void* app, Session* s) {
     if (!g_exe) return Result::WrongExe;
@@ -152,6 +182,10 @@ Result look(void* app, Session* s) {
     s->dir = field<uint32_t>(cursor, kCursorDir) & 3;
     s->size = field<Coord>(s->challenge, g_at->challengeSize);
     s->chosen = field<void*>(s->challenge, g_at->challengeBlockInfo);
+    s->bare = !s->chosen;
+    if (g_held.challenge != s->challenge || g_held.collection != field<void*>(s->challenge, g_at->challengeCollection)) g_held = {}; // another map
+    s->held = g_held.info != nullptr;
+    if (s->bare) s->chosen = g_held.info;
     const int mode = field<int>(ed, g_at->editorBlocked);
     if (g_at->old ? mode != 4 && mode != 5 : mode != 0) return Result::Busy;
     return s->size.x && s->size.x <= 255 && s->size.y && s->size.y <= 255 && s->size.z && s->size.z <= 255 ? Result::Ok : Result::Failed;
@@ -184,6 +218,95 @@ constexpr size_t kTableSlots = 256;
 uintptr_t* g_table = nullptr; // [0] type info, functions from [1]
 uintptr_t* g_original = nullptr;
 
+// Without a chosen block, as right after opening a map, the game shows a plain cursor.
+void changeCursor(Session& s, void* user) {
+    void*& now = field<void*>(s.challenge, g_at->challengeBlockInfo);
+    if (*static_cast<bool*>(user)) {
+        if (!now) return;
+        g_held = {s.challenge, field<void*>(s.challenge, g_at->challengeCollection), now};
+        now = nullptr;
+    } else {
+        if (!g_held.info) return;
+        const bool back = !now; // the player may have chosen another one meanwhile
+        if (back) now = g_held.info;
+        g_held = {};
+        if (!back) return;
+    }
+    method<WithIntFn>(s.editor, g_at->updateCursor)(s.editor, 1);
+}
+
+// CSceneMobil::GetTree, inlined
+void* treeOf(void* mobil) {
+    void* item = field<void*>(mobil, g_at->mobilItem);
+    void* solid = item ? field<void*>(item, g_at->itemTree) : nullptr;
+    return solid ? field<void*>(solid, g_at->treeRoot) : nullptr;
+}
+
+// The models of a copy at the cursor hang under the frame's own object: the game leaves that one alone, while it builds
+// the model of its cursor anew at every move. They go with the editor if it closes.
+bool g_models = false; // this exe has what they need
+struct Hung {
+    void* info;
+    int ground;
+    uint32_t variant;
+    bool operator==(const Hung& o) const { return info == o.info && ground == o.ground && variant == o.variant; }
+};
+std::vector<Hung> g_hung;
+void* g_hungAt = nullptr;  // the frame's object
+uint32_t g_ownTrees = 0;   // what the frame itself has
+
+void dropModels(void* mobil) {
+    if (g_hungAt == mobil && !g_hung.empty()) {
+        void* tree = treeOf(mobil);
+        for (uint32_t n = method<CountFn>(tree, g_at->treeCount)(tree); n > g_ownTrees; n--) method<DeleteChildFn>(tree, g_at->treeDelete)(tree, n - 1);
+    }
+    g_hung.clear();
+    g_hungAt = nullptr;
+}
+
+void hangModels(void* mobil, const std::vector<Model>& models, const std::vector<int>& ground) {
+    void* tree = treeOf(mobil);
+    if (!tree) return;
+    std::vector<Hung> want;
+    std::vector<const Model*> which;
+    std::vector<void*> source;
+    for (size_t i = 0; i < models.size(); i++) {
+        const Model& m = models[i];
+        Hung h = {m.info, ground[i], m.variant};
+        void* from = game<GetMobilFn>(g_exe->getMobil)(m.info, h.ground, h.variant, 0);
+        if (!from && h.variant) from = game<GetMobilFn>(g_exe->getMobil)(m.info, h.ground, h.variant = 0, 0);
+        void* t = from ? treeOf(from) : nullptr;
+        if (!t) continue;
+        want.push_back(h);
+        which.push_back(&m);
+        source.push_back(t);
+    }
+    // the same blocks at another place only move
+    if (g_hungAt != mobil || !(g_hung == want) || method<CountFn>(tree, g_at->treeCount)(tree) != g_ownTrees + want.size()) {
+        dropModels(mobil);
+        g_ownTrees = method<CountFn>(tree, g_at->treeCount)(tree);
+        g_hungAt = mobil;
+        for (size_t i = 0; i < want.size(); i++) {
+            void* copy = game<DuplicateFn>(g_exe->duplicate)(source[i]);
+            method<AddChildFn>(tree, g_at->treeAdd)(tree, copy);
+            g_hung.push_back(want[i]);
+        }
+        game<AppFn>(g_exe->pickDisable)(field<void*>(mobil, g_at->mobilItem)); // the mouse means the map behind them
+    }
+    // the frame hangs a little above the ground, the models must not
+    const bool moved = (field<uint32_t>(tree, g_at->treeFlags) & kUsesLocation) != 0;
+    const float* frame = &field<float>(tree, g_at->treeLocation) + 9;
+    for (size_t i = 0; i < want.size(); i++) {
+        void* copy = method<ChildFn>(tree, g_at->treeChild)(tree, g_ownTrees + uint32_t(i));
+        float iso[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+        const Coord size = field<Coord>(want[i].info, want[i].ground ? g_at->infoGroundSize : g_at->infoAirSize);
+        game<MobilLocFn>(g_exe->mobilLoc)(iso, &which[i]->at, which[i]->dir, &size);
+        for (int k = 0; moved && k < 3; k++) iso[9 + k] -= frame[k];
+        memcpy(&field<float>(copy, g_at->treeLocation), iso, sizeof(iso)); // CPlugTree::SetLocation and SetUseLocation
+        field<uint32_t>(copy, g_at->treeFlags) |= kUsesLocation | kLocationSet;
+    }
+}
+
 void hideFrame(void* mobil) {
     if (g_table && field<uintptr_t*>(mobil, 0) == g_table + 1) field<uintptr_t*>(mobil, 0) = g_original;
     method<AppFn>(mobil, g_at->mobilHide)(mobil);
@@ -208,13 +331,14 @@ void keepFrame(void* mobil) {
     if (table == g_original) field<uintptr_t*>(mobil, 0) = g_table + 1;
 }
 
-bool showFrame(void* app, const Cells* cells, Colour colour) {
+bool showFrame(void* app, const Cells* cells, Colour colour, bool models) {
     Session s = {};
     const Result r = look(app, &s);
     if (r != Result::Ok && !(r == Result::Busy && !cells)) return r != Result::Failed; // hiding also works while busy
     void* frame = field<void*>(s.editor, g_at->editorFrame);
     void* mobil = field<void*>(s.editor, g_at->editorFrameMobil);
     if (!frame || !mobil) return false;
+    if (!models) dropModels(mobil);
     if (!cells || cells->size().x != s.size.x || cells->size().y != s.size.y || cells->size().z != s.size.z) {
         hideFrame(mobil);
         return true;
@@ -229,8 +353,7 @@ bool showFrame(void* app, const Cells* cells, Colour colour) {
     static const float kColours[4][4] = {{0.05f, 0.45f, 0.9f, 1.0f}, {0.1f, 0.8f, 0.15f, 1.0f}, {0.95f, 0.8f, 0.05f, 1.0f}, {0.9f, 0.12f, 0.08f, 1.0f}};
     memcpy(&field<float>(frame, 0x30), kColours[int(colour)], sizeof(kColours[0]));
     game<UpdateBoxFn>(g_exe->updateBox)(frame, &b, &size);
-    // CSceneMobil::GetTree, inlined
-    void* tree = field<void*>(field<void*>(field<void*>(mobil, g_at->mobilItem), g_at->itemTree), g_at->treeRoot);
+    void* tree = treeOf(mobil);
     method<WithIntFn>(tree, g_at->treeUpdate)(tree, 0);
     keepFrame(mobil);
     return true;
@@ -253,6 +376,19 @@ bool matchesOld(const Exe& e) {
                         e.idString, e.updateBox, e.stringFree, e.blockAtPoint})
         for (int i = 0; i < 20; i++) h = (h ^ reinterpret_cast<const uint8_t*>(f)[i]) * 0x01000193;
     return h == e.oldHash;
+}
+
+// The four functions of the models, compared by their first 12 bytes: up to there no address of the exe is in them.
+bool hasModels(const Exe& e) {
+    static const uint8_t kGetMobil[] = {0x8b, 0x44, 0x24, 0x08, 0x8b, 0x54, 0x24, 0x04};
+    const auto same = [](uintptr_t f, const uint8_t* want, size_t n) { return memcmp(reinterpret_cast<const void*>(at(f)), want, n) == 0; };
+    static const uint8_t kDuplicate[] = {0x8b, 0x01, 0x8b, 0x90, 0xc8, 0, 0, 0, 0x56, 0x6a, 0x00, 0x6a}, kDuplicateOld[] = {0x8b, 0x01, 0x56, 0x6a, 0x00, 0x6a, 0x01, 0x68};
+    static const uint8_t kLoc[] = {0x8b, 0x44, 0x24, 0x08, 0x8b, 0x10, 0xdb, 0x00, 0x85, 0xd2}, kLocOld[] = {0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x08};
+    static const uint8_t kPick[] = {0x51, 0x8b, 0x41, 0x14, 0x56, 0x8b, 0x70, 0x64};
+    const uint8_t kPickOld[] = {0x51, 0x8b, 0x41, uint8_t(e.layout->itemTree), 0x56, 0x8b, 0x70, uint8_t(e.layout->treeRoot)};
+    const bool old = e.layout->old;
+    return same(e.getMobil, kGetMobil, sizeof(kGetMobil)) && (old ? same(e.duplicate, kDuplicateOld, sizeof(kDuplicateOld)) : same(e.duplicate, kDuplicate, sizeof(kDuplicate))) &&
+           (old ? same(e.mobilLoc, kLocOld, sizeof(kLocOld)) : same(e.mobilLoc, kLoc, sizeof(kLoc))) && (old ? same(e.pickDisable, kPickOld, sizeof(kPickOld)) : same(e.pickDisable, kPick, sizeof(kPick)));
 }
 
 bool matches(const Exe& e) {
@@ -291,7 +427,7 @@ bool init(uintptr_t exeBase, uint32_t exeTimestamp) {
     if (!exeBase) return false;
     __try {
         for (const Exe& e : kExes)
-            if (e.timestamp == exeTimestamp && matches(e)) { g_exe = &e; g_at = e.layout; }
+            if (e.timestamp == exeTimestamp && matches(e)) { g_exe = &e; g_at = e.layout; g_models = hasModels(e); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { g_exe = nullptr; }
     return g_exe != nullptr;
 }
@@ -413,6 +549,21 @@ bool Session::underMouse(Block* out) {
     return b && read(b, out);
 }
 
+namespace {
+// Only something to look at: when it fails, pasting goes on with the frame alone.
+bool hangSafe(void* mobil, const std::vector<Model>& models, const std::vector<int>& ground) {
+    __try { hangModels(mobil, models, ground); return true; } __except (noteFault(GetExceptionInformation())) { return false; }
+}
+} // namespace
+
+void Session::show(const std::vector<Model>& models) {
+    void* mobil = field<void*>(editor, g_at->editorFrameMobil);
+    if (!g_models || !mobil) return;
+    std::vector<int> on;
+    for (const Model& m : models) on.push_back(ground(m.info, m.at, m.dir));
+    g_models = hangSafe(mobil, models, on);
+}
+
 void* Session::blockAt(Coord c) { return valid(c) ? game<GetBlockFn>(g_exe->getBlock)(challenge, c) : nullptr; }
 
 bool Session::fits(void* i, Coord c, uint32_t d) {
@@ -442,6 +593,8 @@ bool Session::placeInto(void* i, void* skin, Coord c, uint32_t d, uint32_t flags
         if (!valid(u)) return false;
     return game<CreateBlockFn>(g_exe->createBlock)(challenge, i, c, d, flags & 0x3f, ground(i, c, d), (flags >> 13) & 1, skin) != nullptr;
 }
+
+bool Session::join(Coord a, Coord b) { return valid(a) && valid(b) && method<LinkRoadsFn>(editor, g_at->linkRoads)(editor, a, b) != 0; }
 
 bool Session::remove(void* node) { return method<RemoveFn>(editor, g_at->remove)(editor, node, 1) != 0; }
 
@@ -541,10 +694,12 @@ Result redo(void* app) {
     enterFrame(frame);
     return r;
 }
-bool outline(void* app, const Cells* cells, Colour colour) {
+void newMap() { g_held = {}; g_hung.clear(); g_hungAt = nullptr; }
+Result bareCursor(void* app, bool on) { return run(app, changeCursor, &on); }
+bool outline(void* app, const Cells* cells, Colour colour, bool models) {
     uint32_t* frame = leaveFrame();
     bool ok;
-    __try { ok = showFrame(app, cells, colour); } __except (noteFault(GetExceptionInformation())) { ok = false; }
+    __try { ok = showFrame(app, cells, colour, models); } __except (noteFault(GetExceptionInformation())) { ok = false; }
     enterFrame(frame);
     return ok;
 }

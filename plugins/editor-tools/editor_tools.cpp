@@ -52,8 +52,9 @@ void reportFault() {
 // Game thread, at the end of a frame. Hotkeys answer with a toast, the window with its log.
 void execute(const std::string& line, bool toast) {
     if (!g_host || !allowed()) return;
-    if (line == "mode") {
-        tools::state().occupied = tools::Occupied((int(tools::state().occupied) + 1) % 3);
+    if (line.rfind("mode", 0) == 0) { // "mode": the next one, "mode 0": this one
+        const int now = line.size() > 5 ? line[5] - '0' : int(tools::state().occupied) + 1;
+        tools::state().occupied = tools::Occupied(now % 3);
         if (tools::state().mouse == tools::Mouse::Paste) tools::showSelection(app(), true); // other blocks fit now
         return;
     }
@@ -163,7 +164,7 @@ void drawSheet() {
 extern "C" {
 
 static const HorizonPluginInfo kInfo = {
-    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.7", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
+    HORIZON_ABI, "editor-tools", "Editor Tools", "0.5.8", HORIZON_GAME_FOREVER | HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL, HORIZON_CAP_MENU | HORIZON_CAP_OVERLAY | HORIZON_CAP_GAME_EVENTS, HORIZON_FLAG_SOLO_ONLY | HORIZON_FLAG_LIVE_TOGGLE,
     "cheatoskar", "Mark, copy, move, mirror and fill blocks in the track editor.", HORIZON_ABI_MINOR,
 };
 

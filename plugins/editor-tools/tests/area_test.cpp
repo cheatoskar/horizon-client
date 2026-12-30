@@ -77,6 +77,28 @@ int main() {
     check(mirrorImage(pairs, 3, "Left", true, 1, Across::X, &partner, &to) && partner == "Right" && to == 3, "left becomes right");
     check(!mirrorImage(pairs, 3, "Left", false, 0, Across::X, &partner, &to) && !mirrorImage(pairs, 3, "Other", true, 0, Across::X, &partner, &to), "unknown ones are not guessed");
     check(mirrorImage("Road", true, true, 1, Across::X, &partner, &to) && partner == "Road" && to == 3, "roads are their own image");
+    // roads
+    check(roadLinks(0, 3) == 0 && roadLinks(1, 2) == 4 && roadLinks(3, 1) == 10 && roadLinks(3, 0) == 5 && roadLinks(2, 0) == 3 && roadLinks(2, 1) == 6 && roadLinks(2, 2) == 12 && roadLinks(2, 3) == 9 && roadLinks(4, 3) == 11 && roadLinks(5, 0) == 15, "what a road is joined with");
+    check(roadLinks(3, 2) == 5 && roadLinks(3, 3) == 10 && roadLinks(5, 2) == 15 && roadLinks(9, 0) == 0, "the same road the other way round, unknown shapes");
+    bool same = true, quarter = true, mirrors = true;
+    for (uint32_t l = 0; l < 16; l++) {
+        uint32_t shape = 0, to1 = 0, shape2 = 0, to2 = 0;
+        roadShape(l, &shape, &to1);
+        same &= roadLinks(shape, to1) == l;
+        roadShape(turnedLinks(l), &shape2, &to2);
+        quarter &= shape == shape2 && (!shape || roadLinks(shape, (to1 + 1) & 3) == turnedLinks(l)); // as CreateBlock gets it
+        roadShape(mirroredLinks(l, Across::X), &shape2, &to2);
+        mirrors &= shape == shape2 && mirroredLinks(mirroredLinks(l, Across::X), Across::X) == l && mirroredLinks(l, Across::Z) == turnedLinks(turnedLinks(mirroredLinks(l, Across::X)));
+    }
+    check(same && quarter && mirrors, "roads turn and mirror with all their joints");
+    check(mirroredLinks(3, Across::X) == 9 && mirroredLinks(1, Across::X) == 1 && mirroredLinks(1, Across::Z) == 4, "a curve in the mirror");
+    // the middle stays
+    const int once = turnedCorner(10, 6, 3, 32), twice = turnedCorner(once, 3, 6, 32);
+    check(once == 11 && twice == 10 && turnedCorner(10, 3, 6, 32) == 9 && turnedCorner(0, 1, 8, 32) == 0 && turnedCorner(30, 1, 8, 32) == 24, "turned around the middle, inside the map");
+    Offset held = {1, 0, 2};
+    int hw = 4, hd = 5;
+    for (int i = 0; i < 4; i++) { held = turn(held, hd); std::swap(hw, hd); }
+    check(held.x == 1 && held.z == 2, "four quarters bring the held cell back");
     // the list of mirror images: every one mirrored again is the block itself
     static const MirrorPair kList[] = {
 #include "../mirror_pairs.inc"

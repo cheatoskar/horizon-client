@@ -37,12 +37,20 @@ struct Block {
     uint32_t dir, flags;
 };
 
+// A block that is only shown, not placed.
+struct Model {
+    void* info;
+    Coord at;
+    uint32_t dir, variant;
+};
+
 // The open map while one action runs (see run). Game thread.
 class Session {
 public:
     Coord size, cursor;  // the map's, in blocks; the editor's cursor
     uint32_t dir;        // the cursor's direction
     void* chosen;        // block info picked in the editor, may be null
+    bool bare, held;     // the cursor shows no block; bareCursor keeps the chosen one
 
     std::vector<std::string> names();          // every block of this environment
     void* info(size_t nameIndex);              // loads it when needed, may be null
@@ -64,10 +72,14 @@ public:
     std::string why;                           // what the game said when it refused, in the player's language
     // Without the game's check, into other blocks too: they stay. flags = Block::flags of the original, or 0.
     bool placeInto(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags);
+    // Joins two roads next to each other, as drawing from one to the other does. False: nothing changed.
+    bool join(Coord a, Coord b);
     bool remove(void* node);
     void drop(void* skin); // gives back what keep took
     void keep(void* skin);                     // a skin on the clipboard outlives its block (never released: a few bytes)
     void finish();                             // one undo step, new blocks appear
+    // Hangs the models of these blocks into the map, instead of the ones before. outline(..., true) shows them.
+    void show(const std::vector<Model>& models);
 
     void* app; void* editor; void* challenge;
 private:
@@ -83,9 +95,14 @@ Result run(void* app, Action action, void* user);
 Result undo(void* app);
 Result redo(void* app);
 
+// Takes the chosen block off the cursor (Session::chosen still names it) or gives it back.
+Result bareCursor(void* app, bool on);
+void newMap(); // forgets the block it keeps
+
 // Shows the game's frame around the cells, null hides it. False: not possible (only the frame is missing then).
 enum class Colour { Blue, Green, Yellow, Red };
-bool outline(void* app, const Cells* cells, Colour colour = Colour::Blue);
+// models: the ones of Session::show stay, otherwise they go.
+bool outline(void* app, const Cells* cells, Colour colour = Colour::Blue, bool models = false);
 Coord mapSize(void* app); // 0,0,0 without an open editor
 
 } // namespace editor

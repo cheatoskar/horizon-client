@@ -12,6 +12,7 @@ namespace {
 using namespace editor;
 
 constexpr size_t kMaxCells = 8192;
+constexpr size_t kMaxModels = 400; // of a copy at the cursor, the frame shows the rest
 
 // One copied block: the box it takes, relative to the clipboard's corner.
 struct Piece {
@@ -20,11 +21,14 @@ struct Piece {
     void* skin;
     Offset lo, hi;
     uint32_t dir, flags;
+    uint32_t links; // roads: where they go on
 };
 struct Clipboard {
     std::vector<Piece> pieces;
     int w = 0, h = 0, d = 0;
+    Offset held = {}; // the cell at the cursor while pasting: the middle of the lowest level, it stays there when the copy turns
 };
+constexpr uint32_t kShapeBits = 0x3f; // of Block::flags
 
 State g_state = {{}, {}, Occupied::Replace, Mouse::Editor, false};
 Coord g_last = {};     // the block the player placed last
@@ -114,12 +118,28 @@ struct Job {
         }
         return out;
     }
-    // Removing one block may take others with it: each is looked up again before its turn.
-    void removeAll(const std::vector<Block>& list) {
-        for (const Block& b : list) {
-            const std::vector<Block> now = s.blocks();
-            if (std::none_of(now.begin(), now.end(), [&](const Block& n) { return n.node == b.node && n.info == b.info && same(n.at, b.at); })) continue;
-            if (s.remove(b.node)) { removed++; changed = true; }
+    // Removing one block changes others: some go with it, the roads next to it are built anew with another shape, and
+    // what it had replaced comes back. So each one is looked up by its place, and what stands there afterwards goes too.
+    void removeAll(std::vector<Block> list) {
+        using Spot = std::tuple<void*, uint32_t, uint32_t, uint32_t>;
+        const auto spot = [](const Block& b) { return Spot(b.info, b.at.x, b.at.y, b.at.z); };
+        std::set<Spot> before, listed;
+        Cells cleared(s.size);
+        std::vector<Coord> u;
+        for (const Block& b : s.blocks()) before.insert(spot(b));
+        for (const Block& b : list) { listed.insert(spot(b)); s.units(b.info, b.at, b.dir, &u); add(&cleared, u); }
+        for (int round = 0; round < 4 && !list.empty(); round++) {
+            bool any = false;
+            for (const Block& b : list) {
+                void* node = nullptr;
+                for (const Block& n : s.blocks())
+                    if (spot(n) == spot(b) && (!node || n.node == b.node)) node = n.node;
+                if (node && s.remove(node)) { removed++; changed = any = true; }
+            }
+            if (!any) return;
+            list.clear();
+            for (const Block& b : touching(cleared))
+                if (listed.count(spot(b)) || !before.count(spot(b))) list.push_back(b);
         }
     }
     bool put(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags) {
@@ -129,6 +149,31 @@ struct Job {
         changed |= ok;
         return ok;
     }
+    // The game places every road cell on its own; this joins them again. links: where each one goes on.
+    struct Road { Coord at; void* info; uint32_t links; };
+    void joinRoads(const std::vector<Road>& roads) {
+        using At = std::tuple<uint32_t, uint32_t, uint32_t>;
+        if (roads.empty()) return;
+        std::map<At, const Road*> own;
+        std::map<At, void*> there;
+        for (const Road& r : roads) own[At(r.at.x, r.at.y, r.at.z)] = &r;
+        for (const Block& b : s.blocks())
+            if (s.type(b.info) == kRoad) there[At(b.at.x, b.at.y, b.at.z)] = b.info;
+        for (const Road& r : roads)
+            for (uint32_t d = 0; d < 4; d++) {
+                if (!(r.links >> d & 1)) continue;
+                const Offset o = step(d);
+                const Coord next = {r.at.x + o.x, r.at.y, r.at.z + o.z};
+                const At a(r.at.x, r.at.y, r.at.z), b(next.x, next.y, next.z);
+                const auto mine = there.find(a), other = there.find(b);
+                if (mine == there.end() || other == there.end() || mine->second != r.info) continue; // refused, or no road there
+                // one of these roads: only when both went on; one that stood here before: only the same kind
+                const auto also = own.find(b);
+                if (also != own.end() ? !(also->second->links >> ((d + 2) & 3) & 1) : other->second != r.info) continue;
+                changed |= s.join(r.at, next);
+            }
+    }
+    static uint32_t linksOf(const Block& b) { return roadLinks(b.flags & kShapeBits, b.dir); }
     void done(const std::string& extra = "") {
         std::string t;
         if (placed) t = plural(placed, "block") + " placed";
@@ -189,6 +234,22 @@ struct Job {
             removeAll(before);
         }
         for (const Target& t : targets) put(t.info, nullptr, t.at, t.dir, 0);
+        // one cell wide: a road like one drawn with the mouse. A wider area stays single cells, it has no direction.
+        if (lo.x == hi.x || lo.z == hi.z) {
+            std::vector<Road> roads;
+            for (const Target& t : targets)
+                if (s.type(t.info) == kRoad) roads.push_back({t.at, t.info, lo.x == hi.x ? 1u | 4u : 2u | 8u});
+            std::vector<Road> inside;
+            for (const Road& r : roads) { // not beyond the area
+                Road own = r;
+                for (uint32_t d = 0; d < 4; d++) {
+                    const Offset o = step(d);
+                    if (std::none_of(roads.begin(), roads.end(), [&](const Road& q) { return q.info == r.info && same(q.at, {r.at.x + o.x, r.at.y, r.at.z + o.z}); })) own.links &= ~(1u << d);
+                }
+                inside.push_back(own);
+            }
+            joinRoads(inside);
+        }
         if (!placed && removed && !targets.empty()) { // the game refused every one: what was there comes back
             for (const Block& b : before) s.placeInto(b.info, b.skin, b.at, b.dir, b.flags);
             reply = bad("The game refuses this block here" + (s.why.empty() ? std::string() : "\n" + s.why));
@@ -207,22 +268,28 @@ struct Job {
         std::vector<Block> extra;
         for (const Block& b : s.blocks()) {
             const auto i = want.find(key(b));
-            if (i == want.end()) { extra.push_back(b); continue; }
-            want.erase(i);
-            have.insert(key(b));
+            if (i == want.end()) extra.push_back(b);
+            else want.erase(i);
         }
         removeAll(extra);
+        for (const Block& b : s.blocks()) have.insert(key(b));
         for (const Block& b : before) {
             const auto i = have.find(key(b));
             if (i != have.end()) have.erase(i);
             else changed |= s.placeInto(b.info, b.skin, b.at, b.dir, b.flags);
         }
+        // roads that stood next to a removed one let go of it
+        std::vector<Road> roads;
+        for (const Block& b : before)
+            if (s.type(b.info) == kRoad) roads.push_back({b.at, b.info, linksOf(b)});
+        joinRoads(roads);
     }
 
     // ---- clipboard
     Clipboard take(const Box& b, const std::vector<Block>& list) {
         Clipboard c;
         c.w = int(b.hi.x - b.lo.x) + 1; c.h = int(b.hi.y - b.lo.y) + 1; c.d = int(b.hi.z - b.lo.z) + 1;
+        c.held = {(c.w - 1) / 2, 0, (c.d - 1) / 2};
         std::vector<Coord> u;
         for (const Block& x : list) {
             s.units(x.info, x.at, x.dir, &u);
@@ -231,7 +298,8 @@ struct Job {
             for (Coord v : u) { lo = Box(lo, v).lo; hi = Box(hi, v).hi; }
             s.keep(x.skin);
             c.pieces.push_back({s.name(x.info), s.type(x.info) == kRoad, (x.flags & 0x1000) != 0, x.skin, {int(lo.x) - int(b.lo.x), int(lo.y) - int(b.lo.y), int(lo.z) - int(b.lo.z)},
-                                {int(hi.x) - int(b.lo.x), int(hi.y) - int(b.lo.y), int(hi.z) - int(b.lo.z)}, x.dir, x.flags});
+                                {int(hi.x) - int(b.lo.x), int(hi.y) - int(b.lo.y), int(hi.z) - int(b.lo.z)}, x.dir, x.flags,
+                                s.type(x.info) == kRoad ? linksOf(x) : 0});
         }
         std::stable_sort(c.pieces.begin(), c.pieces.end(), [](const Piece& p, const Piece& q) { return p.lo.y < q.lo.y; });
         return c;
@@ -271,7 +339,10 @@ struct Job {
         Cells cells(s.size);
         for (const Target& t : targets) add(&cells, t.cells);
         if (g_state.occupied == Occupied::Replace) removeAll(touching(cells));
-        for (const Target& t : targets) put(t.info, t.piece->skin, t.at, t.piece->dir, t.piece->flags);
+        std::vector<Road> roads;
+        for (const Target& t : targets)
+            if (put(t.info, t.piece->skin, t.at, t.piece->dir, t.piece->flags) && t.piece->road) roads.push_back({t.at, t.info, t.piece->links});
+        if (g_state.occupied != Occupied::Overlap) joinRoads(roads); // placeInto keeps their shapes
     }
     static void rotate(Clipboard* c) {
         for (Piece& p : c->pieces) {
@@ -279,7 +350,9 @@ struct Job {
             p.lo = {(std::min)(a.x, b.x), a.y, (std::min)(a.z, b.z)};
             p.hi = {(std::max)(a.x, b.x), b.y, (std::max)(a.z, b.z)};
             p.dir = (p.dir + 1) & 3;
+            p.links = turnedLinks(p.links);
         }
+        c->held = turn(c->held, c->d);
         std::swap(c->w, c->d);
     }
     // Blocks without a known mirror image stay as they are: their names.
@@ -290,7 +363,14 @@ struct Job {
             const Offset one = editor::mirrored(p.lo, c->w, c->d, a), other = editor::mirrored(p.hi, c->w, c->d, a);
             p.lo = {(std::min)(one.x, other.x), one.y, (std::min)(one.z, other.z)};
             p.hi = {(std::max)(one.x, other.x), other.y, (std::max)(one.z, other.z)};
+            if (p.road && p.links) { // a curve looks another way than its direction alone tells
+                uint32_t shape = 0;
+                p.links = mirroredLinks(p.links, a);
+                roadShape(p.links, &shape, &p.dir);
+                p.flags = (p.flags & ~kShapeBits) | shape;
+            }
         }
+        c->held = editor::mirrored(c->held, c->w, c->d, a);
         return without;
     }
     // No word: left and right as the cursor points. A direction: the way it goes, as in WorldEdit.
@@ -333,6 +413,7 @@ struct Job {
         done(extra);
     }
 
+    static Offset atCursor(const Session& s) { return {int(s.cursor.x) - g_clip.held.x, int(s.cursor.y) - g_clip.held.y, int(s.cursor.z) - g_clip.held.z}; }
     void run();
 };
 
@@ -399,10 +480,13 @@ void Job::run() {
                 return std::none_of(maskInfos.begin(), maskInfos.end(), [&](const Choice& m) { return m.info == x.info; });
             }), list.end());
         removeAll(list);
+        std::vector<Road> roads;
         for (const Block& x : list) {
             const Choice& choice = choices[pick(mix, g_random.next())];
-            if (choice.info) put(choice.info, nullptr, x.at, direction(choice.dir, x.dir), 0);
+            if (!choice.info || !put(choice.info, nullptr, x.at, direction(choice.dir, x.dir), 0)) continue;
+            if (s.type(choice.info) == kRoad && s.type(x.info) == kRoad) roads.push_back({x.at, choice.info, linksOf(x)});
         }
+        joinRoads(roads); // one road for another keeps its way
         done();
     } else if (c == "copy" || c == "cut") {
         if (!selection(&b)) return;
@@ -410,10 +494,17 @@ void Job::run() {
         if (list.empty()) { reply = bad("No blocks in the selection"); return; }
         g_clip = take(b, list);
         if (c == "cut") removeAll(list);
-        reply = good(plural(g_clip.pieces.size(), "block") + (c == "cut" ? " cut" : " copied"));
+        const size_t stayed = c == "cut" ? touching(boxCells(s.size, b, Shape::Box)).size() : 0;
+        reply = good(plural(g_clip.pieces.size(), "block") + (c == "cut" ? " cut" : " copied") + (stayed ? ", " + str(int64_t(stayed)) + " could not be removed" : ""));
     } else if (c == "paste") {
         if (g_clip.pieces.empty()) { reply = bad("Nothing copied"); return; }
-        put(g_clip, {int(s.cursor.x), int(s.cursor.y), int(s.cursor.z)});
+        const Offset at = atCursor(s);
+        put(g_clip, at);
+        if (placed) { // Turn, Mirror and Move go on with what was just put there
+            const auto in = [](int v, uint32_t size) { return uint32_t((std::max)(0, (std::min)(v, int(size) - 1))); };
+            select(Box({in(at.x, s.size.x), in(at.y, s.size.y), in(at.z, s.size.z)},
+                       {in(at.x + g_clip.w - 1, s.size.x), in(at.y + g_clip.h - 1, s.size.y), in(at.z + g_clip.d - 1, s.size.z)}));
+        }
         done();
     } else if (c == "rotate") {
         n = 90;
@@ -438,9 +529,11 @@ void Job::run() {
         std::string extra;
         if (c == "mirror" && !mirrored(&clip, a, &extra)) return;
         for (int i = 0; c == "turn" && i < ((n / 90) & 3); i++) rotate(&clip);
-        const Coord end = {b.lo.x + uint32_t(clip.w) - 1, b.hi.y, b.lo.z + uint32_t(clip.d) - 1};
-        if (!inMap(end)) { reply = bad("Outside the map"); return; }
-        bring(list, clip, Box(b.lo, end), extra);
+        const int w = int(b.hi.x - b.lo.x) + 1, d = int(b.hi.z - b.lo.z) + 1;
+        if (clip.w > int(s.size.x) || clip.d > int(s.size.z)) { reply = bad("Outside the map"); return; }
+        // around its middle
+        const Coord lo = {uint32_t(turnedCorner(int(b.lo.x), w, clip.w, int(s.size.x))), b.lo.y, uint32_t(turnedCorner(int(b.lo.z), d, clip.d, int(s.size.z)))};
+        bring(list, clip, Box(lo, {lo.x + uint32_t(clip.w) - 1, b.hi.y, lo.z + uint32_t(clip.d) - 1}), extra);
     } else if (c == "move" || c == "stack") {
         Box to({}, {});
         if (!selection(&b) || !countAndDirection(*this, 0, &n, &o)) return;
@@ -624,7 +717,8 @@ void previewPaste(Session& s, void*) {
     Cells left(s.size), used(s.size);
     std::vector<Coord> u;
     for (const Block& b : s.blocks()) { s.units(b.info, b.at, b.dir, &u); Job::add(&used, u); }
-    const auto targets = j.plan(g_clip, {int(s.cursor.x), int(s.cursor.y), int(s.cursor.z)});
+    const auto targets = j.plan(g_clip, Job::atCursor(s));
+    std::vector<Model> models;
     p.out = j.refused;
     for (const Job::Target& t : targets) {
         const bool other = std::any_of(t.cells.begin(), t.cells.end(), [&](Coord c) { return used.has(c); });
@@ -633,7 +727,9 @@ void previewPaste(Session& s, void*) {
         fits ? p.fit++ : p.out++;
         p.replace += fits && other && g_state.occupied == Occupied::Replace;
         Job::add(fits ? &p.cells : &left, t.cells);
+        if (fits && models.size() < kMaxModels) models.push_back({t.info, t.at, t.piece->dir, t.piece->flags & kShapeBits});
     }
+    s.show(models);
     if (!p.fit) p.cells = left;
     p.any = p.cells.count() > 0;
     s.why.clear();
@@ -652,6 +748,7 @@ void lookAt(Session& s, void* user) {
     if (g_names.empty()) g_names = s.names();
     follow(s);
     out->moved = g_state.mouse != Mouse::Editor && (!same(g_cursor, s.cursor) || g_dir != s.dir);
+    out->moved |= g_state.mouse != Mouse::Editor ? !s.bare : s.held; // the block at the cursor goes or comes back
     if (g_state.mouse == Mouse::First || g_state.mouse == Mouse::Second) {
         Coord aim[2] = {s.cursor, s.cursor};
         Block b = {};
@@ -665,6 +762,9 @@ void lookAt(Session& s, void* user) {
         g_aim[0] = aim[0];
         g_aim[1] = aim[1];
     }
+    // the game's key for turning a block turns the copy at the cursor
+    if (g_state.mouse == Mouse::Paste)
+        for (uint32_t i = 0; i < ((s.dir - g_dir) & 3); i++) Job::rotate(&g_clip);
     g_cursor = s.cursor;
     g_dir = s.dir;
     const bool both = g_state.set[0] && g_state.set[1];
@@ -735,6 +835,7 @@ Reply click(void* app, bool down) {
 }
 
 void newMap() {
+    editor::newMap();
     g_hasLast = false;
     g_resync = true;
     g_state.mouse = Mouse::Editor;
@@ -745,13 +846,15 @@ void newMap() {
 
 void showSelection(void* app, bool on) {
     static bool works = true; // only the frame is missing without it
-    if (!works || g_state.broken) return;
+    if (g_state.broken) return;
+    if (editor::bareCursor(app, on && g_state.mouse != Mouse::Editor) == Result::Failed) { g_state.broken = true; return; }
+    if (!works) return;
     if (on && g_state.mouse == Mouse::Paste) {
         const Result r = run(app, previewPaste, nullptr);
         if (r == Result::Failed) g_state.broken = true;
         if (r != Result::Ok) return;
         const Colour colour = g_preview.out ? Colour::Red : g_preview.replace ? Colour::Yellow : Colour::Green;
-        works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour);
+        works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour, true);
         return;
     }
     if (on && (g_state.mouse == Mouse::First || g_state.mouse == Mouse::Second) && mapSize(app).x) {

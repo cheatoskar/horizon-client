@@ -93,6 +93,18 @@
           "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.6/Horizon-Client-0.4.6-TMLoader.zip",
           "hash_sha256": "32428480d62b8fb7a082bb9141e83c1f47bf1ffe5d3602f3a692b27dfdb3c90d",
           "changelog": "Horizon Client 0.4.6: new plugin Editor Tools (mark, copy, move, mirror and fill blocks in the track editor; off until you switch it on), Input Display hidden while you build in the track editor, Horizon Performance needs less memory. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.6"
+        },
+        "0.4.7": {
+          "executable": "HorizonHost.dll",
+          "dependencies": [
+            {
+              "id": "CoreMod",
+              "version": "^1.0.1"
+            }
+          ],
+          "download_link": "https://cheatoskar.github.io/horizon-client/modloader/files/0.4.7/Horizon-Client-0.4.7-TMLoader.zip",
+          "hash_sha256": "4f3382b322b41c07a0e561059a12b109548c734fffd226fc7b5a09cb91d7db81",
+          "changelog": "Horizon Client 0.4.7: Editor Tools 0.5.8. Copied, moved and turned roads stay roads, Cut takes everything, an area turns around its middle, and the blocks you paste show at the cursor. Release notes: https://github.com/cheatoskar/horizon-client/releases/tag/v0.4.7"
         }
       }
     }
