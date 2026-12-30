@@ -43,6 +43,7 @@ public:
     Coord size, cursor;  // the map's, in blocks; the editor's cursor
     uint32_t dir;        // the cursor's direction
     void* chosen;        // block info picked in the editor, may be null
+    bool bare, held;     // the cursor shows no block; bareCursor keeps the chosen one
 
     std::vector<std::string> names();          // every block of this environment
     void* info(size_t nameIndex);              // loads it when needed, may be null
@@ -64,6 +65,8 @@ public:
     std::string why;                           // what the game said when it refused, in the player's language
     // Without the game's check, into other blocks too: they stay. flags = Block::flags of the original, or 0.
     bool placeInto(void* info, void* skin, Coord at, uint32_t dir, uint32_t flags);
+    // Joins two roads next to each other, as drawing from one to the other does. False: nothing changed.
+    bool join(Coord a, Coord b);
     bool remove(void* node);
     void drop(void* skin); // gives back what keep took
     void keep(void* skin);                     // a skin on the clipboard outlives its block (never released: a few bytes)
@@ -82,6 +85,10 @@ Result run(void* app, Action action, void* user);
 // The editor's own buttons.
 Result undo(void* app);
 Result redo(void* app);
+
+// Takes the chosen block off the cursor (Session::chosen still names it) or gives it back.
+Result bareCursor(void* app, bool on);
+void newMap(); // forgets the block it keeps
 
 // Shows the game's frame around the cells, null hides it. False: not possible (only the frame is missing then).
 enum class Colour { Blue, Green, Yellow, Red };

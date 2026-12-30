@@ -89,7 +89,16 @@ bool parseCoord(const std::string& s, Coord* out); // "12,1,20"
 // ---- clipboard
 // Turns cells of a w x d area by 90 degrees clockwise as seen by the game's directions (north to east).
 inline Offset turn(Offset c, int d) { return {d - 1 - c.z, c.y, c.x}; }
+// Where the lowest corner of an area goes that is turned by quarters around its middle: size before and after along
+// one axis, length = the map's. Two quarters end where they began, at the edge of the map it moves inside.
+int turnedCorner(int lo, int before, int after, int length);
 
+// ---- roads
+// A road has one shape for the neighbours it is joined with: alone, dead end, curve, straight, T, crossing (0 to 5).
+// links: bit n = joined towards direction n. The game's own table (CGameCtnUtils::GetRoadJunctions).
+uint32_t roadLinks(uint32_t shape, uint32_t dir);
+void roadShape(uint32_t links, uint32_t* shape, uint32_t* dir);
+inline uint32_t turnedLinks(uint32_t links) { return ((links << 1) | (links >> 3)) & 15; }
 
 // ---- mirror images
 enum class Across { X, Z }; // the axis whose ends change places
@@ -106,6 +115,12 @@ struct MirrorPair {
 // False: none is known, better said than guessed.
 bool mirrorImage(const std::string& name, bool ground, bool road, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir);
 bool mirrorImage(const MirrorPair* pairs, size_t n, const std::string& name, bool ground, uint32_t dir, Across a, std::string* partner, uint32_t* partnerDir);
+inline uint32_t mirroredLinks(uint32_t links, Across a) {
+    uint32_t out = 0;
+    for (uint32_t d = 0; d < 4; d++)
+        if (links >> d & 1) out |= 1u << mirrored(d, a);
+    return out;
+}
 size_t mirrorPairs(); // 0: this build has no list
 
 } // namespace editor

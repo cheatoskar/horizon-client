@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Editor Tools 0.5.8: roads stay roads (all games).** Paste, Move, Turn, Mirror, Stack and Replace placed every road cell on its own, so a road came out as single squares (reported by a player for a garage road in Desert). They are now joined as they were. Fill and `//line` join a road too when the area is one cell wide.
+- **Editor Tools 0.5.8: turning stays in place.** An area turns around its middle and no longer around a corner. While pasting, the copy hangs at the cursor by its middle, and the game's own key for turning a block turns the copy.
+- **Editor Tools 0.5.8: Cut and Clear take everything (all games).** In my test Cut left every second piece of a road: the game builds the neighbours of a removed road piece anew, and the plugin no longer knew them. The same goes for Move, Turn, Mirror and Replace. If something stays anyway, Cut now says how many.
+- **Editor Tools 0.5.8: no block at the cursor while marking or pasting.** It looked as if a click would place it. The chosen block comes back afterwards.
+- **Editor Tools 0.5.8: a pasted copy is marked.** Turn, Mirror and Move then work on it, before they worked on the old area.
+
 ## 0.4.6 (2026-12-25)
 
 - **New plugin: Editor Tools 0.5.7 (all games).** Tools at the left edge of the track editor: mark an area with two clicks (also in the air, up to the block under the pointer), then cut, copy, paste with a preview, move, turn, mirror, fill or clear it. Shapes and all other commands in a command line with suggestions. Undo is the game's own. Move is all or nothing, and a refused block is named with the game's reason. Off by default, only in the editor and never online or with Competition Patch. Tested in my game on all five; Original least. [docs](docs/plugins/editor-tools.md)

@@ -196,6 +196,28 @@ bool parseCoord(const std::string& s, Coord* out) {
     return true;
 }
 
+int turnedCorner(int lo, int before, int after, int length) {
+    return (std::max)(0, (std::min)(lo + (before - after) / 2, length - after)); // rounds towards 0 both ways
+}
+
+// ---- roads
+namespace {
+constexpr uint32_t kRoadShape[16] = {0, 1, 1, 2, 1, 3, 2, 4, 1, 2, 3, 4, 2, 4, 4, 5};
+constexpr uint32_t kRoadDir[16] = {0, 0, 1, 0, 2, 0, 1, 0, 3, 3, 1, 3, 2, 2, 1, 0};
+} // namespace
+
+uint32_t roadLinks(uint32_t shape, uint32_t dir) {
+    if (!shape) return 0;
+    for (uint32_t i = 1; i < 16; i++)
+        if (kRoadShape[i] == shape && kRoadDir[i] == (dir & 3)) return i;
+    return shape == 3 && dir & 2 ? roadLinks(shape, dir & 1) : shape == 5 ? 15 : 0; // the same road the other way round
+}
+
+void roadShape(uint32_t links, uint32_t* shape, uint32_t* dir) {
+    *shape = kRoadShape[links & 15];
+    *dir = kRoadDir[links & 15];
+}
+
 // ---- mirror images
 namespace {
 // Found by comparing the models of all blocks (my OpenTMF editor does it), one line per block and version. The last

@@ -406,7 +406,7 @@ void draw(const View& v, std::vector<std::string>* out) {
                 {Icon::Move, "Move", "", "Moves the blocks or just the area.", true, g_move, nullptr},
             };
             const Tool fourth[] = {
-                {Icon::Turn, "Turn", "", pasting ? "Turns the copy by a quarter." : "Turns the area by a quarter.", v.ready && (pasting || blocks), false, pasting ? "rotate 90" : "turn 90"},
+                {Icon::Turn, "Turn", "", pasting ? "Turns the copy, like the game's key for turning a block." : "Turns the area around its middle. Again for 180 and 270.", v.ready && (pasting || blocks), false, pasting ? "rotate 90" : "turn 90"},
                 {Icon::Mirror, "Mirror", "", "Swaps left and right, as the cursor points.", v.ready && (pasting || blocks), false, pasting ? "flip" : "mirror"},
                 {Icon::Undo, "Undo", v.keys[kUndo], "One step back.", v.ready, false, "undo"},
                 {Icon::Redo, "Redo", v.keys[kRedo], "One step forward.", v.ready, false, "redo"},

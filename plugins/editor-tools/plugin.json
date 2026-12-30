@@ -1,7 +1,7 @@
 {
   "id": "editor-tools",
   "name": "Editor Tools",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "dll": "editor-tools.dll",
   "games": [
     "eswc",

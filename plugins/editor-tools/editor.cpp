@@ -1,6 +1,7 @@
 // How the game itself does it (CTrackManiaEditorFree::TreatInput 0x477a50, a click with a block and with the eraser):
 //   place:  CanPlaceBlock, PlaceBlockSimple (= PlaceBlock with the chosen block) at the cursor, CTrackMania::AutoSave
 //   remove: GetBlockFromPlayField, RemoveBlock, AutoSave
+//   roads:  each cell is placed alone (shape 0), then AutoLinkRoads joins it with the one drawn before (PlaceRoadBlocks)
 //   both:   PlayfieldModified, then CGameCtnApp::UpdateBlockMobils and UpdateIconsStyle
 // AutoSave stores the whole map as one undo step, so many blocks followed by one AutoSave are one step.
 // UpdateBlockMobils moves new blocks from the map's waiting list into the scene: without it they exist unseen.
@@ -24,6 +25,8 @@ struct Layout {
     size_t canPlace;    // editor: CanPlaceBlock(info, GmNat3, dir, CFastStringInt&)
     size_t place;       // editor: PlaceBlock(info, skin, GmNat3, dir, variant, flag)
     size_t remove;      // editor: RemoveBlock(block, 1)
+    size_t linkRoads;   // editor: AutoLinkRoads(GmNat3, GmNat3)
+    size_t updateCursor; // editor: UpdateCursor(1), the cursor takes on the chosen block
     size_t showBlocks;  // app: UpdateBlockMobils()
     size_t treeUpdate;  // the frame's tree, called with 0 after UpdateBox
     size_t mobilShow, mobilHide; // the frame's mobil
@@ -43,11 +46,11 @@ struct Layout {
     size_t pickValid, pickPoint; // there: not 0 with something under the mouse; the point in the world
     size_t inFrame;         // renderer: 1 while it draws a frame, until after Present
 };
-constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
+constexpr Layout kForever = {false, 0xb4, 0xe8, 0x10c, 0x114, 0x124, 0xd4, 0x98, 0xbc, 0x100, 0x104, 0x414, 0x20, 0xbc, 0x3fc, 0x400, 0x47c,
                              0x54, 0x90, 0x94, 0xa8, 0x50, 0x7c, 0x48, 0x54, 0x60, 0x28, 0x14, 0x64, {0x18, 0x74, 0x30, 0x1a0}, 0xd4, 0x68, 0x348};
-constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+constexpr Layout kEswc = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xdc, 0x12c, 0xcc, 0x110, 0x114, 0x2e4, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
                           0x74, 0xb0, 0xb4, 0xc8, 0x48, 0x78, 0x38, 0x44, 0x4c, 0x3c, 0x50, 0x64, {0x14, 0x138, 0x40, 0x1b8}, 0xbc, 0x54, 0x2f8};
-constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
+constexpr Layout kSunrise = {true, 0xc0, 0xf0, 0x114, 0x11c, 0x12c, 0xdc, 0x118, 0xcc, 0x110, 0x114, 0x29c, 0x18, 0xb4, 0x3f4, 0x3f8, 0x30,
                              0x74, 0xb4, 0xb8, 0xcc, 0x48, 0x74, 0x38, 0x44, 0x4c, 0x3c, 0x54, 0x68, {0x14, 0x124, 0x40, 0x1b8}, 0xbc, 0x54, 0x318}; // Original too
 
 // One row per exe, link addresses.
@@ -118,6 +121,7 @@ using GetInfoFn = void*(__thiscall*)(void* collection, uint32_t index);
 using IdStringFn = const char*(__thiscall*)(const void* id);
 using CanPlaceFn = int(__thiscall*)(void* editor, void* info, Coord at, uint32_t dir, FastStringInt* why);
 using PlaceFn = void*(__thiscall*)(void* editor, void* info, void* skin, Coord at, uint32_t dir, uint32_t variant, int flag);
+using LinkRoadsFn = int(__thiscall*)(void* editor, Coord a, Coord b);
 using RemoveFn = int(__thiscall*)(void* editor, void* block, int flag);
 using StringFreeFn = void(__thiscall*)(FastStringInt* s);
 using UpdateBoxFn = void(__thiscall*)(void* frame, FastBuffer* cells, Coord* size);
@@ -135,6 +139,7 @@ template <class T> T& field(void* p, size_t off) { return *reinterpret_cast<T*>(
 template <class T> T method(void* obj, size_t slot) { return reinterpret_cast<T>((*reinterpret_cast<uintptr_t**>(obj))[slot / 4]); }
 
 Session g_look = {};
+struct { void* challenge; void* collection; void* info; } g_held = {}; // the chosen block while the cursor is bare, with the map's reference on it
 
 Result look(void* app, Session* s) {
     if (!g_exe) return Result::WrongExe;
@@ -152,6 +157,10 @@ Result look(void* app, Session* s) {
     s->dir = field<uint32_t>(cursor, kCursorDir) & 3;
     s->size = field<Coord>(s->challenge, g_at->challengeSize);
     s->chosen = field<void*>(s->challenge, g_at->challengeBlockInfo);
+    s->bare = !s->chosen;
+    if (g_held.challenge != s->challenge || g_held.collection != field<void*>(s->challenge, g_at->challengeCollection)) g_held = {}; // another map
+    s->held = g_held.info != nullptr;
+    if (s->bare) s->chosen = g_held.info;
     const int mode = field<int>(ed, g_at->editorBlocked);
     if (g_at->old ? mode != 4 && mode != 5 : mode != 0) return Result::Busy;
     return s->size.x && s->size.x <= 255 && s->size.y && s->size.y <= 255 && s->size.z && s->size.z <= 255 ? Result::Ok : Result::Failed;
@@ -183,6 +192,23 @@ Result press(void* app, bool back) {
 constexpr size_t kTableSlots = 256;
 uintptr_t* g_table = nullptr; // [0] type info, functions from [1]
 uintptr_t* g_original = nullptr;
+
+// Without a chosen block, as right after opening a map, the game shows a plain cursor.
+void changeCursor(Session& s, void* user) {
+    void*& now = field<void*>(s.challenge, g_at->challengeBlockInfo);
+    if (*static_cast<bool*>(user)) {
+        if (!now) return;
+        g_held = {s.challenge, field<void*>(s.challenge, g_at->challengeCollection), now};
+        now = nullptr;
+    } else {
+        if (!g_held.info) return;
+        const bool back = !now; // the player may have chosen another one meanwhile
+        if (back) now = g_held.info;
+        g_held = {};
+        if (!back) return;
+    }
+    method<WithIntFn>(s.editor, g_at->updateCursor)(s.editor, 1);
+}
 
 void hideFrame(void* mobil) {
     if (g_table && field<uintptr_t*>(mobil, 0) == g_table + 1) field<uintptr_t*>(mobil, 0) = g_original;
@@ -443,6 +469,8 @@ bool Session::placeInto(void* i, void* skin, Coord c, uint32_t d, uint32_t flags
     return game<CreateBlockFn>(g_exe->createBlock)(challenge, i, c, d, flags & 0x3f, ground(i, c, d), (flags >> 13) & 1, skin) != nullptr;
 }
 
+bool Session::join(Coord a, Coord b) { return valid(a) && valid(b) && method<LinkRoadsFn>(editor, g_at->linkRoads)(editor, a, b) != 0; }
+
 bool Session::remove(void* node) { return method<RemoveFn>(editor, g_at->remove)(editor, node, 1) != 0; }
 
 void Session::keep(void* skin) { if (skin) field<uint32_t>(skin, 4)++; } // CMwNod::MwAddRef
@@ -541,6 +569,8 @@ Result redo(void* app) {
     enterFrame(frame);
     return r;
 }
+void newMap() { g_held = {}; }
+Result bareCursor(void* app, bool on) { return run(app, changeCursor, &on); }
 bool outline(void* app, const Cells* cells, Colour colour) {
     uint32_t* frame = leaveFrame();
     bool ok;
