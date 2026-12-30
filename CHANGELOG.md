@@ -6,6 +6,8 @@
 - **Editor Tools 0.5.8: turning stays in place.** An area turns around its middle and no longer around a corner. While pasting, the copy hangs at the cursor by its middle, and the game's own key for turning a block turns the copy.
 - **Editor Tools 0.5.8: Cut and Clear take everything (all games).** In my test Cut left every second piece of a road: the game builds the neighbours of a removed road piece anew, and the plugin no longer knew them. The same goes for Move, Turn, Mirror and Replace. If something stays anyway, Cut now says how many.
 - **Editor Tools 0.5.8: no block at the cursor while marking or pasting.** It looked as if a click would place it. The chosen block comes back afterwards.
+- **Editor Tools 0.5.8: the copy shows its blocks (all games).** While pasting, the blocks themselves hang at the cursor, where they will stand, and not only the frame. Up to 400 blocks. Only those that go in are shown: with Keep, blocks whose place is taken are missing.
+- **Editor Tools 0.5.8: Keep, Replace and Overlap as buttons while pasting.** They say what happens with blocks in the way. Before, this was one symbol in the first row that was easy to miss.
 - **Editor Tools 0.5.8: a pasted copy is marked.** Turn, Mirror and Move then work on it, before they worked on the old area.
 
 ## 0.4.6 (2026-12-25)

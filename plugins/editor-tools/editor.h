@@ -37,6 +37,13 @@ struct Block {
     uint32_t dir, flags;
 };
 
+// A block that is only shown, not placed.
+struct Model {
+    void* info;
+    Coord at;
+    uint32_t dir, variant;
+};
+
 // The open map while one action runs (see run). Game thread.
 class Session {
 public:
@@ -71,6 +78,8 @@ public:
     void drop(void* skin); // gives back what keep took
     void keep(void* skin);                     // a skin on the clipboard outlives its block (never released: a few bytes)
     void finish();                             // one undo step, new blocks appear
+    // Hangs the models of these blocks into the map, instead of the ones before. outline(..., true) shows them.
+    void show(const std::vector<Model>& models);
 
     void* app; void* editor; void* challenge;
 private:
@@ -92,7 +101,8 @@ void newMap(); // forgets the block it keeps
 
 // Shows the game's frame around the cells, null hides it. False: not possible (only the frame is missing then).
 enum class Colour { Blue, Green, Yellow, Red };
-bool outline(void* app, const Cells* cells, Colour colour = Colour::Blue);
+// models: the ones of Session::show stay, otherwise they go.
+bool outline(void* app, const Cells* cells, Colour colour = Colour::Blue, bool models = false);
 Coord mapSize(void* app); // 0,0,0 without an open editor
 
 } // namespace editor

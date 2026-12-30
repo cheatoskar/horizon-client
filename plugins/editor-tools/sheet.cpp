@@ -419,6 +419,19 @@ void draw(const View& v, std::vector<std::string>* out) {
             ImGui::PopFont();
             colored(fits ? kOn : kBad, v.block.empty() ? "Choose a block below" : v.blockFits ? v.block.c_str() : (v.block + " (terrain)").c_str());
             if (!v.ready || (!v.block.empty() && v.blockFits)) colored(pasting && v.out ? kBad : kWhite, nextStep(v).c_str()); // the red line says it already
+            if (pasting) { // what happens with blocks in the way, where the eyes are now
+                const float gap = 4 * s;
+                for (int i = 0; i < 3; i++) {
+                    if (i) ImGui::SameLine(0, gap);
+                    ImGui::PushStyleColor(ImGuiCol_Text, i == mode ? kOn : kWhite);
+                    if (ImGui::Button(kModes[i], ImVec2((wide - 2 * gap) / 3, 0))) out->push_back("mode " + std::to_string(i));
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kModeText[i]);
+                }
+                ImGui::PushFont(v.small);
+                colored(kDim, kModeText[mode]);
+                ImGui::PopFont();
+            }
             rule(v, wide);
             act(first, row(v, first, 4, wide));
             rule(v, wide);

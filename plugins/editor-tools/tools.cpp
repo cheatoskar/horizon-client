@@ -12,6 +12,7 @@ namespace {
 using namespace editor;
 
 constexpr size_t kMaxCells = 8192;
+constexpr size_t kMaxModels = 400; // of a copy at the cursor, the frame shows the rest
 
 // One copied block: the box it takes, relative to the clipboard's corner.
 struct Piece {
@@ -717,6 +718,7 @@ void previewPaste(Session& s, void*) {
     std::vector<Coord> u;
     for (const Block& b : s.blocks()) { s.units(b.info, b.at, b.dir, &u); Job::add(&used, u); }
     const auto targets = j.plan(g_clip, Job::atCursor(s));
+    std::vector<Model> models;
     p.out = j.refused;
     for (const Job::Target& t : targets) {
         const bool other = std::any_of(t.cells.begin(), t.cells.end(), [&](Coord c) { return used.has(c); });
@@ -725,7 +727,9 @@ void previewPaste(Session& s, void*) {
         fits ? p.fit++ : p.out++;
         p.replace += fits && other && g_state.occupied == Occupied::Replace;
         Job::add(fits ? &p.cells : &left, t.cells);
+        if (fits && models.size() < kMaxModels) models.push_back({t.info, t.at, t.piece->dir, t.piece->flags & kShapeBits});
     }
+    s.show(models);
     if (!p.fit) p.cells = left;
     p.any = p.cells.count() > 0;
     s.why.clear();
@@ -850,7 +854,7 @@ void showSelection(void* app, bool on) {
         if (r == Result::Failed) g_state.broken = true;
         if (r != Result::Ok) return;
         const Colour colour = g_preview.out ? Colour::Red : g_preview.replace ? Colour::Yellow : Colour::Green;
-        works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour);
+        works = outline(app, g_preview.any ? &g_preview.cells : nullptr, colour, true);
         return;
     }
     if (on && (g_state.mouse == Mouse::First || g_state.mouse == Mouse::Second) && mapSize(app).x) {
